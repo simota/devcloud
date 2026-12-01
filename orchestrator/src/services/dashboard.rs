@@ -11,8 +11,7 @@ use std::sync::Arc;
 use devcloud_dashboard::{http, Config};
 use tokio::net::TcpListener;
 
-use crate::config::Config as AppConfig;
-use crate::services::util::{default_string, scoped_data_dir};
+use crate::config::{pubsub_data_dir, redis_data_dir, redshift_data_dir, Config as AppConfig};
 
 fn http_ep(port: i32) -> String {
     format!("http://127.0.0.1:{port}")
@@ -82,18 +81,18 @@ fn build_config(cfg: &AppConfig) -> Config {
         redshift_base: enabled_ep(cfg.services.redshift.enabled, cfg.server.redshift_api_port),
         redshift_sql_endpoint: format!("127.0.0.1:{}", cfg.server.redshift_port),
         redshift_endpoint: http_ep(cfg.server.redshift_api_port),
-        redshift_storage_path: scoped_data_dir(s, &cfg.services.redshift.data_dir, "redshift"),
+        redshift_storage_path: redshift_data_dir(cfg),
 
         redis_base: enabled_ep(cfg.services.redis.enabled, cfg.server.redis_http_port),
         redis_endpoint: redis_display_endpoint(cfg),
-        redis_storage_path: scoped_data_dir(s, &cfg.services.redis.data_dir, "redis"),
+        redis_storage_path: redis_data_dir(cfg),
         redis_enabled: cfg.services.redis.enabled,
         redis_auth_mode: cfg.auth.redis.mode.clone(),
         redis_password: cfg.auth.redis.password.clone(),
 
         pubsub_base: enabled_ep(cfg.services.pubsub.enabled, cfg.server.pubsub_rest_port),
         pubsub_endpoint: http_ep(cfg.server.pubsub_rest_port),
-        pubsub_storage_path: default_string(&cfg.services.pubsub.data_dir, &join(s, "pubsub")),
+        pubsub_storage_path: pubsub_data_dir(cfg),
         pubsub_auth_mode: cfg.auth.pubsub.mode.clone(),
         pubsub_bearer_token: cfg.auth.pubsub.bearer_token.clone(),
 

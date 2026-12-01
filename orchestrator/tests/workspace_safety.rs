@@ -166,3 +166,70 @@ fn reset_recreates_valid_storage_and_preserves_configuration() {
         b"unrelated data"
     );
 }
+
+#[test]
+fn init_and_reset_use_the_configured_service_data_directories() {
+    let workspace = Workspace::new();
+    let config = "storage:
+  path: .devcloud/custom
+services:
+  redis:
+    dataDir: ./.devcloud//cache
+  redshift:
+    dataDir: analytics
+  pubsub:
+    dataDir: .devcloud/topics
+    messageDataDir: .devcloud/messages
+";
+    let cloud = workspace.0.join(".devcloud");
+    fs::write(cloud.join("config.yaml"), config).unwrap();
+    fs::create_dir(cloud.join("logs")).unwrap();
+    fs::write(cloud.join("logs/keep"), b"previous log").unwrap();
+    let directories = ["cache", "custom/analytics", "topics", "messages"];
+    for command in ["init", "reset", "reset"] {
+        let result = workspace.run(command);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        for directory in directories {
+            let path = cloud.join(directory);
+            assert!(path.is_dir(), "{command} did not create {directory}");
+            assert!(
+                !path.join("old").exists(),
+                "{command} left old data in {directory}"
+            );
+            fs::write(path.join("old"), b"previous run").unwrap();
+        }
+        assert!(!cloud.join("custom/.devcloud").exists());
+        assert_eq!(
+            fs::read_to_string(cloud.join("config.yaml")).unwrap(),
+            config
+        );
+        assert_eq!(fs::read(cloud.join("logs/keep")).unwrap(), b"previous log");
+        assert!(cloud.join("data/keep").is_file());
+        if command == "init" {
+            let index = cloud.join("custom/mail/index.json");
+            fs::write(&index, b"{\"existing\":true}\n").unwrap();
+            assert!(workspace.run("init").status.success());
+            assert_eq!(fs::read(&index).unwrap(), b"{\"existing\":true}\n");
+        }
+    }
+}
+
+#[test]
+fn reset_preflights_all_roots_before_deleting_data() {
+    for config in [
+        "storage:\n  path: ./.devcloud/.\n",
+        "services:\n  pubsub:\n    messageDataDir: .devcloud/config.yaml\n",
+        "services:\n  redis:\n    dataDir: .devcloud/non-directory\n",
+        "services:\n  redshift:\n    dataDir: .devcloud/logs\n",
+        "storage:\n  path: ./.devcloud/data\nservices:\n  redis:\n    dataDir: .devcloud/data/mail/index.json/subdir\n",
+        "services:\n  redis:\n    dataDir: cache/../cache\n",
+    ] {
+        let workspace = Workspace::new();
+        fs::write(workspace.0.join(".devcloud/non-directory"), b"keep").unwrap();
+        workspace.assert_rejected_without_changes(config);
+    }
+}

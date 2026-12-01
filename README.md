@@ -83,6 +83,12 @@ the React app instead.
 
 Configuration lives at `.devcloud/config.yaml`. Runtime data is stored under `.devcloud/data` by default.
 
+`devcloud init` reads an existing configuration and creates missing directories and seed files. On a new workspace it also writes the default configuration. Redis and Redshift resolve a relative `dataDir` under `storage.path`. A path starting with `.devcloud/` or `./.devcloud/` is relative to the workspace. Managed PostgreSQL stores its cluster in the `postgres/` subdirectory of the Redshift directory. Pub/Sub uses explicit `dataDir` and `messageDataDir` values as given, with defaults of `<storage.path>/pubsub` and `<storage.path>/message`.
+
+Stop devcloud before running `devcloud reset`. It removes the configured storage trees, including custom service directories, then recreates the initial layout and preserves the configuration. Init and reset require data directories below `.devcloud/` and reject parent traversal, symbolic links in configured paths, and collisions with workspace control files or the log directory. A filesystem error during deletion can leave a partial reset. Correct the error and run reset again.
+
+Older versions could place a managed PostgreSQL cluster in a second directory when Redshift used a path such as `./.devcloud/warehouse`. If startup reports a previous cluster, stop devcloud and back up both locations named in the error **before running reset**. If the destination has no cluster, move the old `postgres/` directory intact to the reported destination. If both have clusters, keep separate backups and restore the intended database into the destination. Move the old cluster out of the reported source path before restarting, then verify a known table through the Redshift SQL endpoint.
+
 ```yaml
 project: dev
 
@@ -619,6 +625,8 @@ The dashboard build writes the assets embedded by the Rust dashboard crate.
 Commit the generated bundle with dashboard changes. `npm test` exercises the
 event relay frame contract, reconnects, resynchronization, subscription cleanup,
 and stale React responses without requiring a browser.
+
+When changing storage paths, run `cargo test -p devcloud-orchestrator --test workspace_safety` to exercise init and reset against isolated CLI workspaces.
 
 To exercise the built CLI and dashboard together in Chromium:
 

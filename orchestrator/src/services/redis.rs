@@ -14,8 +14,7 @@ use devcloud_redis::Config;
 use devcloud_redis_control::Upstream;
 use tokio::process::Command;
 
-use crate::config::Config as AppConfig;
-use crate::services::util::scoped_data_dir;
+use crate::config::{redis_data_dir, Config as AppConfig};
 
 /// legacy `redisMode`: explicit mode wins; else external when an external URL is set;
 /// else managed.
@@ -201,7 +200,7 @@ pub async fn run_external(
 pub async fn run(cfg: &AppConfig, shutdown: impl Future<Output = ()>) -> Result<(), String> {
     let rc = Config {
         addr: format!("127.0.0.1:{}", cfg.server.redis_port),
-        data_dir: scoped_data_dir(&cfg.storage.path, &cfg.services.redis.data_dir, "redis").into(),
+        data_dir: redis_data_dir(cfg).into(),
         binary: cfg.services.redis.binary_path.clone(),
         max_memory_mb: cfg.services.redis.max_memory_mb.max(0) as u64,
         append_only: cfg.services.redis.append_only,

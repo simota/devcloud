@@ -36,7 +36,7 @@ build: ## Build the devcloud CLI binary into $(BIN).
 run: build ## Build then run `devcloud up` from the built binary.
 	./$(BIN) up
 
-init: ## Write .devcloud/config.yaml with default ports/services.
+init: ## Initialize configured storage and create the default config on a new workspace.
 	$(CARGO) run -p $(ORCH_PKG) -- init
 
 up: ## Start all enabled services + dashboard (Ctrl-C to stop).
@@ -45,7 +45,7 @@ up: ## Start all enabled services + dashboard (Ctrl-C to stop).
 dashboard: ## Start only the dashboard server.
 	$(CARGO) run -p $(ORCH_PKG) -- dashboard
 
-reset: ## Wipe .devcloud/data for the configured workspace.
+reset: ## Clear and recreate the configured storage directories.
 	$(CARGO) run -p $(ORCH_PKG) -- reset
 
 fmt: ## Format the Rust workspace.

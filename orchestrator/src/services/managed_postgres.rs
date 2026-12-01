@@ -1,7 +1,6 @@
 //! Managed local PostgreSQL lifecycle for the Redshift service.
 //!
-//! Faithful port of legacy `internal/app/managed_postgres.rs` (plus the
-//! `redshiftDataDir` helper from `internal/app/daemon.rs`). When the Redshift
+//! Faithful port of legacy `internal/app/managed_postgres.rs`. When the Redshift
 //! backend runs in `managed` mode the orchestrator must boot a private
 //! PostgreSQL instance on disk, drive its bootstrap (role + database), and
 //! expose a DSN — exactly as the legacy daemon did.
@@ -30,7 +29,7 @@ use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::config::Config;
+use crate::config::{redshift_data_dir, Config};
 
 /// Bootstrap superuser created by `initdb` (legacy `managedPostgresBootstrapUser`).
 const BOOTSTRAP_USER: &str = "devcloud";
@@ -123,9 +122,11 @@ impl Drop for ManagedPostgres {
 ///
 /// BLOCKING: call from `tokio::task::spawn_blocking`.
 pub fn start_managed_redshift_postgres(cfg: &Config) -> Result<ManagedPostgres, String> {
+    let data_dir = Path::new(&redshift_data_dir(cfg)).join("postgres");
+    check_legacy_cluster(cfg, &data_dir)?;
     let port = managed_redshift_postgres_port(cfg.server.redshift_port)?;
     let pg_cfg = ManagedPostgresConfig {
-        data_dir: path_join(&redshift_data_dir(cfg), "postgres"),
+        data_dir: data_dir.to_string_lossy().into_owned(),
         socket_dir: String::new(),
         host: "127.0.0.1".to_string(),
         port,
@@ -134,6 +135,55 @@ pub fn start_managed_redshift_postgres(cfg: &Config) -> Result<ManagedPostgres, 
         password: cfg.auth.redshift.password.clone(),
     };
     start_managed_postgres(pg_cfg)
+}
+
+fn check_legacy_cluster(cfg: &Config, data_dir: &Path) -> Result<(), String> {
+    let configured = cfg.services.redshift.data_dir.as_str();
+    // The old PostgreSQL adapter treated only a literal ".devcloud/" prefix
+    // as workspace-rooted and passed the rest to the OS without cleaning it.
+    if configured.is_empty() {
+        return Ok(());
+    }
+    let previous_root = if configured == ".devcloud" || configured.starts_with(".devcloud/") {
+        PathBuf::from(configured)
+    } else {
+        Path::new(&cfg.storage.path).join(configured)
+    };
+    let previous = previous_root.join("postgres");
+    if previous == data_dir
+        || !previous.join("PG_VERSION").try_exists().map_err(|err| {
+            format!(
+                "inspect previous PostgreSQL cluster {}: {err}",
+                previous.display()
+            )
+        })?
+    {
+        return Ok(());
+    }
+    match data_dir.canonicalize() {
+        Ok(current) => {
+            let old = previous.canonicalize().map_err(|err| {
+                format!(
+                    "resolve previous PostgreSQL cluster {}: {err}",
+                    previous.display()
+                )
+            })?;
+            if old == current {
+                return Ok(());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "resolve PostgreSQL directory {}: {err}",
+                data_dir.display()
+            ))
+        }
+    }
+    Err(format!(
+        "previous managed PostgreSQL cluster at {} requires migration to {}. Stop devcloud and back up both locations before migrating (see README)",
+        previous.display(), data_dir.display()
+    ))
 }
 
 /// legacy `managedRedshiftPostgresPort`. Deterministic default is
@@ -734,30 +784,45 @@ fn set_dir_mode_0700(path: &str) -> Result<(), String> {
         .map_err(|err| format!("secure managed redshift postgres directory: {err}"))
 }
 
-/// legacy `redshiftDataDir` (internal/app/daemon.rs): resolve the on-disk root for
-/// the Redshift backend. `.devcloud`-prefixed dirs are honored verbatim;
-/// otherwise the dir is joined under the storage path.
-fn redshift_data_dir(cfg: &Config) -> String {
-    let data_dir = &cfg.services.redshift.data_dir;
-    if data_dir.is_empty() {
-        return path_join(&cfg.storage.path, "redshift");
-    }
-    let clean = clean_path(data_dir);
-    let prefix = format!(".devcloud{MAIN_SEPARATOR}");
-    if clean == ".devcloud" || clean.starts_with(&prefix) {
-        return clean;
-    }
-    path_join(&cfg.storage.path, &clean)
-}
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
 
-/// legacy `filepath.Join` for the simple (no-`..`) inputs devcloud uses.
-fn path_join(a: &str, b: &str) -> String {
-    let mut p = PathBuf::from(a);
-    p.push(b);
-    p.to_string_lossy().into_owned()
-}
+    #[test]
+    fn a_previous_cluster_must_be_reconciled_before_startup() {
+        let workspace = std::env::temp_dir().join(format!(
+            "devcloud-managed-postgres-migration-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&workspace).unwrap();
+        let mut cfg = Config::default();
+        cfg.storage.path = workspace.join("storage").to_string_lossy().into_owned();
+        cfg.services.redshift.data_dir = "./.devcloud/rs".into();
+        let current = workspace.join(".devcloud/rs/postgres");
+        let storage = Path::new(&cfg.storage.path);
+        let previous = storage
+            .join(&cfg.services.redshift.data_dir)
+            .join("postgres");
 
-/// Approximation of legacy `filepath.Clean` sufficient for devcloud config inputs.
-fn clean_path(p: &str) -> String {
-    PathBuf::from(p).to_string_lossy().into_owned()
+        check_legacy_cluster(&cfg, &current).unwrap();
+        fs::create_dir_all(&previous).unwrap();
+        fs::write(previous.join("PG_VERSION"), b"16\n").unwrap();
+        for current_exists in [false, true] {
+            if current_exists {
+                fs::create_dir_all(&current).unwrap();
+                fs::write(current.join("PG_VERSION"), b"17\n").unwrap();
+            }
+            let err = check_legacy_cluster(&cfg, &current).unwrap_err();
+            assert!(err.contains(previous.to_str().unwrap()));
+            assert!(err.contains(current.to_str().unwrap()));
+            assert_eq!(fs::read(previous.join("PG_VERSION")).unwrap(), b"16\n");
+        }
+
+        assert_eq!(fs::read(current.join("PG_VERSION")).unwrap(), b"17\n");
+        fs::create_dir(storage.join("subdir")).unwrap();
+        cfg.services.redshift.data_dir = "subdir/../.devcloud/rs".into();
+        assert!(check_legacy_cluster(&cfg, &current).is_err());
+        check_legacy_cluster(&cfg, &previous).unwrap();
+        fs::remove_dir_all(workspace).unwrap();
+    }
 }

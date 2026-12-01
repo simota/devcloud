@@ -8,8 +8,6 @@
 //! - `load_config()`          ↔ legacy `LoadConfig()` (hand-rolled YAML-ish parser)
 //! - `apply_config_value()`   ↔ legacy `applyConfigValue()` (per-key dispatch)
 //! - `default_config_yaml()`  ↔ legacy `defaultConfigYAML()` (BYTE-IDENTICAL output)
-//! - `init_workspace()`       ↔ legacy `InitWorkspace()`
-//! - `reset_workspace()`      ↔ legacy `ResetWorkspace()`
 //! - `service_names()`        ↔ legacy `ServiceNames()`
 //! - `apply_service_selection()` ↔ legacy `ApplyServiceSelection()`
 //!
@@ -20,7 +18,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead};
-use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Component, Path, PathBuf};
 
 // ---------------------------------------------------------------------------
 // Config struct types (legacy config.rs lines ~12-274)
@@ -1416,64 +1414,65 @@ fn redis_mode(r: &RedisServiceConfig) -> String {
     "managed".to_string()
 }
 
-/// legacy `filepath.Join` (POSIX-ish, matching the platforms devcloud runs on).
-/// Joins with the OS separator and cleans the result like path.Clean does for
-/// the simple cases we hit (no `..` in our inputs).
-fn path_join(a: &str, b: &str) -> String {
-    let mut p = PathBuf::from(a);
-    p.push(b);
-    p.to_string_lossy().into_owned()
+fn scoped_data_dir(storage: &str, configured: &str, default_dir: &str) -> String {
+    let value = default_string(configured, default_dir);
+    let mut clean = PathBuf::new();
+    for part in Path::new(&value).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if clean.file_name().is_some() => {
+                clean.pop();
+            }
+            Component::ParentDir if clean.has_root() => {}
+            _ => clean.push(part.as_os_str()),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        clean.push(".");
+    }
+    if clean.starts_with(".devcloud") {
+        clean.to_string_lossy().into_owned()
+    } else {
+        Path::new(storage)
+            .join(clean)
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
-/// legacy `pubsubDataDir`.
-fn pubsub_data_dir(cfg: &Config) -> String {
-    default_string(
-        &cfg.services.pubsub.data_dir,
-        &path_join(&cfg.storage.path, "pubsub"),
+pub(crate) fn redshift_data_dir(cfg: &Config) -> String {
+    scoped_data_dir(
+        &cfg.storage.path,
+        &cfg.services.redshift.data_dir,
+        "redshift",
     )
 }
 
-/// legacy `pubsubMessageDataDir`.
-fn pubsub_message_data_dir(cfg: &Config) -> String {
-    default_string(
+pub(crate) fn redis_data_dir(cfg: &Config) -> String {
+    scoped_data_dir(&cfg.storage.path, &cfg.services.redis.data_dir, "redis")
+}
+
+fn pubsub_dir(storage: &str, configured: &str, default_dir: &str) -> String {
+    if configured.is_empty() {
+        Path::new(storage)
+            .join(default_dir)
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        configured.to_owned()
+    }
+}
+
+pub(crate) fn pubsub_data_dir(cfg: &Config) -> String {
+    pubsub_dir(&cfg.storage.path, &cfg.services.pubsub.data_dir, "pubsub")
+}
+
+pub(crate) fn pubsub_message_data_dir(cfg: &Config) -> String {
+    pubsub_dir(
+        &cfg.storage.path,
         &cfg.services.pubsub.message_data_dir,
-        &path_join(&cfg.storage.path, "message"),
+        "message",
     )
-}
-
-/// legacy `redshiftDataDir`. Note `filepath.Clean` semantics + the `.devcloud`
-/// escape clause; we replicate path.Clean for the no-`..` inputs in use.
-fn redshift_data_dir(cfg: &Config) -> String {
-    let data_dir = &cfg.services.redshift.data_dir;
-    if data_dir.is_empty() {
-        return path_join(&cfg.storage.path, "redshift");
-    }
-    let clean = clean_path(data_dir);
-    let prefix = format!(".devcloud{MAIN_SEPARATOR}");
-    if clean == ".devcloud" || clean.starts_with(&prefix) {
-        return clean;
-    }
-    path_join(&cfg.storage.path, &clean)
-}
-
-/// legacy `redisDataDir`.
-fn redis_data_dir(cfg: &Config) -> String {
-    let data_dir = &cfg.services.redis.data_dir;
-    if data_dir.is_empty() {
-        return path_join(&cfg.storage.path, "redis");
-    }
-    let clean = clean_path(data_dir);
-    let prefix = format!(".devcloud{MAIN_SEPARATOR}");
-    if clean == ".devcloud" || clean.starts_with(&prefix) {
-        return clean;
-    }
-    path_join(&cfg.storage.path, &clean)
-}
-
-/// Approximation of legacy `filepath.Clean` sufficient for devcloud config inputs
-/// (relative paths, no `..`). Collapses redundant separators and `.` elements.
-fn clean_path(p: &str) -> String {
-    PathBuf::from(p).to_string_lossy().into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -1926,12 +1925,8 @@ pub fn default_config_yaml(cfg: &Config) -> String {
         sqs_scheduler_interval = sv.sqs.scheduler_interval_seconds,
         pubsub_enabled = fmt_bool(sv.pubsub.enabled),
         pubsub_project = sv.pubsub.project,
-        pubsub_data_dir =
-            default_string(&sv.pubsub.data_dir, &path_join(&cfg.storage.path, "pubsub")),
-        pubsub_message_data_dir = default_string(
-            &sv.pubsub.message_data_dir,
-            &path_join(&cfg.storage.path, "message")
-        ),
+        pubsub_data_dir = pubsub_data_dir(cfg),
+        pubsub_message_data_dir = pubsub_message_data_dir(cfg),
         pubsub_default_ack_deadline = sv.pubsub.default_ack_deadline_seconds,
         pubsub_message_retention = sv.pubsub.message_retention_seconds,
         pubsub_max_ack_deadline = sv.pubsub.max_ack_deadline_seconds,
@@ -1954,181 +1949,6 @@ pub fn default_config_yaml(cfg: &Config) -> String {
         cloud_run_region = sv.cloud_run.region,
         cloud_run_docker = fmt_bool(sv.cloud_run.docker),
     )
-}
-
-// ---------------------------------------------------------------------------
-// InitWorkspace / ResetWorkspace (legacy config.rs lines ~513-637)
-// ---------------------------------------------------------------------------
-
-/// Storage operations must stay inside the workspace's `.devcloud` directory.
-/// Check components instead of a string prefix: `PathBuf` does not resolve
-/// `..`, and an intermediate symbolic link could redirect a reset elsewhere.
-fn validate_storage_path(path: &str) -> io::Result<()> {
-    let invalid = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("storage.path must be under .devcloud without parent traversal: {path}"),
-        )
-    };
-    let mut components = Path::new(path)
-        .components()
-        .filter(|component| *component != Component::CurDir);
-    if components.next() != Some(Component::Normal(".devcloud".as_ref()))
-        || components.any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err(invalid());
-    }
-
-    let mut ancestor = PathBuf::new();
-    for component in Path::new(path).components() {
-        ancestor.push(component.as_os_str());
-        match fs::symlink_metadata(&ancestor) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("storage.path must not follow symbolic links: {path}"),
-                ));
-            }
-            Ok(_) => {}
-            // Descendants cannot exist before this directory is created.
-            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(())
-}
-
-/// legacy `ensureFile`: write `data` only if `path` does not already exist.
-fn ensure_file(path: &str, data: &[u8]) -> io::Result<()> {
-    validate_storage_path(path)?;
-    match fs::metadata(path) {
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => fs::write(path, data),
-        Err(err) => Err(err),
-    }
-}
-
-fn mkdir_all(path: &str, ctx: &str) -> io::Result<()> {
-    validate_storage_path(path)
-        .map_err(|err| io::Error::new(err.kind(), format!("{ctx}: {err}")))?;
-    fs::create_dir_all(path).map_err(|err| io::Error::new(err.kind(), format!("{ctx}: {err}")))
-}
-
-/// legacy `InitWorkspace`. Validates storage paths, creates per-service storage
-/// dirs, seeds the mail index, and writes `.devcloud/config.yaml` (only if it
-/// does not already exist).
-pub fn init_workspace(cfg: &Config) -> io::Result<()> {
-    validate_storage_path(&cfg.storage.path)?;
-    if !cfg.services.pubsub.data_dir.is_empty() {
-        validate_storage_path(&cfg.services.pubsub.data_dir)
-            .map_err(|e| io::Error::new(e.kind(), format!("pubsub dataDir: {e}")))?;
-    }
-    if !cfg.services.pubsub.message_data_dir.is_empty() {
-        validate_storage_path(&cfg.services.pubsub.message_data_dir)
-            .map_err(|e| io::Error::new(e.kind(), format!("pubsub messageDataDir: {e}")))?;
-    }
-    validate_storage_path(&redshift_data_dir(cfg))
-        .map_err(|e| io::Error::new(e.kind(), format!("redshift dataDir: {e}")))?;
-    validate_storage_path(&redis_data_dir(cfg))
-        .map_err(|e| io::Error::new(e.kind(), format!("redis dataDir: {e}")))?;
-
-    mkdir_all(
-        &path_join(&cfg.storage.path, "blobs"),
-        "create blob storage",
-    )?;
-    mkdir_all(&path_join(&cfg.storage.path, "mail"), "create mail storage")?;
-    ensure_file(
-        &path_join(&path_join(&cfg.storage.path, "mail"), "index.json"),
-        b"{}\n",
-    )
-    .map_err(|e| io::Error::new(e.kind(), format!("create mail index: {e}")))?;
-    mkdir_all(
-        &path_join(&path_join(&cfg.storage.path, "s3"), "buckets"),
-        "create s3 bucket storage",
-    )?;
-    mkdir_all(
-        &path_join(&path_join(&cfg.storage.path, "s3"), "multipart"),
-        "create s3 multipart storage",
-    )?;
-    mkdir_all(
-        &path_join(&path_join(&cfg.storage.path, "gcs"), "upload_sessions"),
-        "create gcs upload session storage",
-    )?;
-    mkdir_all(
-        &path_join(&cfg.storage.path, "dynamodb"),
-        "create dynamodb storage",
-    )?;
-    mkdir_all(
-        &path_join(&cfg.storage.path, "bigquery"),
-        "create bigquery storage",
-    )?;
-    mkdir_all(&redshift_data_dir(cfg), "create redshift storage")?;
-    mkdir_all(&redis_data_dir(cfg), "create redis storage")?;
-    mkdir_all(&path_join(&cfg.storage.path, "sqs"), "create sqs storage")?;
-    mkdir_all(
-        &path_join(&cfg.storage.path, "applicationautoscaling"),
-        "create applicationautoscaling storage",
-    )?;
-    mkdir_all(&path_join(&cfg.storage.path, "ssm"), "create ssm storage")?;
-    mkdir_all(
-        &path_join(&cfg.storage.path, "lambda"),
-        "create lambda storage",
-    )?;
-    mkdir_all(
-        &path_join(&cfg.storage.path, "cloudrun"),
-        "create cloudrun storage",
-    )?;
-    mkdir_all(&pubsub_data_dir(cfg), "create pubsub storage")?;
-    mkdir_all(&pubsub_message_data_dir(cfg), "create message storage")?;
-    mkdir_all(&path_join(&cfg.storage.path, "kv"), "create kv storage")?;
-    mkdir_all(".devcloud/logs", "create log directory")?;
-
-    ensure_file(".devcloud/config.yaml", default_config_yaml(cfg).as_bytes())
-}
-
-/// legacy `ResetWorkspace`. Validates storage paths, removes storage trees, then
-/// re-inits the workspace.
-pub fn reset_workspace(cfg: &Config) -> io::Result<()> {
-    validate_storage_path(&cfg.storage.path)?;
-    if !cfg.services.pubsub.data_dir.is_empty() {
-        validate_storage_path(&cfg.services.pubsub.data_dir)
-            .map_err(|e| io::Error::new(e.kind(), format!("pubsub dataDir: {e}")))?;
-    }
-    if !cfg.services.pubsub.message_data_dir.is_empty() {
-        validate_storage_path(&cfg.services.pubsub.message_data_dir)
-            .map_err(|e| io::Error::new(e.kind(), format!("pubsub messageDataDir: {e}")))?;
-    }
-    validate_storage_path(&redshift_data_dir(cfg))
-        .map_err(|e| io::Error::new(e.kind(), format!("redshift dataDir: {e}")))?;
-    validate_storage_path(&redis_data_dir(cfg))
-        .map_err(|e| io::Error::new(e.kind(), format!("redis dataDir: {e}")))?;
-
-    remove_all(&cfg.storage.path, "remove storage")?;
-    if !cfg.services.redshift.data_dir.is_empty() {
-        remove_all(&redshift_data_dir(cfg), "remove redshift storage")?;
-    }
-    if !cfg.services.redis.data_dir.is_empty() {
-        remove_all(&redis_data_dir(cfg), "remove redis storage")?;
-    }
-    if !cfg.services.pubsub.data_dir.is_empty() {
-        remove_all(&pubsub_data_dir(cfg), "remove pubsub storage")?;
-    }
-    if !cfg.services.pubsub.message_data_dir.is_empty() {
-        remove_all(
-            &pubsub_message_data_dir(cfg),
-            "remove pubsub message storage",
-        )?;
-    }
-    init_workspace(cfg)
-}
-
-/// legacy `os.RemoveAll`: removing a non-existent path is NOT an error.
-fn remove_all(path: &str, ctx: &str) -> io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(io::Error::new(err.kind(), format!("{ctx}: {err}"))),
-    }
 }
 
 // ---------------------------------------------------------------------------

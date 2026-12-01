@@ -15,7 +15,7 @@ use devcloud_pubsub::proto::pubsub::{
 use devcloud_pubsub::server::{Config, Server};
 use tokio::net::TcpListener;
 
-use crate::config::Config as AppConfig;
+use crate::config::{pubsub_data_dir, pubsub_message_data_dir, Config as AppConfig};
 use crate::services::util::default_string;
 use crate::supervisor::shutdown_future;
 
@@ -27,14 +27,8 @@ pub async fn run(
         project: default_string(&cfg.services.pubsub.project, &cfg.auth.pubsub.project_id),
         auth_mode: cfg.auth.pubsub.mode.clone(),
         bearer_token: cfg.auth.pubsub.bearer_token.clone(),
-        storage_path: default_string(
-            &cfg.services.pubsub.data_dir,
-            &format!("{}/pubsub", cfg.storage.path),
-        ),
-        message_storage_path: default_string(
-            &cfg.services.pubsub.message_data_dir,
-            &format!("{}/message", cfg.storage.path),
-        ),
+        storage_path: pubsub_data_dir(cfg),
+        message_storage_path: pubsub_message_data_dir(cfg),
         default_ack_deadline_seconds: cfg.services.pubsub.default_ack_deadline_seconds as i64,
         message_retention_seconds: cfg.services.pubsub.message_retention_seconds as i64,
         max_ack_deadline_seconds: cfg.services.pubsub.max_ack_deadline_seconds as i64,

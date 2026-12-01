@@ -12,9 +12,9 @@ use devcloud_redshift::server::{Config, Server};
 use devcloud_s3::store::FileBucketStore;
 use tokio::net::TcpListener;
 
-use crate::config::{Config as AppConfig, RedshiftBackendConfig};
+use crate::config::{redshift_data_dir, Config as AppConfig, RedshiftBackendConfig};
 use crate::services::managed_postgres::{self, ManagedPostgres};
-use crate::services::util::{default_string, scoped_data_dir};
+use crate::services::util::default_string;
 use crate::supervisor::shutdown_future;
 
 /// legacy `redshiftBackendKind`: lowercased kind, defaulting to `postgres`.
@@ -113,11 +113,7 @@ pub async fn run(
         database: cfg.services.redshift.database.clone(),
         node_type: cfg.services.redshift.node_type.clone(),
         number_of_nodes: cfg.services.redshift.number_of_nodes as i64,
-        storage_path: scoped_data_dir(
-            &cfg.storage.path,
-            &cfg.services.redshift.data_dir,
-            "redshift",
-        ),
+        storage_path: redshift_data_dir(cfg),
         max_statement_bytes: cfg.services.redshift.max_statement_bytes,
         max_copy_input_bytes: cfg.services.redshift.copy_unload.max_input_row_bytes,
         auth_mode: cfg.auth.redshift.mode.clone(),

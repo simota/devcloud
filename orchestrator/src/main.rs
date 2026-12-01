@@ -11,6 +11,7 @@
 mod config;
 mod services;
 mod supervisor;
+mod workspace;
 
 use std::process::ExitCode;
 
@@ -27,12 +28,9 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str).unwrap_or("") {
-        "init" => {
-            let cfg = config::default_config();
-            config::init_workspace(&cfg).map_err(|e| e.to_string())
-        }
+        "init" => workspace::init().map_err(|e| e.to_string()),
         "up" => {
-            let cfg = config::load_config(".devcloud/config.yaml").map_err(|e| e.to_string())?;
+            let cfg = config::load_config(workspace::CONFIG_PATH).map_err(|e| e.to_string())?;
             let cfg =
                 config::apply_service_selection(&cfg, &args[1..]).map_err(|e| e.to_string())?;
             let rt = tokio::runtime::Builder::new_multi_thread()
@@ -41,12 +39,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|e| format!("build tokio runtime: {e}"))?;
             rt.block_on(supervisor::run(cfg))
         }
-        "reset" => {
-            let cfg = config::load_config(".devcloud/config.yaml").map_err(|e| e.to_string())?;
-            config::reset_workspace(&cfg).map_err(|e| e.to_string())
-        }
+        "reset" => workspace::reset().map_err(|e| e.to_string()),
         "dashboard" => {
-            let cfg = config::load_config(".devcloud/config.yaml").map_err(|e| e.to_string())?;
+            let cfg = config::load_config(workspace::CONFIG_PATH).map_err(|e| e.to_string())?;
             println!("Dashboard: http://localhost:{}", cfg.server.dashboard_port);
             Ok(())
         }
