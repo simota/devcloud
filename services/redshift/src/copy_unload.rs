@@ -1,7 +1,8 @@
 //! COPY ingest / UNLOAD export over local files and `s3://` URIs.
 //!
 //! Parity: `internal/services/redshift/sql_copy_unload.rs`. COPY reads CSV or
-//! line-delimited JSON into a table; UNLOAD runs a SELECT and writes CSV. Both
+//! line-delimited JSON into a table; UNLOAD runs a SELECT and writes CSV (or
+//! Parquet with `FORMAT AS PARQUET`, plus `MANIFEST [VERBOSE]`). Both
 //! reach `s3://` URIs through the shared `FileBucketStore` (legacy
 //! `Config.ObjectStore`), which is the same on-disk layout the legacy
 //! `s3svc.BucketStore` uses. `gs://` URIs are not a COPY/UNLOAD prefix in legacy —
@@ -12,11 +13,16 @@ use std::sync::Arc;
 use devcloud_s3::objops::PutObjectInput;
 use devcloud_s3::store::StoreError;
 
+use crate::copy_backend::{parse_unload_options, validate_unload_options, UnloadFormat};
 use crate::engine::QueryResult;
 use crate::errors::SqlError;
 use crate::model::Column;
 use crate::server::ServerShared;
 use crate::sql_parse::{matching_paren, parse_leading_sql_string_literal, parse_qualified_name};
+use crate::sql_predicates::is_memory_null;
+use crate::unload_format::{
+    manifest_body, parquet_file, UnloadColumn, UnloadFile, UnloadType, MANIFEST_SUFFIX,
+};
 
 #[derive(Debug, Clone)]
 struct CopyCsvOptions {
@@ -127,7 +133,8 @@ impl ServerShared {
         Ok(QueryResult::tag_only(&format!("COPY {count}")))
     }
 
-    /// Mirrors `unloadToLocalCSV`.
+    /// Mirrors `unloadToLocalCSV`, plus `FORMAT AS PARQUET` and
+    /// `MANIFEST [VERBOSE]`. Other formats keep the legacy CSV output.
     pub(crate) fn unload_to_local_csv(
         self: &Arc<Self>,
         statement: &str,
@@ -148,7 +155,7 @@ impl ServerShared {
         if !after_select.to_ascii_lowercase().starts_with("to ") {
             return Err(SqlError::new("UNLOAD requires TO"));
         }
-        let (target_prefix, _) = parse_leading_sql_string_literal(
+        let (target_prefix, options_text) = parse_leading_sql_string_literal(
             after_select["to ".len()..].trim(),
         )
         .map_err(|err| {
@@ -156,26 +163,77 @@ impl ServerShared {
                 "UNLOAD requires a local target prefix or s3 URI: {err}"
             ))
         })?;
+        let options = parse_unload_options(&options_text)?;
+        validate_unload_options(&options)?;
 
-        let result = self.execute_sql_memory(&select_sql)?;
-        let mut output = String::new();
-        for row in &result.rows {
-            write_csv_record(&mut output, row);
+        let (result, data_types) = self.select_for_unload(&select_sql)?;
+        let columns: Vec<UnloadColumn> = result
+            .fields
+            .iter()
+            .zip(&data_types)
+            .map(|(field, data_type)| UnloadColumn {
+                name: field.name.clone(),
+                kind: UnloadType::from_declared(data_type),
+            })
+            .collect();
+        let files: Vec<UnloadFile> = if options.format == UnloadFormat::Parquet {
+            let rows: Vec<Vec<Option<String>>> = result
+                .rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|v| (!is_memory_null(v)).then(|| v.clone()))
+                        .collect()
+                })
+                .collect();
+            parquet_file(&columns, &rows)?.into_iter().collect()
+        } else {
+            let mut output = String::new();
+            for row in &result.rows {
+                write_csv_record(&mut output, row);
+            }
+            vec![UnloadFile {
+                suffix: "000".to_string(),
+                body: output.into_bytes(),
+                content_type: "text/csv",
+                record_count: result.rows.len(),
+            }]
+        };
+
+        for file in &files {
+            self.write_unload_object(&target_prefix, &file.suffix, &file.body, file.content_type)?;
         }
+        if let Some(mode) = options.manifest {
+            let urls: Vec<String> = files
+                .iter()
+                .map(|f| unload_object_url(&target_prefix, &f.suffix))
+                .collect();
+            let body = manifest_body(mode, &urls, &files, &columns);
+            self.write_unload_object(&target_prefix, MANIFEST_SUFFIX, &body, "application/json")?;
+        }
+        Ok(QueryResult::tag_only("UNLOAD"))
+    }
 
+    /// Writes `<target_prefix><suffix>` to the local S3 store or the local
+    /// filesystem.
+    fn write_unload_object(
+        &self,
+        target_prefix: &str,
+        suffix: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> Result<(), SqlError> {
+        let target = format!("{target_prefix}{suffix}");
         if target_prefix.to_ascii_lowercase().starts_with("s3://") {
-            self.write_s3_object(&format!("{target_prefix}000"), output.into_bytes())?;
-            return Ok(QueryResult::tag_only("UNLOAD"));
+            return self.write_s3_object(&target, body.to_vec(), content_type);
         }
-
-        let output_path = clean_path(&format!("{target_prefix}000"));
+        let output_path = clean_path(&target);
         if let Some(parent) = std::path::Path::new(&output_path).parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| SqlError::new(format!("UNLOAD create target directory: {err}")))?;
         }
-        std::fs::write(&output_path, output.as_bytes())
-            .map_err(|err| SqlError::new(format!("UNLOAD write target file: {err}")))?;
-        Ok(QueryResult::tag_only("UNLOAD"))
+        std::fs::write(&output_path, body)
+            .map_err(|err| SqlError::new(format!("UNLOAD write target file: {err}")))
     }
 
     /// Mirrors `readCopyRecords`.
@@ -310,7 +368,12 @@ impl ServerShared {
     }
 
     /// Mirrors `writeS3Object`.
-    fn write_s3_object(&self, uri: &str, body: Vec<u8>) -> Result<(), SqlError> {
+    fn write_s3_object(
+        &self,
+        uri: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), SqlError> {
         let Some(store) = &self.config.object_store else {
             return Err(SqlError::new(
                 "UNLOAD to s3 URI requires local S3 service to be enabled",
@@ -322,7 +385,7 @@ impl ServerShared {
                 bucket,
                 key,
                 body,
-                content_type: "text/csv".to_string(),
+                content_type: content_type.to_string(),
                 ..Default::default()
             })
             .map_err(|err| {
@@ -345,6 +408,17 @@ fn store_error_text(err: &StoreError) -> String {
         StoreError::ObjectLocked => "object is locked".to_string(),
         StoreError::Io(io_err) => io_err.to_string(),
         other => format!("{other:?}"),
+    }
+}
+
+/// The manifest URL of an UNLOAD object: the `s3://` URI, or the cleaned local
+/// path for a filesystem target.
+fn unload_object_url(target_prefix: &str, suffix: &str) -> String {
+    let target = format!("{target_prefix}{suffix}");
+    if target_prefix.to_ascii_lowercase().starts_with("s3://") {
+        target
+    } else {
+        clean_path(&target)
     }
 }
 

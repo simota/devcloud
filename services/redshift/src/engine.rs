@@ -24,7 +24,7 @@ use crate::sql_parse::{
 };
 use crate::sql_predicates::{
     build_insert_row, column_index, parse_assignments, parse_limit, parse_order_by,
-    parse_where_predicate, selected_columns, sort_rows_by_source_column,
+    parse_where_expr, parse_where_predicate, resolve_projection, sort_rows_by_source_column,
 };
 
 /// Mirrors legacy `queryResult`.
@@ -658,6 +658,35 @@ impl ServerShared {
     /// Mirrors `selectFromTable` (including view resolution via the nested
     /// execution seam, run outside the state lock exactly like legacy).
     fn select_from_table(self: &Arc<Self>, statement: &str) -> Result<QueryResult, SqlError> {
+        self.select_from_table_typed(statement)
+            .map(|(result, _)| result)
+    }
+
+    /// Runs a SELECT for UNLOAD, returning the result plus each result
+    /// column's declared SQL type (table column types where known; otherwise
+    /// the type implied by the result field).
+    pub(crate) fn select_for_unload(
+        self: &Arc<Self>,
+        statement: &str,
+    ) -> Result<(QueryResult, Vec<String>), SqlError> {
+        let normalized = statement.trim_end_matches(';').trim();
+        let lower = normalized.to_ascii_lowercase();
+        if lower.starts_with("select ") && lower.contains(" from ") && !is_catalog_select(&lower) {
+            self.validate_statement_size(normalized)?;
+            return self.select_from_table_typed(normalized);
+        }
+        let result = self.execute_sql_memory(normalized)?;
+        let data_types = columns_from_fields(&result.fields)
+            .into_iter()
+            .map(|column| column.data_type)
+            .collect();
+        Ok((result, data_types))
+    }
+
+    fn select_from_table_typed(
+        self: &Arc<Self>,
+        statement: &str,
+    ) -> Result<(QueryResult, Vec<String>), SqlError> {
         let lower = statement.to_ascii_lowercase();
         let from_index = lower
             .find(" from ")
@@ -765,22 +794,23 @@ fn select_literals(statement: &str) -> Result<QueryResult, SqlError> {
 }
 
 /// Mirrors `selectFromResolvedTable`: applies count/projection, WHERE,
-/// ORDER BY, and LIMIT to a fully resolved table.
+/// ORDER BY, and LIMIT to a fully resolved table. Also returns each result
+/// column's declared SQL type.
 pub(crate) fn select_from_resolved_table(
     table: &Table,
     column_part: &str,
     where_part: &str,
     order_part: &str,
     limit_part: &str,
-) -> Result<QueryResult, SqlError> {
-    let where_predicate = parse_where_predicate(table, where_part)?;
+) -> Result<(QueryResult, Vec<String>), SqlError> {
+    let where_expr = parse_where_expr(table, where_part)?;
     if let Some(count_alias) = parse_count_projection(table, column_part)? {
         let count = table
             .rows
             .iter()
-            .filter(|stored| where_predicate.matches(stored))
+            .filter(|stored| where_expr.matches(stored))
             .count();
-        return Ok(QueryResult {
+        let result = QueryResult {
             fields: vec![PgField {
                 name: count_alias,
                 type_oid: PG_TYPE_INT4_OID,
@@ -788,21 +818,28 @@ pub(crate) fn select_from_resolved_table(
             }],
             rows: vec![vec![count.to_string()]],
             tag: "SELECT 1".to_string(),
-        });
+        };
+        return Ok((result, vec!["bigint".to_string()]));
     }
-    let (selected_indexes, fields) = selected_columns(table, column_part)?;
+    let projection = resolve_projection(table, column_part)?;
+    let selected_indexes: Vec<usize> = projection
+        .items
+        .iter()
+        .map(|item| item.source_index().unwrap_or(usize::MAX))
+        .collect();
     let limit = parse_limit(limit_part)?;
     let order_index = parse_order_by(table, order_part)?;
     let mut rows: Vec<Vec<String>> = Vec::new();
     for stored in &table.rows {
-        if !where_predicate.matches(stored) {
+        if !where_expr.matches(stored) {
             continue;
         }
         rows.push(
-            selected_indexes
+            projection
+                .items
                 .iter()
-                .map(|&index| stored[index].clone())
-                .collect(),
+                .map(|item| item.evaluate(stored))
+                .collect::<Result<_, _>>()?,
         );
     }
     if let Some(order_index) = order_index {
@@ -814,7 +851,8 @@ pub(crate) fn select_from_resolved_table(
         }
     }
     let tag = format!("SELECT {}", rows.len());
-    Ok(QueryResult { fields, rows, tag })
+    let fields = projection.fields;
+    Ok((QueryResult { fields, rows, tag }, projection.data_types))
 }
 
 /// Mirrors `parseCountProjection`: detects a leading `count(...)` projection

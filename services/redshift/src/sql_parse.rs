@@ -505,6 +505,16 @@ pub fn parse_literal(value: &str) -> Result<String, SqlError> {
     Ok(value.to_string())
 }
 
+/// Splits a typed literal such as `DATE '2026-12-01'` or `TIMESTAMP '...'`
+/// into its lower-case type keyword and the quoted literal.
+pub fn split_typed_literal(value: &str) -> Option<(String, &str)> {
+    let (keyword, rest) = value.trim().split_once(char::is_whitespace)?;
+    let keyword = keyword.to_ascii_lowercase();
+    let rest = rest.trim_start();
+    (matches!(keyword.as_str(), "date" | "timestamp" | "timestamptz") && rest.starts_with('\''))
+        .then_some((keyword, rest))
+}
+
 /// Mirrors `parseLeadingSQLStringLiteral`: consumes a leading `'...'` literal
 /// and returns (unquoted value, trimmed remainder).
 pub fn parse_leading_sql_string_literal(value: &str) -> Result<(String, String), SqlError> {
