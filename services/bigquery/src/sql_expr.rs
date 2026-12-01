@@ -800,6 +800,23 @@ impl Parser {
             }
             Token::Ident(ref s) if s.eq_ignore_ascii_case("CASE") => self.parse_case(),
             Token::Ident(ref s)
+                if ["DATE", "DATETIME", "TIME", "TIMESTAMP"]
+                    .iter()
+                    .any(|kw| s.eq_ignore_ascii_case(kw))
+                    && matches!(self.peek_at(1), Some(Token::StringLit(_))) =>
+            {
+                let target_type = s.to_ascii_uppercase();
+                self.next();
+                let Some(Token::StringLit(literal)) = self.next() else {
+                    unreachable!("peeked a string literal");
+                };
+                Ok(SqlExpr::Cast {
+                    expr: Box::new(SqlExpr::String(literal)),
+                    target_type,
+                    safe: false,
+                })
+            }
+            Token::Ident(ref s)
                 if (s.eq_ignore_ascii_case("CAST") || s.eq_ignore_ascii_case("SAFE_CAST"))
                     && matches!(self.peek_at(1), Some(Token::LParen)) =>
             {
