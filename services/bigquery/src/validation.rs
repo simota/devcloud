@@ -213,6 +213,19 @@ pub fn max_results_from_request(query: &Query) -> Result<i64, String> {
     }
 }
 
+/// `maxResults` of a row-returning endpoint: `None` when absent (the caller
+/// picks its default), `Some(0)` for an explicit 0 (no rows, like BigQuery).
+pub fn explicit_max_results_from_request(query: &Query) -> Result<Option<i64>, String> {
+    let raw = query.get("maxResults").trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match raw.parse::<i64>() {
+        Ok(value) if value >= 0 => Ok(Some(value)),
+        _ => Err("maxResults must be positive".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

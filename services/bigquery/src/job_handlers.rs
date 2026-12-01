@@ -12,7 +12,8 @@ use crate::responses::ApiResponse;
 use crate::server::{now_unix_nanos, Server};
 use crate::timestamp::{encode_query_response_timestamps, int64_timestamp_requested};
 use crate::validation::{
-    decode_body, max_results_from_request, row_offset_from_request, validate_resource_id, Query,
+    decode_body, explicit_max_results_from_request, max_results_from_request,
+    row_offset_from_request, validate_resource_id, Query,
 };
 
 impl Server {
@@ -42,7 +43,7 @@ impl Server {
                 project_id,
                 &request.job_reference,
                 config.query.clone(),
-                0,
+                None,
                 true,
                 config.dry_run,
                 use_legacy_sql,
@@ -230,7 +231,7 @@ impl Server {
             Ok(offset) => offset,
             Err(message) => return ApiResponse::error(400, "invalid", &message),
         };
-        let max_results = match max_results_from_request(query) {
+        let max_results = match explicit_max_results_from_request(query) {
             Ok(max_results) => max_results,
             Err(message) => return ApiResponse::error(400, "invalid", &message),
         };

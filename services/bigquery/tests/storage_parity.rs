@@ -143,7 +143,7 @@ fn streaming_buffer_round_trips_byte_for_byte() {
 }
 
 #[test]
-fn query_job_round_trips_byte_for_byte() {
+fn legacy_query_job_file_reads_and_rewrites_without_unused_configuration() {
     let dir = tempdir();
     let server = new_server(&dir);
     let path = server.query_job_path("local-project", "job-1");
@@ -161,7 +161,17 @@ fn query_job_round_trips_byte_for_byte() {
         .write_query_job("local-project", "job-1", &job)
         .expect("write job");
     let rewritten = std::fs::read(&path).expect("reread job json");
-    assert_bytes_eq(&rewritten, JOB_JSON, "jobs/job-1.json");
+    // Files written before the fix carry all four (empty) configuration
+    // keys; rewriting keeps only the job's own `query` key.
+    let mut want: serde_json::Value = serde_json::from_slice(JOB_JSON).expect("fixture json");
+    let configuration = want["job"]["configuration"]
+        .as_object_mut()
+        .expect("configuration object");
+    for key in ["copy", "load", "extract"] {
+        configuration.remove(key);
+    }
+    let got: serde_json::Value = serde_json::from_slice(&rewritten).expect("rewritten json");
+    assert_eq!(got, want, "jobs/job-1.json");
 
     let records = server
         .read_query_job_records("local-project")

@@ -31,7 +31,7 @@ impl Server {
         request_project_id: &str,
         requested_ref: &JobReference,
         mut config: QueryJobConfiguration,
-        max_results: i64,
+        max_results: Option<i64>,
         include_configuration: bool,
         dry_run: bool,
         use_legacy_sql: bool,
@@ -476,14 +476,15 @@ impl Server {
         &self,
         response: QueryResponse,
         offset: i64,
-        max_results: i64,
+        max_results: Option<i64>,
     ) -> QueryResponse {
         let total = response.rows.len() as i64;
         let offset = offset.max(0).min(total);
-        let max_results = if max_results <= 0 || max_results > self.max_result_rows() {
-            self.max_result_rows()
-        } else {
-            max_results
+        // An absent maxResults keeps the default page size; an explicit 0
+        // returns no rows (the client then fetches them via tabledata.list).
+        let max_results = match max_results {
+            Some(value) if (0..=self.max_result_rows()).contains(&value) => value,
+            _ => self.max_result_rows(),
         };
         let end = (offset + max_results).min(total);
         let mut paged = response;
