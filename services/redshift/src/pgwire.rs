@@ -209,6 +209,10 @@ impl Server {
                     extended.handle_sync();
                     let _ = write_ready_for_query(&mut out);
                 }
+                // Flush: every message's output is already written and
+                // flushed below, so there is nothing pending to push.
+                // redshift_connector sends Parse/Describe/Flush and waits.
+                b'H' => {}
                 b'X' => return Ok(()),
                 _ => {
                     let _ = write_error_response(
