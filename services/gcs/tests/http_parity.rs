@@ -2211,3 +2211,66 @@ fn object_multipart_upload_uses_metadata_and_media_parts() {
     assert_eq!(download.status, 200, "{}", body_str(&download));
     assert_eq!(download.body, b"hello multipart");
 }
+
+#[test]
+fn object_multipart_upload_preserves_binary_media_bytes() {
+    let mut s = server();
+    create_bucket(&mut s, "demo-bucket");
+
+    let all_bytes: Vec<u8> = (0..=255u8).cycle().take(256 * 7).collect();
+    let mut boundary_like = b"head\r\n\r\n--devcloud-boundary".to_vec();
+    boundary_like.extend_from_slice(b"X\r\n--devcloud-boundar\r\n\r\n\xff\x80tail\r\n");
+    let cases: [(&str, Vec<u8>); 3] = [
+        ("all-bytes.bin", all_bytes),
+        ("boundary-like.bin", boundary_like),
+        ("empty.bin", Vec::new()),
+    ];
+
+    for (name, media) in cases {
+        let mut body = format!(
+            "--devcloud-boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n\
+             {{\"name\":\"{name}\",\"contentType\":\"application/x-parquet\",\"metadata\":{{\"k\":\"v\"}}}}\r\n\
+             --devcloud-boundary\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(&media);
+        body.extend_from_slice(b"\r\n--devcloud-boundary--\r\n");
+
+        let mut request = Request::new(
+            "POST",
+            "/upload/storage/v1/b/demo-bucket/o?uploadType=multipart",
+            body,
+        );
+        request.headers.insert(
+            "content-type".to_string(),
+            "multipart/related; boundary=devcloud-boundary".to_string(),
+        );
+        let upload = route(&mut s, &request);
+        assert_eq!(upload.status, 200, "{name}: {}", body_str(&upload));
+        let uploaded = json_body(&upload);
+        assert_eq!(uploaded["name"], name);
+        assert_eq!(uploaded["contentType"], "application/x-parquet");
+        assert_eq!(uploaded["metadata"]["k"], "v");
+        assert_eq!(uploaded["size"], media.len().to_string(), "{name}");
+        let md5 = hex::decode(devcloud_s3::hashes::md5_etag(&media).trim_matches('"')).unwrap();
+        assert_eq!(
+            uploaded["md5Hash"],
+            devcloud_s3::base64::std_encode(&md5),
+            "{name}"
+        );
+        assert_eq!(
+            uploaded["crc32c"],
+            devcloud_s3::hashes::crc32c_base64(&media),
+            "{name}"
+        );
+
+        let download = perform(
+            &mut s,
+            "GET",
+            &format!("/download/storage/v1/b/demo-bucket/o/{name}?alt=media"),
+            "",
+        );
+        assert_eq!(download.status, 200, "{name}: {}", body_str(&download));
+        assert_eq!(download.body, media, "{name}");
+    }
+}

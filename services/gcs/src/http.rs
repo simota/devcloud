@@ -2437,24 +2437,7 @@ fn parse_multipart_upload(
         return Err("Content-Type must be multipart/related".to_string());
     }
     let boundary = multipart_boundary(content_type).ok_or("multipart boundary is required")?;
-    let marker = format!("--{boundary}");
-    let raw = String::from_utf8_lossy(&req.body);
-    let mut parts = Vec::new();
-    for section in raw.split(marker.as_str()).skip(1) {
-        if section.starts_with("--") {
-            break;
-        }
-        let section = section.strip_prefix("\r\n").unwrap_or(section);
-        let section = section.strip_suffix("\r\n").unwrap_or(section);
-        let (head, body) = match section.split_once("\r\n\r\n") {
-            Some(v) => v,
-            None => match section.strip_prefix("\r\n") {
-                Some(rest) => ("", rest),
-                None => return Err("multipart part is malformed".to_string()),
-            },
-        };
-        parts.push((head.to_string(), body.as_bytes().to_vec()));
-    }
+    let parts = split_multipart_parts(&req.body, &boundary)?;
     if parts.is_empty() {
         return Err("metadata part is required".to_string());
     }
@@ -2465,6 +2448,71 @@ fn parse_multipart_upload(
     }
     let body_content_type = header_value(&parts[1].0, "content-type");
     Ok((metadata, parts[1].1.clone(), body_content_type))
+}
+
+/// Splits a multipart body into `(headers, body)` parts on raw bytes so media
+/// payloads survive untouched. A delimiter is `--boundary` at the very start of
+/// the body or `CRLF--boundary` elsewhere, followed by `--` (close) or optional
+/// whitespace and `CRLF`; anything else is part content.
+fn split_multipart_parts(body: &[u8], boundary: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let marker = format!("--{boundary}").into_bytes();
+    let delimiter = [b"\r\n".as_slice(), &marker].concat();
+
+    // Returns (delimiter start, offset after the delimiter line, is_close).
+    let find_delimiter = |from: usize| -> Option<(usize, usize, bool)> {
+        let mut search = from;
+        loop {
+            let (start, after_marker) = if search == 0 && body.starts_with(&marker) {
+                (0, marker.len())
+            } else {
+                let rel = find_bytes(&body[search..], &delimiter)?;
+                (search + rel, search + rel + delimiter.len())
+            };
+            let rest = &body[after_marker..];
+            if rest.starts_with(b"--") {
+                return Some((start, after_marker + 2, true));
+            }
+            let padding = rest
+                .iter()
+                .take_while(|b| **b == b' ' || **b == b'\t')
+                .count();
+            if rest[padding..].starts_with(b"\r\n") {
+                return Some((start, after_marker + padding + 2, false));
+            }
+            search = start + 1;
+        }
+    };
+
+    let mut parts = Vec::new();
+    let Some((_, mut cursor, mut closed)) = find_delimiter(0) else {
+        return Ok(parts);
+    };
+    while !closed {
+        let (end, next, is_close) = match find_delimiter(cursor) {
+            Some(found) => found,
+            None => {
+                let rest = &body[cursor..];
+                let len = rest.len() - usize::from(rest.ends_with(b"\r\n")) * 2;
+                (cursor + len, body.len(), true)
+            }
+        };
+        let section = &body[cursor..end];
+        let (head, content) = if let Some(content) = section.strip_prefix(b"\r\n") {
+            (&[][..], content)
+        } else {
+            let split = find_bytes(section, b"\r\n\r\n")
+                .ok_or_else(|| "multipart part is malformed".to_string())?;
+            (&section[..split], &section[split + 4..])
+        };
+        parts.push((String::from_utf8_lossy(head).into_owned(), content.to_vec()));
+        cursor = next;
+        closed = is_close;
+    }
+    Ok(parts)
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 fn multipart_boundary(content_type: &str) -> Option<String> {
