@@ -135,6 +135,56 @@ fn tabledata_insert_all_persists_rows_and_list_returns_bigquery_shape() {
     );
 }
 
+#[test]
+fn insert_all_can_retry_after_table_metadata_write_fails() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    let project = "local-project";
+    let dataset = "analytics";
+    let table = "people";
+    create_dataset_for_test(&server, project, dataset);
+    create_table_for_test(&server, project, dataset, table);
+    let insert = |server: &Server, body: &[u8]| server.insert_rows(project, dataset, table, body);
+    let check_rows = |server: &Server, ids: &[&str]| {
+        let response =
+            server.list_rows(project, dataset, table, &Query::parse("selectedFields=id"));
+        assert_eq!(response.status, 200);
+        let list: TableDataListResponse = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(list.total_rows, ids.len().to_string());
+        let actual: Vec<_> = list
+            .rows
+            .iter()
+            .map(|row| row.f[0].v.as_str().unwrap())
+            .collect();
+        assert_eq!(actual, ids);
+        let response = server.get_table(project, dataset, table);
+        assert_eq!(response.status, 200);
+        let metadata: TableResource = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(metadata.num_rows, list.total_rows);
+    };
+
+    assert_eq!(
+        insert(&server, br#"{"rows":[{"json":{"id":"first"}}]}"#).status,
+        200
+    );
+    let temp = server
+        .table_path(project, dataset, table)
+        .with_extension("json.tmp");
+    std::fs::create_dir(&temp).unwrap();
+    let retry = br#"{"rows":[{"json":{"id":"second"}}]}"#;
+    let failed = insert(&server, retry);
+    assert_eq!(failed.status, 500);
+    check_rows(&server, &["first"]);
+    drop(server);
+
+    let server = new_server(&dir);
+    check_rows(&server, &["first"]);
+    std::fs::remove_dir(temp).unwrap();
+    assert_eq!(insert(&server, retry).status, 200);
+    check_rows(&server, &["first", "second"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 // legacy: TestTableDataInsertAllReturnsPartialErrorsAndHonorsSkipInvalidRows
 #[test]
 fn tabledata_insert_all_returns_partial_errors_and_honors_skip_invalid_rows() {

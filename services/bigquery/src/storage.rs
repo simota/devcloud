@@ -444,8 +444,10 @@ impl Server {
         Ok(())
     }
 
-    /// Commits a validated Storage API batch and its metadata under the caller's table lock.
-    pub(crate) fn commit_storage_rows(
+    /// Appends a validated batch and rolls it back if the data or table
+    /// metadata write fails. The caller holds the table lock across validation
+    /// and commit so a rollback cannot truncate another writer's rows.
+    pub(crate) fn commit_row_append(
         &self,
         table: &TableResource,
         existing_rows: &[StoredRow],

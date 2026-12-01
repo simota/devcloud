@@ -436,6 +436,8 @@ Before executing an accepted job with side effects, the server writes a recovery
 
 Storage API rows support nullable, required, and repeated `STRING`, `BYTES`, `INT64`, `FLOAT64`, and `BOOL` columns and `RECORD`/`STRUCT` columns (up to 15 levels). Avro maps `REPEATED` to `array` and `RECORD` to a nested `record` (namespaced by its parent path); Arrow maps them to non-null `List` (child `item`) and `Struct`. Read filters use the local SQL expression evaluator (comparisons, `AND`/`OR`/`NOT`, `IS [NOT] NULL`, arithmetic, `CAST`, built-in functions) over top-level scalar columns; user-defined functions are rejected. Snapshot reads return rows by their local insert time, within a seven-day window and not before the table was created; they are refused with `FAILED_PRECONDITION` for times before the table's last truncating load or query, copy job, or query destination write, since those do not keep row history. Local read sessions expire after six hours or on restart, with up to 16 sessions and 16 MiB of encoded row data and indexing per snapshot. Managed write streams live in memory (up to 64; finished streams are evicted first): unflushed `BUFFERED` and uncommitted `PENDING` rows are lost on restart, and each stream buffers up to 16 MiB. Managed streams accept `offset` (`ALREADY_EXISTS` for an offset already written, `OUT_OF_RANGE` past the end); the default stream does not, and retries on it may append duplicates. Arrow buffer compression (`LZ4_FRAME`/`ZSTD`), Arrow-format appends, `sample_percentage`, nested-field selection (`a.b`), multiple read streams, `SplitReadStream`, and table schemas in `WriteStream` responses are outside this subset.
 
+REST `tabledata.insertAll` and Storage Write API appends use the same row and metadata commit. If the metadata write fails, the running service truncates the streaming buffer to its previous length before returning the error. The two-file update has no crash-recovery journal.
+
 ### DynamoDB-Compatible API
 
 | Feature | Status | Notes |
@@ -626,7 +628,7 @@ Commit the generated bundle with dashboard changes. `npm test` exercises the
 event relay frame contract, reconnects, resynchronization, subscription cleanup,
 and stale React responses without requiring a browser.
 
-When changing storage paths, run `cargo test -p devcloud-orchestrator --test workspace_safety` to exercise init and reset against isolated CLI workspaces.
+When changing storage paths, run `cargo test -p devcloud-orchestrator --test workspace_safety` to exercise init and reset against isolated CLI workspaces. For BigQuery streaming inserts, `cargo test -p devcloud-bigquery --test tabledata_parity` covers row and metadata consistency across failed writes, restarts and retries.
 
 To exercise the built CLI and dashboard together in Chromium:
 

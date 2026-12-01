@@ -94,16 +94,7 @@ impl Server {
                 return ApiResponse::error(400, "quotaExceeded", "table row limit exceeded");
             }
             if self
-                .append_rows(project_id, dataset_id, table_id, &accepted)
-                .is_err()
-            {
-                return ApiResponse::error(500, "backendError", "internal error");
-            }
-            // Recompute numRows/numBytes from what's already in memory
-            // (existing snapshot + just-accepted rows) instead of reading the
-            // whole streaming buffer back from disk a second time.
-            if self
-                .refresh_table_row_stats_incremental(&table, &existing_rows, &accepted)
+                .commit_row_append(&table, &existing_rows, &accepted)
                 .is_err()
             {
                 return ApiResponse::error(500, "backendError", "internal error");

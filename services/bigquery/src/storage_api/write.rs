@@ -116,7 +116,7 @@ fn commit_locked(
         return Err(Status::resource_exhausted("table row limit exceeded"));
     }
     server
-        .commit_storage_rows(resource, &existing, &rows)
+        .commit_row_append(resource, &existing, &rows)
         .map_err(storage_error)
 }
 
