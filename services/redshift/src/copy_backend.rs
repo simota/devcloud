@@ -670,10 +670,11 @@ impl Server {
             translated.backend_sql.as_str()
         };
 
-        let (fields, rows) = match backend_session.as_mut() {
+        let result = match backend_session.as_mut() {
             Some(s) => s.exec_nullable(backend_sql)?,
             None => self.backend().exec_nullable(backend_sql)?,
         };
+        let (fields, rows) = (result.fields, result.rows);
 
         let columns: Vec<UnloadColumn> = fields
             .iter()

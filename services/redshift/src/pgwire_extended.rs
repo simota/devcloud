@@ -11,11 +11,17 @@ use std::collections::HashMap;
 use std::io::Write;
 
 use crate::backend::SqlSession;
-use crate::engine::QueryResult;
+use crate::engine::{NullableQueryResult, QueryResult};
 use crate::errors::SqlError;
+use crate::pg_binary::{
+    decode_binary, encode_value, resolve_result_formats, validate_format_codes, wire_type_oid,
+    FORMAT_BINARY,
+};
+use crate::pg_types::PgField;
 use crate::pgwire_codec::{
-    parse_describe_or_close_payload, write_command_complete, write_data_row, write_error_response,
-    write_message, write_parameter_description, write_row_description, PayloadReader,
+    parse_describe_or_close_payload, write_command_complete, write_encoded_data_row,
+    write_error_response, write_message, write_parameter_description,
+    write_row_description_with_formats, PayloadReader,
 };
 use crate::server::Server;
 
@@ -41,8 +47,10 @@ struct ExtendedPreparedStatement {
 struct ExtendedPortal {
     statement_name: String,
     executable_statement: String,
+    /// The Bind result-format codes as sent (0, 1, or one per column).
+    result_formats: Vec<i16>,
     executed: bool,
-    result: QueryResult,
+    result: NullableQueryResult,
     next_row: usize,
 }
 
@@ -131,6 +139,11 @@ impl ExtendedQuerySession {
             self.protocol_error(w);
             return;
         };
+        if let Err(err) = validate_format_codes(&format_codes) {
+            self.failed = true;
+            let _ = write_error_response(w, "22023", &err.to_string());
+            return;
+        }
         let Some(parameter_count) = reader.i16() else {
             self.protocol_error(w);
             return;
@@ -163,15 +176,6 @@ impl ExtendedQuerySession {
                     format_codes[i]
                 }
             };
-            if format_code != 0 {
-                self.failed = true;
-                let _ = write_error_response(
-                    w,
-                    "0A000",
-                    "binary extended query bind parameters are not supported in the local Redshift compatibility layer",
-                );
-                return;
-            }
             let Some(value_length) = reader.i32() else {
                 self.protocol_error(w);
                 return;
@@ -195,10 +199,20 @@ impl ExtendedQuerySession {
                 self.protocol_error(w);
                 return;
             };
-            parameters.push(ExtendedBindParameter {
-                value: String::from_utf8_lossy(value).into_owned(),
-                null: false,
-            });
+            let value = if format_code == FORMAT_BINARY {
+                let type_oid = prepared.parameter_oids.get(i).copied().unwrap_or(0);
+                match decode_binary(type_oid, value) {
+                    Ok(text) => text,
+                    Err(err) => {
+                        self.failed = true;
+                        let _ = write_error_response(w, "22P03", &err.to_string());
+                        return;
+                    }
+                }
+            } else {
+                String::from_utf8_lossy(value).into_owned()
+            };
+            parameters.push(ExtendedBindParameter { value, null: false });
         }
         let executable_statement =
             match apply_extended_bind_parameters(&prepared.statement, &parameters) {
@@ -213,26 +227,21 @@ impl ExtendedQuerySession {
             self.protocol_error(w);
             return;
         };
-        let Some(result_format_codes) = reader.i16_values(result_format_count) else {
+        let Some(result_formats) = reader.i16_values(result_format_count) else {
             self.protocol_error(w);
             return;
         };
-        for format_code in result_format_codes {
-            if format_code != 0 {
-                self.failed = true;
-                let _ = write_error_response(
-                    w,
-                    "0A000",
-                    "binary extended query result formats are not supported in the local Redshift compatibility layer",
-                );
-                return;
-            }
+        if let Err(err) = validate_format_codes(&result_formats) {
+            self.failed = true;
+            let _ = write_error_response(w, "22023", &err.to_string());
+            return;
         }
         self.portals.insert(
             portal_name,
             ExtendedPortal {
                 statement_name,
                 executable_statement,
+                result_formats,
                 ..ExtendedPortal::default()
             },
         );
@@ -258,14 +267,33 @@ impl ExtendedQuerySession {
                 .unwrap_or_default();
             let _ = write_parameter_description(w, &parameter_oids);
         }
-        match server.describe_extended_query(&mut self.backend_session, &statement) {
-            Some(result) if !result.fields.is_empty() => {
-                let _ = write_row_description(w, &result.fields);
-            }
+        let fields = match server.describe_extended_query(&mut self.backend_session, &statement) {
+            Some(result) if !result.fields.is_empty() => wire_fields(&result.fields),
             _ => {
                 let _ = write_message(w, b'n', &[]);
+                return;
             }
-        }
+        };
+        // A statement's result formats are not known yet (always text); a
+        // portal's are the ones its Bind asked for.
+        let formats = if target_type == b'P' {
+            let requested = self
+                .portals
+                .get(&name)
+                .map(|portal| portal.result_formats.clone())
+                .unwrap_or_default();
+            match resolve_result_formats(&requested, fields.len()) {
+                Ok(formats) => formats,
+                Err(err) => {
+                    self.failed = true;
+                    let _ = write_error_response(w, "08P01", &err.to_string());
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let _ = write_row_description_with_formats(w, &fields, &formats);
     }
 
     /// Mirrors `handleExecute`.
@@ -295,9 +323,11 @@ impl ExtendedQuerySession {
             .map(|prepared| prepared.statement.clone())
             .unwrap_or_default();
         if !portal.executed {
-            match server.execute_sql_in(&mut self.backend_session, &portal.executable_statement) {
+            match server
+                .execute_sql_nullable_in(&mut self.backend_session, &portal.executable_statement)
+            {
                 Ok(result) => {
-                    server.record_sql_history(&prepared_statement, &result, None);
+                    server.record_sql_history(&prepared_statement, &result.to_query_result(), None);
                     portal.result = result;
                     portal.executed = true;
                 }
@@ -319,8 +349,26 @@ impl ExtendedQuerySession {
         } else {
             rows_to_write.len()
         };
-        for row in &rows_to_write[..limit] {
-            let _ = write_data_row(w, row);
+        let encoded = if portal.result.fields.is_empty() {
+            Ok(Vec::new())
+        } else {
+            resolve_result_formats(&portal.result_formats, portal.result.fields.len())
+                .map_err(|err| ("08P01", err))
+                .and_then(|formats| {
+                    encode_rows(&portal.result.fields, &rows_to_write[..limit], &formats)
+                        .map_err(|err| ("22P02", err))
+                })
+        };
+        let encoded = match encoded {
+            Ok(encoded) => encoded,
+            Err((sql_state, err)) => {
+                self.failed = true;
+                let _ = write_error_response(w, sql_state, &err.to_string());
+                return;
+            }
+        };
+        for row in &encoded {
+            let _ = write_encoded_data_row(w, row);
         }
         portal.next_row += limit;
         if portal.next_row < portal.result.rows.len() {
@@ -378,6 +426,51 @@ impl ExtendedQuerySession {
         self.failed = true;
         let _ = write_error_response(w, "08P01", "invalid PostgreSQL extended query message");
     }
+}
+
+/// Result fields as announced on the extended protocol: types with no binary
+/// encoding are announced as `text` (see [`wire_type_oid`]).
+fn wire_fields(fields: &[PgField]) -> Vec<PgField> {
+    fields
+        .iter()
+        .map(|field| {
+            let type_oid = wire_type_oid(field.type_oid);
+            PgField {
+                name: field.name.clone(),
+                type_oid,
+                type_size: if type_oid == field.type_oid {
+                    field.type_size
+                } else {
+                    -1
+                },
+            }
+        })
+        .collect()
+}
+
+/// Encodes result rows column by column in the per-column `formats`.
+fn encode_rows(
+    fields: &[PgField],
+    rows: &[Vec<Option<String>>],
+    formats: &[i16],
+) -> Result<Vec<Vec<Option<Vec<u8>>>>, SqlError> {
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(i, value)| {
+                    let Some(text) = value else {
+                        return Ok(None);
+                    };
+                    let type_oid = fields
+                        .get(i)
+                        .map_or(0, |field| wire_type_oid(field.type_oid));
+                    let format = formats.get(i).copied().unwrap_or_default();
+                    encode_value(type_oid, format, text).map(Some)
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Mirrors `applyExtendedBindParameters`: substitutes `$N` placeholders

@@ -35,6 +35,45 @@ pub struct QueryResult {
     pub tag: String,
 }
 
+/// [`QueryResult`] with SQL `NULL` kept as `None`: what the pgwire endpoint
+/// sends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NullableQueryResult {
+    pub fields: Vec<PgField>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub tag: String,
+}
+
+impl From<QueryResult> for NullableQueryResult {
+    /// Every value is taken as non-NULL.
+    fn from(result: QueryResult) -> NullableQueryResult {
+        NullableQueryResult {
+            fields: result.fields,
+            rows: result
+                .rows
+                .into_iter()
+                .map(|row| row.into_iter().map(Some).collect())
+                .collect(),
+            tag: result.tag,
+        }
+    }
+}
+
+impl NullableQueryResult {
+    /// The text-only view (SQL `NULL` as `""`), as statement history keeps it.
+    pub fn to_query_result(&self) -> QueryResult {
+        QueryResult {
+            fields: self.fields.clone(),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|v| v.clone().unwrap_or_default()).collect())
+                .collect(),
+            tag: self.tag.clone(),
+        }
+    }
+}
+
 impl QueryResult {
     pub fn tag_only(tag: &str) -> QueryResult {
         QueryResult {

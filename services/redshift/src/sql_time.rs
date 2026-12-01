@@ -105,7 +105,8 @@ pub fn parse_timestamp(text: &str) -> Option<ParsedTimestamp> {
     })
 }
 
-fn parse_clock_micros(clock: &str) -> Option<i64> {
+/// `HH:MM[:SS[.f{1,6}]]` → microseconds since midnight.
+pub(crate) fn parse_clock_micros(clock: &str) -> Option<i64> {
     let (hms, fraction) = match clock.split_once('.') {
         Some((hms, fraction)) => (hms, Some(fraction)),
         None => (clock, None),
@@ -137,7 +138,7 @@ fn parse_clock_micros(clock: &str) -> Option<i64> {
 }
 
 /// `Z`, `+HH`, `+HHMM`, `+HH:MM`, `+HH:MM:SS` (and `-`) → seconds east of UTC.
-fn parse_utc_offset(text: &str) -> Option<i64> {
+pub(crate) fn parse_utc_offset(text: &str) -> Option<i64> {
     if text.eq_ignore_ascii_case("z") {
         return Some(0);
     }
@@ -175,12 +176,27 @@ fn parse_utc_offset(text: &str) -> Option<i64> {
 /// `YYYY-MM-DD HH:MM:SS`, with the fraction only when non-zero and its
 /// trailing zeros trimmed.
 pub fn format_timestamp(micros: i64) -> String {
-    let total_seconds = micros.div_euclid(MICROS_PER_SECOND);
+    let days = micros.div_euclid(SECONDS_PER_DAY * MICROS_PER_SECOND);
+    format!(
+        "{} {}",
+        format_date(days),
+        format_clock(micros.rem_euclid(SECONDS_PER_DAY * MICROS_PER_SECOND))
+    )
+}
+
+/// Days since the Unix epoch → `YYYY-MM-DD`.
+pub fn format_date(days: i64) -> String {
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Microseconds since midnight → `HH:MM:SS`, with the fraction only when
+/// non-zero and its trailing zeros trimmed (hours are not wrapped at 24).
+pub fn format_clock(micros: i64) -> String {
+    let secs = micros.div_euclid(MICROS_PER_SECOND);
     let fraction = micros.rem_euclid(MICROS_PER_SECOND);
-    let (year, month, day) = civil_from_days(total_seconds.div_euclid(SECONDS_PER_DAY));
-    let secs = total_seconds.rem_euclid(SECONDS_PER_DAY);
     let mut out = format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        "{:02}:{:02}:{:02}",
         secs / 3600,
         secs % 3600 / 60,
         secs % 60

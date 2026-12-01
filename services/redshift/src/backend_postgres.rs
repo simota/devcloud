@@ -13,9 +13,10 @@
 //! ParameterStatus / BackendKeyData / RowDescription / DataRow /
 //! CommandComplete / ErrorResponse / ReadyForQuery.
 //!
-//! Like legacy backend, the command tag is derived from the *statement* via
-//! [`command_tag`] (not the wire CommandComplete), errors never echo the DSN,
-//! and a nil/closed backend reports a clear error.
+//! The command tag is PostgreSQL's CommandComplete tag (clients such as
+//! redshift_connector read the row count from `INSERT 0 n`), falling back to
+//! [`command_tag`] when none arrives; errors never echo the DSN, and a
+//! nil/closed backend reports a clear error.
 
 use std::future::Future;
 use std::sync::Mutex;
@@ -26,8 +27,8 @@ use tokio::net::TcpStream;
 use tokio::runtime::Runtime;
 
 use crate::backend::{
-    CatalogSnapshot, Column, ExecResult, Field, Schema, SqlBackend, SqlSession, SqlTransaction,
-    Table,
+    CatalogSnapshot, Column, ExecResult, Field, NullableExecResult, Schema, SqlBackend, SqlSession,
+    SqlTransaction, Table,
 };
 use crate::errors::SqlError;
 
@@ -127,10 +128,7 @@ impl Backend {
         drive(&self.runtime, conn.simple_query(statement))
     }
 
-    fn query_nullable(
-        &self,
-        statement: &str,
-    ) -> Result<(Vec<Field>, Vec<Vec<Option<String>>>), SqlError> {
+    fn query_nullable(&self, statement: &str) -> Result<NullableExecResult, SqlError> {
         let mut guard = self.conn.lock().unwrap();
         let conn = guard
             .as_mut()
@@ -148,10 +146,7 @@ impl SqlBackend for Backend {
         self.query(statement).map_err(|err| wrap_error("exec", err))
     }
 
-    fn exec_nullable(
-        &self,
-        statement: &str,
-    ) -> Result<(Vec<Field>, Vec<Vec<Option<String>>>), SqlError> {
+    fn exec_nullable(&self, statement: &str) -> Result<NullableExecResult, SqlError> {
         if self.conn.lock().unwrap().is_none() {
             return Err(SqlError::new("postgres redshift backend is not open"));
         }
@@ -235,10 +230,7 @@ impl SqlSession for Session {
         drive(&self.runtime, conn.simple_query(statement)).map_err(|err| wrap_error("exec", err))
     }
 
-    fn exec_nullable(
-        &mut self,
-        statement: &str,
-    ) -> Result<(Vec<Field>, Vec<Vec<Option<String>>>), SqlError> {
+    fn exec_nullable(&mut self, statement: &str) -> Result<NullableExecResult, SqlError> {
         let conn = self
             .conn
             .as_mut()
@@ -479,22 +471,17 @@ impl PgConn {
     /// ReadyForQuery. Mirrors `queryRows`: the returned tag is derived from the
     /// statement (not the wire CommandComplete).
     async fn simple_query(&mut self, statement: &str) -> Result<ExecResult, SqlError> {
-        let (fields, nullable_rows) = self.simple_query_nullable(statement).await?;
-        let rows: Vec<Vec<String>> = nullable_rows
-            .into_iter()
-            .map(|r| r.into_iter().map(|v| v.unwrap_or_default()).collect())
-            .collect();
-        Ok(ExecResult {
-            tag: command_tag(statement, rows.len()),
-            fields,
-            rows,
-        })
+        self.simple_query_nullable(statement)
+            .await
+            .map(ExecResult::from)
     }
 
+    /// Runs `statement`; the tag is PostgreSQL's last CommandComplete tag
+    /// (`INSERT 0 3`, `UPDATE 2`, ...), or [`command_tag`] when it sent none.
     async fn simple_query_nullable(
         &mut self,
         statement: &str,
-    ) -> Result<(Vec<Field>, Vec<Vec<Option<String>>>), SqlError> {
+    ) -> Result<NullableExecResult, SqlError> {
         let mut body = Vec::new();
         put_cstr(&mut body, statement);
         self.write_tagged(b'Q', &body)
@@ -503,13 +490,14 @@ impl PgConn {
 
         let mut fields: Vec<Field> = Vec::new();
         let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+        let mut command_complete: Option<String> = None;
         let mut error: Option<String> = None;
         loop {
             let (tag, payload) = self.read_message().await.map_err(SqlError::new)?;
             match tag {
                 b'T' => fields = parse_row_description(&payload),
                 b'D' => rows.push(parse_data_row_nullable(&payload)),
-                b'C' => {} // CommandComplete (tag ignored)
+                b'C' => command_complete = Some(read_cstr(&payload, &mut 0)),
                 b'E' => error = Some(parse_error_response(&payload)),
                 b'I' => {}     // EmptyQueryResponse
                 b'Z' => break, // ReadyForQuery
@@ -519,7 +507,10 @@ impl PgConn {
         if let Some(message) = error {
             return Err(SqlError::new(message));
         }
-        Ok((fields, rows))
+        let tag = command_complete
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or_else(|| command_tag(statement, rows.len()));
+        Ok(NullableExecResult { fields, rows, tag })
     }
 
     async fn terminate(&mut self) -> Result<(), String> {

@@ -226,18 +226,28 @@ pub fn write_ready_for_query(w: &mut impl Write) -> io::Result<()> {
     write_message(w, b'Z', &[PG_TRANSACTION_IDLE])
 }
 
-/// Mirrors `writeRowDescription`.
+/// Mirrors `writeRowDescription` (every column in text format).
 pub fn write_row_description(w: &mut impl Write, fields: &[PgField]) -> io::Result<()> {
+    write_row_description_with_formats(w, fields, &[])
+}
+
+/// A RowDescription whose per-column format codes are `formats` (missing
+/// entries are text).
+pub fn write_row_description_with_formats(
+    w: &mut impl Write,
+    fields: &[PgField],
+    formats: &[i16],
+) -> io::Result<()> {
     let mut body = Vec::new();
     put_i16(&mut body, fields.len() as i16);
-    for field in fields {
+    for (i, field) in fields.iter().enumerate() {
         put_cstring(&mut body, &field.name);
         put_i32(&mut body, 0); // table OID
         put_i16(&mut body, 0); // attribute number
         put_i32(&mut body, field.type_oid);
         put_i16(&mut body, field.type_size);
         put_i32(&mut body, -1); // type modifier
-        put_i16(&mut body, 0); // text format
+        put_i16(&mut body, formats.get(i).copied().unwrap_or(0));
     }
     write_message(w, b'T', &body)
 }
@@ -259,6 +269,22 @@ pub fn write_data_row(w: &mut impl Write, values: &[String]) -> io::Result<()> {
     for value in values {
         put_i32(&mut body, value.len() as i32);
         body.extend_from_slice(value.as_bytes());
+    }
+    write_message(w, b'D', &body)
+}
+
+/// A DataRow of already-encoded values; `None` is SQL NULL (length -1).
+pub fn write_encoded_data_row(w: &mut impl Write, values: &[Option<Vec<u8>>]) -> io::Result<()> {
+    let mut body = Vec::new();
+    put_i16(&mut body, values.len() as i16);
+    for value in values {
+        match value {
+            Some(bytes) => {
+                put_i32(&mut body, bytes.len() as i32);
+                body.extend_from_slice(bytes);
+            }
+            None => put_i32(&mut body, -1),
+        }
     }
     write_message(w, b'D', &body)
 }

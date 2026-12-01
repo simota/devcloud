@@ -17,7 +17,7 @@ use crate::cluster::{
     cluster_snapshot_from_config, default_cluster_identifier, normalize_cluster_endpoints,
     ClusterSnapshot, ClusterSnapshotMetadata,
 };
-use crate::engine::QueryResult;
+use crate::engine::{NullableQueryResult, QueryResult};
 use crate::errors::SqlError;
 use crate::model::{ensure_public_schema, Column, Database, QualifiedName, Table};
 use crate::pg_types::PgField;
@@ -254,12 +254,62 @@ impl Server {
         backend_session: &mut Option<Box<dyn SqlSession>>,
         statement: &str,
     ) -> Result<QueryResult, SqlError> {
+        self.execute_routed(backend_session, statement, |session, sql| {
+            let result = match session.as_mut() {
+                Some(s) => s.exec(sql)?,
+                None => self.backend.exec(sql)?,
+            };
+            Ok(query_result_from_backend(result))
+        })
+    }
+
+    /// [`Self::execute_sql_in`] keeping SQL `NULL` as `None`, for the pgwire
+    /// endpoint.
+    pub fn execute_sql_nullable_in(
+        &self,
+        backend_session: &mut Option<Box<dyn SqlSession>>,
+        statement: &str,
+    ) -> Result<NullableQueryResult, SqlError> {
+        self.execute_routed(backend_session, statement, |session, sql| {
+            let result = match session.as_mut() {
+                Some(s) => s.exec_nullable(sql)?,
+                None => self.backend.exec_nullable(sql)?,
+            };
+            Ok(NullableQueryResult {
+                fields: result
+                    .fields
+                    .into_iter()
+                    .map(|field| PgField {
+                        name: field.name,
+                        type_oid: field.type_oid,
+                        type_size: field.type_size,
+                    })
+                    .collect(),
+                rows: result.rows,
+                tag: result.tag,
+            })
+        })
+    }
+
+    /// Routes COPY/UNLOAD to devcloud when the backend does not implement
+    /// them, otherwise translates the statement, runs the backend SQL through
+    /// `exec`, and applies the translator's metadata effects.
+    fn execute_routed<R: From<QueryResult>>(
+        &self,
+        backend_session: &mut Option<Box<dyn SqlSession>>,
+        statement: &str,
+        exec: impl FnOnce(&mut Option<Box<dyn SqlSession>>, &str) -> Result<R, SqlError>,
+    ) -> Result<R, SqlError> {
         if !self.backend.handles_copy() {
             if crate::copy_backend::is_copy(statement) {
-                return self.copy_through_backend(backend_session, statement);
+                return self
+                    .copy_through_backend(backend_session, statement)
+                    .map(R::from);
             }
             if crate::copy_backend::is_unload(statement) {
-                return self.unload_through_backend(backend_session, statement);
+                return self
+                    .unload_through_backend(backend_session, statement)
+                    .map(R::from);
             }
         }
         let session = Session {
@@ -288,13 +338,10 @@ impl Server {
         } else {
             translated.backend_sql.as_str()
         };
-        let result = match backend_session.as_mut() {
-            Some(s) => s.exec(backend_sql)?,
-            None => self.backend.exec(backend_sql)?,
-        };
+        let result = exec(backend_session, backend_sql)?;
         self.shared
             .apply_translation_metadata_effects(&translated.metadata_effects)?;
-        Ok(query_result_from_backend(result))
+        Ok(result)
     }
 
     /// Mirrors `Server.executeSQLBatch`: runs the statements in order and

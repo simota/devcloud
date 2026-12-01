@@ -21,7 +21,7 @@ use crate::engine::QueryResult;
 use crate::errors::SqlError;
 use crate::pgwire_codec::{
     parse_startup_parameters, read_cstring, write_auth_cleartext_password, write_authentication_ok,
-    write_backend_key_data, write_command_complete, write_data_row, write_error_response,
+    write_backend_key_data, write_command_complete, write_encoded_data_row, write_error_response,
     write_message, write_parameter_statuses, write_ready_for_query, write_row_description,
     PG_PROTOCOL_VERSION, PG_SSL_REQUEST_CODE,
 };
@@ -283,13 +283,17 @@ impl Server {
                 let _ = write_error_response(w, "54000", &err.to_string());
                 break;
             }
-            match self.execute_sql_in(session, statement) {
+            match self.execute_sql_nullable_in(session, statement) {
                 Ok(result) => {
-                    self.record_sql_history(statement, &result, None);
+                    self.record_sql_history(statement, &result.to_query_result(), None);
                     if !result.fields.is_empty() {
                         let _ = write_row_description(w, &result.fields);
                         for row in &result.rows {
-                            let _ = write_data_row(w, row);
+                            let values: Vec<Option<Vec<u8>>> = row
+                                .iter()
+                                .map(|value| value.as_ref().map(|text| text.as_bytes().to_vec()))
+                                .collect();
+                            let _ = write_encoded_data_row(w, &values);
                         }
                     }
                     let _ = write_command_complete(w, &result.tag);

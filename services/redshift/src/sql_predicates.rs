@@ -243,7 +243,12 @@ pub fn is_memory_null(value: &str) -> bool {
 #[derive(Debug, Clone)]
 pub enum WhereExpr {
     Compare(WherePredicate),
-    IsNull { index: usize, negated: bool },
+    /// A comparison between literals (`1 = 0`) or a bare `true` / `false`.
+    Constant(bool),
+    IsNull {
+        index: usize,
+        negated: bool,
+    },
     And(Box<WhereExpr>, Box<WhereExpr>),
     Or(Box<WhereExpr>, Box<WhereExpr>),
 }
@@ -264,6 +269,7 @@ impl WhereExpr {
             WhereExpr::IsNull { index, negated } => {
                 row.get(*index).is_some_and(|cell| is_memory_null(cell)) != *negated
             }
+            WhereExpr::Constant(value) => *value,
             WhereExpr::And(left, right) => left.matches(row) && right.matches(row),
             WhereExpr::Or(left, right) => left.matches(row) || right.matches(row),
         }
@@ -293,6 +299,14 @@ pub fn parse_where_expr(table: &Table, where_part: &str) -> Result<WhereExpr, Sq
         }
     }
     let lower = part.to_ascii_lowercase();
+    match lower.as_str() {
+        "true" => return Ok(WhereExpr::Constant(true)),
+        "false" => return Ok(WhereExpr::Constant(false)),
+        _ => {}
+    }
+    if let Some(value) = constant_comparison(part)? {
+        return Ok(WhereExpr::Constant(value));
+    }
     for (suffix, negated) in [(" is not null", true), (" is null", false)] {
         if lower.ends_with(suffix) {
             let name = clean_column_identifier(&part[..part.len() - suffix.len()]);
@@ -302,6 +316,26 @@ pub fn parse_where_expr(table: &Table, where_part: &str) -> Result<WhereExpr, Sq
         }
     }
     Ok(WhereExpr::Compare(parse_where_predicate(table, part)?))
+}
+
+/// Evaluates a comparison whose left side is a number or string literal
+/// (`1 = 0`, `'a' <> 'b'`); `None` when it is not one.
+fn constant_comparison(part: &str) -> Result<Option<bool>, SqlError> {
+    let Some((left, op, right)) = split_where_comparison(part) else {
+        return Ok(None);
+    };
+    if !left.starts_with('\'') && left.parse::<f64>().is_err() {
+        return Ok(None);
+    }
+    let ordering = compare_sql_values(&parse_literal(&left)?, &parse_literal(&right)?);
+    Ok(Some(match op {
+        CompareOp::Eq => ordering == Ordering::Equal,
+        CompareOp::Ne => ordering != Ordering::Equal,
+        CompareOp::Gt => ordering == Ordering::Greater,
+        CompareOp::Ge => ordering != Ordering::Less,
+        CompareOp::Lt => ordering == Ordering::Less,
+        CompareOp::Le => ordering != Ordering::Greater,
+    }))
 }
 
 /// One memory-engine SELECT list expression.
@@ -1011,6 +1045,24 @@ mod tests {
 
     fn row(values: &[&str]) -> Vec<String> {
         values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn where_expr_evaluates_constant_comparisons() {
+        let table = make_table(&["ts", "sender"]);
+        for (clause, want) in [
+            ("1 = 0", false),
+            ("1 = 1", true),
+            ("1 <> 0", true),
+            ("'a' = 'a'", true),
+            ("2 < 10", true),
+            ("true", true),
+            ("FALSE", false),
+        ] {
+            let expr = parse_where_expr(&table, clause).unwrap();
+            assert_eq!(expr.matches(&row(&["x", "y"])), want, "{clause}");
+        }
+        assert!(parse_where_expr(&table, "missing = 1").is_err());
     }
 
     #[test]

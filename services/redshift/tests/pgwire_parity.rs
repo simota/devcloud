@@ -360,7 +360,7 @@ fn pgwire_extended_protocol_describe_portal_with_text_parameters() {
 }
 
 #[test]
-fn pgwire_extended_protocol_rejects_binary_result_formats() {
+fn pgwire_extended_protocol_rejects_unknown_result_format_codes() {
     let mut session = ExtendedQuerySession::new();
 
     let mut wire = Vec::new();
@@ -374,11 +374,11 @@ fn pgwire_extended_protocol_rejects_binary_result_formats() {
     wire.clear();
     session.handle_bind(
         &mut wire,
-        &bind_payload_with_result_formats("portal1", "stmt1", &[1]),
+        &bind_payload_with_result_formats("portal1", "stmt1", &[2]),
     );
     assert!(
         session.failed,
-        "binary result format did not mark extended session failed"
+        "unknown result format code did not mark extended session failed"
     );
     assert_eq!(
         read_test_buffer_message_types(&wire),
@@ -387,7 +387,7 @@ fn pgwire_extended_protocol_rejects_binary_result_formats() {
     );
     assert!(
         !contains_bytes(&wire, b"select 1"),
-        "binary result format error leaked SQL text: {:?}",
+        "format code error leaked SQL text: {:?}",
         String::from_utf8_lossy(&wire)
     );
 }
