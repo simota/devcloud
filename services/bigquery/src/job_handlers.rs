@@ -137,6 +137,24 @@ impl Server {
             Ok(jobs) => jobs,
             Err(_) => return ApiResponse::error(500, "backendError", "internal error"),
         };
+        let mut states = Vec::new();
+        for value in query.get_all("stateFilter") {
+            if !["done", "pending", "running"].contains(&value.to_ascii_lowercase().as_str()) {
+                return ApiResponse::error(
+                    400,
+                    "invalid",
+                    &format!("Invalid value for stateFilter: {value}"),
+                );
+            }
+            states.push(value.to_ascii_uppercase());
+        }
+        let jobs: Vec<_> = if states.is_empty() {
+            jobs
+        } else {
+            jobs.into_iter()
+                .filter(|job| states.contains(&job.job.status.state))
+                .collect()
+        };
         let offset = match row_offset_from_request(query) {
             Ok(offset) => offset,
             Err(message) => return ApiResponse::error(400, "invalid", &message),

@@ -125,6 +125,14 @@ impl Query {
             .map(|(_, v)| v.as_str())
             .unwrap_or("")
     }
+
+    /// Every value of a repeated parameter, in request order.
+    pub fn get_all<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.params
+            .iter()
+            .filter(move |(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// legacy `url.QueryUnescape`: `+` → space, `%XX` → byte; invalid escapes fail.

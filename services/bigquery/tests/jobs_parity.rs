@@ -466,6 +466,40 @@ fn jobs_list_cancel_and_delete_metadata() {
     );
 }
 
+#[test]
+fn jobs_list_honours_state_filter() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    create_table_for_test(&server, "local-project", "analytics", "people");
+    insert_rows_for_test(&server, "local-project", "analytics", "people");
+    insert_query_job_for_test(&server, "local-project", "job_a");
+    insert_query_job_for_test(&server, "local-project", "job_b");
+
+    let listed = |query: &str| -> Vec<String> {
+        let list = server.list_jobs("local-project", &Query::parse(query));
+        assert_eq!(list.status, 200, "{query}: {}", list.body_str());
+        let response: JobsListResponse = serde_json::from_slice(&list.body).expect("decode list");
+        response
+            .jobs
+            .iter()
+            .map(|job| job.job_reference.job_id.clone())
+            .collect()
+    };
+    assert!(listed("stateFilter=running").is_empty());
+    assert!(listed("stateFilter=pending&stateFilter=running").is_empty());
+    assert_eq!(listed("stateFilter=done"), ["job_a", "job_b"]);
+    assert_eq!(
+        listed("stateFilter=running&stateFilter=done"),
+        ["job_a", "job_b"]
+    );
+    assert_eq!(listed(""), ["job_a", "job_b"]);
+    assert!(listed("stateFilter=running&maxResults=1").is_empty());
+
+    let invalid = server.list_jobs("local-project", &Query::parse("stateFilter=finished"));
+    assert_eq!(invalid.status, 400, "{}", invalid.body_str());
+}
+
 // legacy: TestJobsInsertCopyJobCopiesTableMetadataAndRows
 #[test]
 fn jobs_insert_copy_job_copies_table_metadata_and_rows() {
