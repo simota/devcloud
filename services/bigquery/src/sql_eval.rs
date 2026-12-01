@@ -25,6 +25,9 @@ use crate::sql_parser::{
     fields_for_query, AggregateArgument, AggregateColumn, AggregateFunction, AggregateSelection,
     ComparisonOp, FromSource, SelectItem, SimpleSelectQuery, WhereCondition,
 };
+use crate::timestamp::{
+    format_date, format_timestamp_canonical, raw_date_days, raw_timestamp_micros,
+};
 use crate::wire_json;
 
 /// legacy `queryExecutionResult`.
@@ -43,12 +46,16 @@ fn execute_parsed_query(
     let selected_fields = fields_for_query(schema, &query.selected_fields)?;
     let mut filtered: Vec<&StoredRow> = rows
         .iter()
-        .filter(|row| row_matches_query(row, query))
+        .filter(|row| row_matches_query(row, schema, query))
         .collect();
     if !query.order_by.is_empty() {
+        let order_type = schema_field_type(schema, &query.order_by);
         filtered.sort_by(|a, b| {
-            let cmp =
-                compare_raw_values(raw_field(a, &query.order_by), raw_field(b, &query.order_by));
+            let cmp = compare_typed_raw_values(
+                raw_field(a, &query.order_by),
+                raw_field(b, &query.order_by),
+                order_type.as_deref(),
+            );
             if query.order_desc {
                 cmp.reverse()
             } else {
@@ -314,8 +321,12 @@ pub fn execute_parsed_query_with_server(
     }
 
     if !query.order_by.is_empty() {
+        let order_type = match order_by_projected_idx {
+            Some(idx) => Some(fields[idx].field_type.clone()),
+            None => schema_field_type(schema, &query.order_by),
+        };
         projected.sort_by(|(_, a), (_, b)| {
-            let cmp = compare_raw_values(a, b);
+            let cmp = compare_typed_raw_values(a, b, order_type.as_deref());
             if query.order_desc {
                 cmp.reverse()
             } else {
@@ -364,7 +375,7 @@ fn filter_rows<'a>(
                 _ => return Err("WHERE condition must evaluate to BOOLEAN".to_string()),
             }
         } else {
-            row_matches_query(row, query)
+            row_matches_query(row, schema, query)
         };
         if matched {
             filtered.push(row);
@@ -528,6 +539,7 @@ fn execute_aggregate_query(
     // non-stable sort over random map iteration order; keys are unique, so the
     // only ties `compareRawValues` can report are numerically-equal distinct
     // literals, where legacy order is unspecified — first-seen stable order here.
+    let group_type = schema_field_type(ctx.schema, &query.group_by);
     let mut keys: Vec<String> = Vec::new();
     let mut groups: BTreeMap<String, Vec<&StoredRow>> = BTreeMap::new();
     for row in rows {
@@ -536,13 +548,15 @@ fn execute_aggregate_query(
             .get(&query.group_by)
             .map(|raw| raw.get())
             .unwrap_or("null");
-        if !groups.contains_key(raw) {
-            keys.push(raw.to_string());
+        let key =
+            canonical_temporal_raw(raw, group_type.as_deref()).unwrap_or_else(|| raw.to_string());
+        if !groups.contains_key(&key) {
+            keys.push(key.clone());
         }
-        groups.entry(raw.to_string()).or_default().push(row);
+        groups.entry(key).or_default().push(row);
     }
     keys.sort_by(|a, b| {
-        let cmp = compare_raw_values(a, b);
+        let cmp = compare_typed_raw_values(a, b, group_type.as_deref());
         if query.order_desc {
             cmp.reverse()
         } else {
@@ -664,7 +678,7 @@ fn aggregate_value(
             })
         }
         AggregateFunction::Min | AggregateFunction::Max => {
-            Ok(min_max_aggregate(rows, &field.name, aggregate.function)
+            Ok(min_max_aggregate(rows, field, aggregate.function)
                 .map(raw_value_for_response)
                 .unwrap_or(Value::Null))
         }
@@ -722,12 +736,12 @@ fn float_aggregate(rows: &[&StoredRow], field_name: &str) -> Result<(f64, usize)
 /// legacy `minMaxAggregate`.
 fn min_max_aggregate<'a>(
     rows: &[&'a StoredRow],
-    field_name: &str,
+    field: &TableFieldSchema,
     function: AggregateFunction,
 ) -> Option<&'a str> {
     let mut selected: Option<&str> = None;
     for row in rows {
-        let Some(raw) = row.json.get(field_name) else {
+        let Some(raw) = row.json.get(&field.name) else {
             continue;
         };
         let raw = raw.get();
@@ -738,7 +752,7 @@ fn min_max_aggregate<'a>(
             selected = Some(raw);
             continue;
         };
-        let cmp = compare_raw_values(raw, current);
+        let cmp = compare_typed_raw_values(raw, current, Some(&field.field_type));
         if function == AggregateFunction::Min && cmp == Ordering::Less
             || function == AggregateFunction::Max && cmp == Ordering::Greater
         {
@@ -785,18 +799,22 @@ pub(crate) fn aggregate_numeric_type(field: &TableFieldSchema) -> String {
 /// flattened `WhereConditions` / legacy single-condition fields are
 /// unreachable from the parser (it always fills the groups), so only the
 /// groups are consulted.
-fn row_matches_query(row: &StoredRow, query: &SimpleSelectQuery) -> bool {
+fn row_matches_query(row: &StoredRow, schema: &TableSchema, query: &SimpleSelectQuery) -> bool {
     if query.where_condition_groups.is_empty() {
         return true;
     }
     query
         .where_condition_groups
         .iter()
-        .any(|group| row_matches_all_conditions(row, group))
+        .any(|group| row_matches_all_conditions(row, schema, group))
 }
 
 /// legacy `rowMatchesAllConditions`.
-fn row_matches_all_conditions(row: &StoredRow, conditions: &[WhereCondition]) -> bool {
+fn row_matches_all_conditions(
+    row: &StoredRow,
+    schema: &TableSchema,
+    conditions: &[WhereCondition],
+) -> bool {
     conditions.iter().all(|condition| {
         let Some(raw) = row.json.get(&condition.field) else {
             return false;
@@ -805,7 +823,8 @@ fn row_matches_all_conditions(row: &StoredRow, conditions: &[WhereCondition]) ->
         if is_json_null(raw) {
             return false;
         }
-        let cmp = compare_raw_values(raw, &condition.value_raw);
+        let field_type = schema_field_type(schema, &condition.field);
+        let cmp = compare_typed_raw_values(raw, &condition.value_raw, field_type.as_deref());
         let matches = match condition.op {
             ComparisonOp::Eq => cmp == Ordering::Equal,
             ComparisonOp::NotEq => cmp != Ordering::Equal,
@@ -817,6 +836,32 @@ fn row_matches_all_conditions(row: &StoredRow, conditions: &[WhereCondition]) ->
         // legacy spells every `NOT <op>` case out; each is the exact negation.
         matches != condition.negated
     })
+}
+
+/// [`compare_raw_values`] that orders TIMESTAMP values as instants and DATE
+/// values as dates whenever both sides parse as such.
+fn compare_typed_raw_values(left: &str, right: &str, field_type: Option<&str>) -> Ordering {
+    let field_type = field_type.unwrap_or("").to_ascii_uppercase();
+    let parsed = match field_type.as_str() {
+        "TIMESTAMP" => raw_timestamp_micros(left).zip(raw_timestamp_micros(right)),
+        "DATE" => raw_date_days(left).zip(raw_date_days(right)),
+        _ => None,
+    };
+    match parsed {
+        Some((left, right)) => left.cmp(&right),
+        None => compare_raw_values(left, right),
+    }
+}
+
+/// The canonical JSON spelling of a TIMESTAMP / DATE raw value, so equal
+/// instants written differently group together.
+fn canonical_temporal_raw(raw: &str, field_type: Option<&str>) -> Option<String> {
+    let canonical = match field_type?.to_ascii_uppercase().as_str() {
+        "TIMESTAMP" => format_timestamp_canonical(raw_timestamp_micros(raw)?),
+        "DATE" => format_date(raw_date_days(raw)?),
+        _ => return None,
+    };
+    Some(String::from_utf8(wire_json::marshal(&canonical)).expect("json string is utf-8"))
 }
 
 /// legacy `compareRawValues`: numeric comparison when both sides parse as floats

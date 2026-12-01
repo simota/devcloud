@@ -610,15 +610,38 @@ fn insert_access_log_rows(server: &Server) {
     );
 }
 
+/// `jobs.query` the way google-cloud-bigquery (Python) sends it:
+/// `formatOptions.useInt64Timestamp = true`.
 fn jobs_query_response(server: &Server, query: &str) -> QueryResponse {
-    let body = json!({"query": query, "useLegacySql": false});
+    jobs_query_response_with(server, query, true)
+}
+
+fn jobs_query_response_with(
+    server: &Server,
+    query: &str,
+    use_int64_timestamp: bool,
+) -> QueryResponse {
+    let body = json!({
+        "query": query,
+        "useLegacySql": false,
+        "formatOptions": {"useInt64Timestamp": use_int64_timestamp}
+    });
     let response = server.query_rows("local-project", body.to_string().as_bytes());
     assert_eq!(response.status, 200, "jobs.query: {}", response.body_str());
     serde_json::from_slice(&response.body).expect("decode jobs.query response")
 }
 
-/// `jobs.insert` (query job) followed by `getQueryResults`.
+/// `jobs.insert` (query job) followed by `getQueryResults` with
+/// `formatOptions.useInt64Timestamp=true`, like the Python client.
 fn jobs_insert_results(server: &Server, query: &str) -> QueryResponse {
+    jobs_insert_results_with(server, query, true)
+}
+
+fn jobs_insert_results_with(
+    server: &Server,
+    query: &str,
+    use_int64_timestamp: bool,
+) -> QueryResponse {
     let body = json!({"configuration": {"query": {"query": query, "useLegacySql": false}}});
     let inserted = server.insert_job("local-project", body.to_string().as_bytes());
     assert_eq!(inserted.status, 200, "jobs.insert: {}", inserted.body_str());
@@ -626,7 +649,9 @@ fn jobs_insert_results(server: &Server, query: &str) -> QueryResponse {
     let results = server.get_query_results(
         "local-project",
         &job.job_reference.job_id,
-        &Query::parse(""),
+        &Query::parse(&format!(
+            "formatOptions.useInt64Timestamp={use_int64_timestamp}"
+        )),
     );
     assert_eq!(
         results.status,
@@ -674,8 +699,8 @@ fn jobs_query_and_insert_support_multiple_aggregates() {
         ("c", "INTEGER", json!("5")),
         ("d", "INTEGER", json!("3")),
         ("n", "INTEGER", json!("1")),
-        ("mi", "TIMESTAMP", json!("2026-11-30T23:59:59Z")),
-        ("ma", "TIMESTAMP", json!("2026-12-01T12:00:00Z")),
+        ("mi", "TIMESTAMP", json!("1796083199000000")),
+        ("ma", "TIMESTAMP", json!("1796126400000000")),
         ("ld", "DATE", json!("2026-11-30")),
         ("lx", "DATE", json!("2026-12-02")),
     ];
@@ -689,7 +714,7 @@ fn jobs_query_and_insert_support_multiple_aggregates() {
         &server,
         "SELECT access_time FROM `local-project.analytics.access_log` WHERE registration_id = 'r3'",
     );
-    assert_eq!(selected.rows[0].f[0].v, json!("2026-11-30T23:59:59Z"));
+    assert_eq!(selected.rows[0].f[0].v, json!("1796083199000000"));
 }
 
 #[test]
@@ -704,8 +729,8 @@ fn jobs_query_and_insert_support_multiple_aggregates_with_typed_where() {
         ("c", "INTEGER", json!("3")),
         ("d", "INTEGER", json!("2")),
         ("n", "INTEGER", json!("1")),
-        ("mi", "TIMESTAMP", json!("2026-12-01T07:30:00Z")),
-        ("ma", "TIMESTAMP", json!("2026-12-01T09:00:00Z")),
+        ("mi", "TIMESTAMP", json!("1796110200000000")),
+        ("ma", "TIMESTAMP", json!("1796115600000000")),
         ("ld", "DATE", json!("2026-12-01")),
         ("lx", "DATE", json!("2026-12-01")),
     ];
@@ -814,19 +839,19 @@ fn jobs_query_supports_multiple_aggregates_with_group_by() {
                 json!("1"),
                 json!("2026-11-30"),
                 json!("1"),
-                json!("2026-11-30T23:59:59Z")
+                json!("1796083199000000")
             ],
             vec![
                 json!("3"),
                 json!("2026-12-01"),
                 json!("2"),
-                json!("2026-12-01T09:00:00Z")
+                json!("1796115600000000")
             ],
             vec![
                 json!("1"),
                 json!("2026-12-02"),
                 json!("0"),
-                json!("2026-12-01T12:00:00Z")
+                json!("1796126400000000")
             ],
         ]
     );
@@ -844,6 +869,216 @@ fn jobs_query_rejects_ungrouped_field_next_to_aggregates() {
     )
     .expect_err("ungrouped field must fail");
     assert_eq!(err, "selected field must be grouped or aggregated");
+}
+
+// --- TIMESTAMP wire encoding and instant/date ordering ------------------------
+
+const T0: &str = "1788393600000000"; // 2026-09-03T00:00:00Z
+const T1: &str = "1788397200000000"; // 2026-09-03T01:00:00Z
+const T2: &str = "1788400800000000"; // 2026-09-03T02:00:00Z
+
+/// The same instants spelled every way loaders and insertAll accept, plus a
+/// RECORD and a REPEATED TIMESTAMP, and unpadded / padded DATEs.
+fn create_mixed_timestamp_table(server: &Server) {
+    create_dataset_for_test(server, "local-project", "analytics");
+    let table = json!({
+        "tableReference": {"tableId": "events"},
+        "schema": {"fields": [
+            {"name": "id", "type": "STRING"},
+            {"name": "ts", "type": "TIMESTAMP"},
+            {"name": "day", "type": "DATE"},
+            {"name": "meta", "type": "RECORD", "fields": [{"name": "seen", "type": "TIMESTAMP"}]},
+            {"name": "history", "type": "TIMESTAMP", "mode": "REPEATED"}
+        ]}
+    });
+    let response = server.create_table("local-project", "analytics", table.to_string().as_bytes());
+    assert_eq!(
+        response.status,
+        200,
+        "create table: {}",
+        response.body_str()
+    );
+    let rows = json!({"rows": [
+        {"json": {"id": "z", "ts": "2026-09-03T01:00:00Z", "day": "2026-10-01",
+                  "meta": {"seen": "2026-09-03 01:00:00 UTC"},
+                  "history": ["2026-09-03T10:00:00+09:00", "1788400800"]}},
+        {"json": {"id": "half", "ts": "2026-09-03 01:00:00.5 UTC", "day": "2026-9-30"}},
+        {"json": {"id": "tokyo", "ts": "2026-09-03T10:00:00+09:00", "day": "2026-09-02"}},
+        {"json": {"id": "west", "ts": "2026-09-02 23:00:00-03:00", "day": "2026-10-02"}},
+        {"json": {"id": "epoch", "ts": "1788393600", "day": null}}
+    ]});
+    let response = server.insert_rows(
+        "local-project",
+        "analytics",
+        "events",
+        rows.to_string().as_bytes(),
+    );
+    assert_eq!(response.status, 200, "insert rows: {}", response.body_str());
+    assert!(
+        !response.body_str().contains("insertErrors"),
+        "insert errors: {}",
+        response.body_str()
+    );
+}
+
+fn column_values(response: &QueryResponse, column: usize) -> Vec<serde_json::Value> {
+    response
+        .rows
+        .iter()
+        .map(|row| row.f[column].v.clone())
+        .collect()
+}
+
+#[test]
+fn timestamp_min_max_use_instants_and_int64_or_float_seconds_on_both_query_paths() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_mixed_timestamp_table(&server);
+    let query = "SELECT MIN(ts) AS mi, MAX(ts) AS ma, COUNT(DISTINCT ts) AS d FROM `local-project.analytics.events`";
+
+    let int64 = [
+        ("mi", "TIMESTAMP", json!(T0)),
+        ("ma", "TIMESTAMP", json!(T2)),
+        ("d", "INTEGER", json!("4")),
+    ];
+    assert_single_row(
+        "jobs.query int64",
+        &jobs_query_response_with(&server, query, true),
+        &int64,
+    );
+    assert_single_row(
+        "jobs.insert int64",
+        &jobs_insert_results_with(&server, query, true),
+        &int64,
+    );
+
+    let float_seconds = [
+        ("mi", "TIMESTAMP", json!("1.7883936E9")),
+        ("ma", "TIMESTAMP", json!("1.7884008E9")),
+        ("d", "INTEGER", json!("4")),
+    ];
+    assert_single_row(
+        "jobs.query float",
+        &jobs_query_response_with(&server, query, false),
+        &float_seconds,
+    );
+    assert_single_row(
+        "jobs.insert float",
+        &jobs_insert_results_with(&server, query, false),
+        &float_seconds,
+    );
+}
+
+#[test]
+fn timestamp_where_and_order_by_compare_instants() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_mixed_timestamp_table(&server);
+    let table = "`local-project.analytics.events`";
+
+    // (query, expected ids in result order)
+    let cases: [(String, &[&str]); 6] = [
+        (
+            format!("SELECT id FROM {table} WHERE ts = TIMESTAMP '2026-09-03 10:00:00+09:00'"),
+            &["z", "tokyo"],
+        ),
+        (
+            format!("SELECT id FROM {table} WHERE ts > TIMESTAMP '2026-09-03T01:00:00Z'"),
+            &["half", "west"],
+        ),
+        // String literal on the simple WHERE path is compared as an instant.
+        (
+            format!("SELECT id FROM {table} WHERE ts >= '2026-09-03 01:00:00 UTC'"),
+            &["z", "half", "tokyo", "west"],
+        ),
+        // ... and on the expression WHERE path.
+        (
+            format!("SELECT id FROM {table} WHERE (ts < '2026-09-03T01:00:00.000001Z')"),
+            &["z", "tokyo", "epoch"],
+        ),
+        (
+            format!("SELECT id FROM {table} ORDER BY ts"),
+            &["epoch", "z", "tokyo", "half", "west"],
+        ),
+        // DATE values order as dates, not strings ("2026-9-30" < "2026-10-01").
+        (
+            format!("SELECT id FROM {table} WHERE day < DATE '2026-10-02' ORDER BY day DESC"),
+            &["z", "half", "tokyo"],
+        ),
+    ];
+    for (query, expected) in cases {
+        let response = jobs_query_response(&server, &query);
+        let ids: Vec<serde_json::Value> = column_values(&response, 0);
+        let expected: Vec<serde_json::Value> = expected.iter().map(|id| json!(id)).collect();
+        assert_eq!(ids, expected, "{query}");
+    }
+
+    let response = jobs_query_response(
+        &server,
+        &format!("SELECT ts, COUNT(*) AS c FROM {table} GROUP BY ts ORDER BY ts"),
+    );
+    assert_eq!(column_values(&response, 0)[1], json!(T1), "grouped instant");
+    assert_eq!(
+        column_values(&response, 1)[1],
+        json!("2"),
+        "z and tokyo group"
+    );
+}
+
+#[test]
+fn tabledata_list_and_queries_encode_nested_timestamps() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_mixed_timestamp_table(&server);
+
+    let list = |params: &str| -> serde_json::Value {
+        let response = server.list_rows(
+            "local-project",
+            "analytics",
+            "events",
+            &Query::parse(params),
+        );
+        assert_eq!(
+            response.status,
+            200,
+            "tabledata.list: {}",
+            response.body_str()
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&response.body).expect("decode tabledata.list");
+        body["rows"][0]["f"].clone()
+    };
+
+    let int64 = list("formatOptions.useInt64Timestamp=true");
+    assert_eq!(int64[1]["v"], json!(T1), "top-level");
+    assert_eq!(int64[3]["v"], json!({"seen": T1}), "RECORD sub-field");
+    assert_eq!(int64[4]["v"], json!([T1, T2]), "REPEATED");
+    assert_eq!(int64[2]["v"], json!("2026-10-01"), "DATE untouched");
+
+    for params in ["", "formatOptions.useInt64Timestamp=false"] {
+        let float_seconds = list(params);
+        assert_eq!(float_seconds[1]["v"], json!("1.7883972E9"), "{params:?}");
+        assert_eq!(
+            float_seconds[3]["v"],
+            json!({"seen": "1.7883972E9"}),
+            "{params:?}"
+        );
+        assert_eq!(
+            float_seconds[4]["v"],
+            json!(["1.7883972E9", "1.7884008E9"]),
+            "{params:?}"
+        );
+    }
+
+    let query = "SELECT meta, history FROM `local-project.analytics.events` WHERE id = 'z'";
+    let response = jobs_query_response(&server, query);
+    assert_eq!(response.rows[0].f[0].v, json!({"seen": T1}));
+    assert_eq!(response.rows[0].f[1].v, json!([T1, T2]));
+    let response = jobs_insert_results_with(&server, query, false);
+    assert_eq!(
+        response.rows[0].f[1].v,
+        json!(["1.7883972E9", "1.7884008E9"])
+    );
 }
 
 // --- minimal tempdir --------------------------------------------------------
