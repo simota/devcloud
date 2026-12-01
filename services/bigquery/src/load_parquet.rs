@@ -32,7 +32,8 @@ use prost::bytes::Bytes;
 
 use crate::model::{RawJson, StoredRow, TableFieldSchema, TableSchema};
 use crate::responses::default_string;
-use crate::tabledata_handlers::{civil_from_days, validate_row_json};
+use crate::tabledata_handlers::validate_row_json;
+use crate::timestamp::civil_from_days;
 use crate::wire_json;
 
 const MICROS_PER_SECOND: i64 = 1_000_000;

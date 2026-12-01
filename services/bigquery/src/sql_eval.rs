@@ -11,7 +11,7 @@
 //! the legacy test suite exercises — round-trip identically.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -22,8 +22,11 @@ use crate::sql_expr::{
     eval_expr, find_schema_field, schema_field_type, validate_and_infer_expr_type, SqlValue,
 };
 use crate::sql_parser::{
-    aggregate_field, fields_for_query, grouped_aggregate_dry_run_fields, AggregateFunction,
-    AggregateSelection, ComparisonOp, FromSource, SelectItem, SimpleSelectQuery, WhereCondition,
+    fields_for_query, AggregateArgument, AggregateColumn, AggregateFunction, AggregateSelection,
+    ComparisonOp, FromSource, SelectItem, SimpleSelectQuery, WhereCondition,
+};
+use crate::timestamp::{
+    format_date, format_timestamp_canonical, raw_date_days, raw_timestamp_micros,
 };
 use crate::wire_json;
 
@@ -34,8 +37,8 @@ pub struct QueryExecutionResult {
     pub rows: Vec<TableDataRow>,
 }
 
-/// legacy `executeParsedQuery` (non-expression fast path).
-pub fn execute_parsed_query(
+/// legacy `executeParsedQuery` (non-expression, non-aggregate fast path).
+fn execute_parsed_query(
     schema: &TableSchema,
     rows: &[StoredRow],
     query: &SimpleSelectQuery,
@@ -43,18 +46,16 @@ pub fn execute_parsed_query(
     let selected_fields = fields_for_query(schema, &query.selected_fields)?;
     let mut filtered: Vec<&StoredRow> = rows
         .iter()
-        .filter(|row| row_matches_query(row, query))
+        .filter(|row| row_matches_query(row, schema, query))
         .collect();
-    if let Some(aggregate) = &query.aggregate {
-        if !query.group_by.is_empty() {
-            return execute_grouped_aggregate_query(&filtered, schema, query, aggregate);
-        }
-        return execute_aggregate_query(&filtered, schema, aggregate);
-    }
     if !query.order_by.is_empty() {
+        let order_type = schema_field_type(schema, &query.order_by);
         filtered.sort_by(|a, b| {
-            let cmp =
-                compare_raw_values(raw_field(a, &query.order_by), raw_field(b, &query.order_by));
+            let cmp = compare_typed_raw_values(
+                raw_field(a, &query.order_by),
+                raw_field(b, &query.order_by),
+                order_type.as_deref(),
+            );
             if query.order_desc {
                 cmp.reverse()
             } else {
@@ -102,11 +103,14 @@ pub fn dry_run_parsed_query_with_server(
             depth,
         )?;
     }
-    if let Some(aggregate) = &query.aggregate {
-        if !query.group_by.is_empty() {
-            return grouped_aggregate_dry_run_fields(schema, &query.group_by, aggregate);
-        }
-        return aggregate_dry_run_fields_from_schema(schema, aggregate);
+    if query.is_aggregate() {
+        let ctx = AggregateContext {
+            server,
+            default_project_id,
+            schema,
+            depth,
+        };
+        return aggregate_output_fields(&ctx, query);
     }
     if !query.has_computed_select() && !matches!(query.from_source, FromSource::None) {
         return fields_for_query(schema, &query.selected_fields);
@@ -118,13 +122,6 @@ pub fn dry_run_parsed_query_with_server(
         &query.select_items,
         depth,
     )
-}
-
-fn aggregate_dry_run_fields_from_schema(
-    schema: &TableSchema,
-    aggregate: &AggregateSelection,
-) -> Result<Vec<TableFieldSchema>, String> {
-    crate::sql_parser::aggregate_dry_run_fields(schema, aggregate)
 }
 
 fn build_select_item_fields(
@@ -189,6 +186,16 @@ pub fn execute_parsed_query_with_server(
     query: &SimpleSelectQuery,
     depth: i32,
 ) -> Result<QueryExecutionResult, String> {
+    if query.is_aggregate() {
+        let ctx = AggregateContext {
+            server,
+            default_project_id,
+            schema,
+            depth,
+        };
+        let filtered = filter_rows(server, default_project_id, schema, rows, query, depth)?;
+        return execute_aggregate_query(&ctx, &filtered, query);
+    }
     if !query.has_computed_select()
         && query.where_expr.is_none()
         && !matches!(query.from_source, FromSource::None)
@@ -234,36 +241,7 @@ pub fn execute_parsed_query_with_server(
         });
     }
 
-    let mut filtered: Vec<&StoredRow> = Vec::new();
-    for row in rows {
-        let matched = if let Some(where_expr) = &query.where_expr {
-            let val = eval_expr(
-                server,
-                default_project_id,
-                where_expr,
-                &|name| row_ident_value(row, schema, name),
-                depth,
-            )?;
-            match val {
-                SqlValue::Bool(b) => b,
-                SqlValue::Null => false,
-                _ => return Err("WHERE condition must evaluate to BOOLEAN".to_string()),
-            }
-        } else {
-            row_matches_query(row, query)
-        };
-        if matched {
-            filtered.push(row);
-        }
-    }
-
-    if let Some(aggregate) = &query.aggregate {
-        if !query.group_by.is_empty() {
-            return execute_grouped_aggregate_query(&filtered, schema, query, aggregate);
-        }
-        return execute_aggregate_query(&filtered, schema, aggregate);
-    }
-
+    let filtered = filter_rows(server, default_project_id, schema, rows, query, depth)?;
     let fields = build_select_item_fields(
         server,
         default_project_id,
@@ -343,8 +321,12 @@ pub fn execute_parsed_query_with_server(
     }
 
     if !query.order_by.is_empty() {
+        let order_type = match order_by_projected_idx {
+            Some(idx) => Some(fields[idx].field_type.clone()),
+            None => schema_field_type(schema, &query.order_by),
+        };
         projected.sort_by(|(_, a), (_, b)| {
-            let cmp = compare_raw_values(a, b);
+            let cmp = compare_typed_raw_values(a, b, order_type.as_deref());
             if query.order_desc {
                 cmp.reverse()
             } else {
@@ -367,6 +349,39 @@ pub fn execute_parsed_query_with_server(
         fields,
         rows: response_rows,
     })
+}
+
+fn filter_rows<'a>(
+    server: &Server,
+    default_project_id: &str,
+    schema: &TableSchema,
+    rows: &'a [StoredRow],
+    query: &SimpleSelectQuery,
+    depth: i32,
+) -> Result<Vec<&'a StoredRow>, String> {
+    let mut filtered = Vec::new();
+    for row in rows {
+        let matched = if let Some(where_expr) = &query.where_expr {
+            let val = eval_expr(
+                server,
+                default_project_id,
+                where_expr,
+                &|name| row_ident_value(row, schema, name),
+                depth,
+            )?;
+            match val {
+                SqlValue::Bool(b) => b,
+                SqlValue::Null => false,
+                _ => return Err("WHERE condition must evaluate to BOOLEAN".to_string()),
+            }
+        } else {
+            row_matches_query(row, schema, query)
+        };
+        if matched {
+            filtered.push(row);
+        }
+    }
+    Ok(filtered)
 }
 
 fn row_ident_value(row: &StoredRow, schema: &TableSchema, name: &str) -> Option<SqlValue> {
@@ -409,120 +424,122 @@ pub fn query_result_rows_to_stored_rows(result: &QueryExecutionResult) -> Vec<St
         .collect()
 }
 
-/// legacy `executeAggregateQuery`.
-pub(crate) fn execute_aggregate_query(
-    rows: &[&StoredRow],
-    schema: &TableSchema,
-    aggregate: &AggregateSelection,
-) -> Result<QueryExecutionResult, String> {
-    let field_name = if aggregate.alias.is_empty() {
-        "f0_"
-    } else {
-        &aggregate.alias
-    };
+struct AggregateContext<'a> {
+    server: &'a Server,
+    default_project_id: &'a str,
+    schema: &'a TableSchema,
+    depth: i32,
+}
 
-    let field = aggregate_field(schema, aggregate);
-
-    if aggregate.field == "*" {
-        if aggregate.function != AggregateFunction::Count {
-            return Err(format!("{} requires a field", aggregate.function.name()));
+/// Output schema of an aggregate query, in SELECT order.
+fn aggregate_output_fields(
+    ctx: &AggregateContext,
+    query: &SimpleSelectQuery,
+) -> Result<Vec<TableFieldSchema>, String> {
+    let mut fields = Vec::with_capacity(query.aggregate_columns.len());
+    for column in &query.aggregate_columns {
+        match column {
+            AggregateColumn::GroupKey => {
+                fields.extend(fields_for_query(
+                    ctx.schema,
+                    std::slice::from_ref(&query.group_by),
+                )?);
+            }
+            AggregateColumn::Aggregate(aggregate) => fields.push(TableFieldSchema {
+                name: aggregate.name.clone(),
+                field_type: aggregate_result_type(ctx, aggregate)?,
+                mode: "NULLABLE".to_string(),
+                ..Default::default()
+            }),
         }
-        return Ok(single_aggregate_result(
-            field_name,
-            "INTEGER",
-            &rows.len().to_string(),
-        ));
     }
-    let Some(field) = field else {
-        return Err(format!(
-            "aggregate field {:?} does not exist",
-            aggregate.field
-        ));
-    };
+    Ok(fields)
+}
 
-    match aggregate.function {
-        AggregateFunction::Count => {
-            let count = rows
-                .iter()
-                .filter(|row| {
-                    row.json
-                        .get(&aggregate.field)
-                        .map(|raw| !is_json_null(raw.get()))
-                        .unwrap_or(false)
-                })
-                .count();
-            Ok(single_aggregate_result(
-                field_name,
-                "INTEGER",
-                &count.to_string(),
-            ))
+/// legacy `aggregateField`: the first schema field with that name.
+fn aggregate_field<'a>(
+    schema: &'a TableSchema,
+    field_name: &str,
+) -> Result<&'a TableFieldSchema, String> {
+    schema
+        .fields
+        .iter()
+        .find(|f| f.name == field_name)
+        .ok_or_else(|| format!("aggregate field {field_name:?} does not exist"))
+}
+
+/// legacy `aggregateDryRunFields`: COUNT/COUNTIF → INTEGER, SUM keeps the
+/// numeric type, AVG → FLOAT, MIN/MAX keep the input type.
+fn aggregate_result_type(
+    ctx: &AggregateContext,
+    aggregate: &AggregateSelection,
+) -> Result<String, String> {
+    let field = match &aggregate.argument {
+        AggregateArgument::Star => return Ok("INTEGER".to_string()),
+        AggregateArgument::Predicate(predicate) => {
+            let predicate_type = validate_and_infer_expr_type(
+                ctx.server,
+                ctx.default_project_id,
+                predicate,
+                &|name| schema_field_type(ctx.schema, name),
+                ctx.depth,
+            )?;
+            if !matches!(
+                predicate_type.to_ascii_uppercase().as_str(),
+                "BOOLEAN" | "BOOL"
+            ) {
+                return Err("COUNTIF requires a BOOLEAN expression".to_string());
+            }
+            return Ok("INTEGER".to_string());
         }
+        AggregateArgument::Field(field_name) => aggregate_field(ctx.schema, field_name)?,
+    };
+    match aggregate.function {
+        AggregateFunction::Count | AggregateFunction::CountIf => Ok("INTEGER".to_string()),
         AggregateFunction::Sum => {
             if !is_numeric_field(field) {
                 return Err("SUM requires a numeric field".to_string());
             }
-            let (sum, count) = sum_aggregate(rows, &aggregate.field, is_integer_field(field))?;
-            if count == 0 {
-                return Ok(single_aggregate_null_result(
-                    field_name,
-                    &aggregate_numeric_type(field),
-                ));
-            }
-            Ok(single_aggregate_result(
-                field_name,
-                &aggregate_numeric_type(field),
-                &sum,
-            ))
+            Ok(aggregate_numeric_type(field))
         }
         AggregateFunction::Avg => {
             if !is_numeric_field(field) {
                 return Err("AVG requires a numeric field".to_string());
             }
-            let (sum, count) = float_aggregate(rows, &aggregate.field)?;
-            if count == 0 {
-                return Ok(single_aggregate_null_result(field_name, "FLOAT"));
-            }
-            Ok(single_aggregate_result(
-                field_name,
-                "FLOAT",
-                &format_float_legacy(sum / count as f64),
-            ))
+            Ok("FLOAT".to_string())
         }
         AggregateFunction::Min | AggregateFunction::Max => {
-            let field_type = default_string(field.field_type.clone(), "STRING");
-            let Some(raw) = min_max_aggregate(rows, &aggregate.field, aggregate.function) else {
-                return Ok(single_aggregate_null_result(field_name, &field_type));
-            };
-            Ok(QueryExecutionResult {
-                fields: vec![TableFieldSchema {
-                    name: field_name.to_string(),
-                    field_type,
-                    mode: "NULLABLE".to_string(),
-                    ..Default::default()
-                }],
-                rows: vec![TableDataRow {
-                    f: vec![TableCell {
-                        v: raw_value_for_response(raw),
-                    }],
-                }],
-            })
+            Ok(default_string(field.field_type.clone(), "STRING"))
         }
     }
 }
 
-/// legacy `executeGroupedAggregateQuery`.
-fn execute_grouped_aggregate_query(
+/// legacy `executeAggregateQuery` / `executeGroupedAggregateQuery`, generalized
+/// to any number of aggregate columns.
+fn execute_aggregate_query(
+    ctx: &AggregateContext,
     rows: &[&StoredRow],
-    schema: &TableSchema,
     query: &SimpleSelectQuery,
-    aggregate: &AggregateSelection,
 ) -> Result<QueryExecutionResult, String> {
-    let fields = grouped_aggregate_dry_run_fields(schema, &query.group_by, aggregate)?;
+    let fields = aggregate_output_fields(ctx, query)?;
+    if query.group_by.is_empty() {
+        let mut response_rows = vec![TableDataRow {
+            f: aggregate_cells(ctx, query, &fields, rows, "")?,
+        }];
+        if query.offset > 0 || query.limit == 0 {
+            response_rows.clear();
+        }
+        return Ok(QueryExecutionResult {
+            fields,
+            rows: response_rows,
+        });
+    }
     // Groups are keyed by the raw JSON text of the grouped value (missing →
     // "null"), like legacy `string(raw)` map key. legacy sorts the keys with a
     // non-stable sort over random map iteration order; keys are unique, so the
     // only ties `compareRawValues` can report are numerically-equal distinct
     // literals, where legacy order is unspecified — first-seen stable order here.
+    let group_type = schema_field_type(ctx.schema, &query.group_by);
     let mut keys: Vec<String> = Vec::new();
     let mut groups: BTreeMap<String, Vec<&StoredRow>> = BTreeMap::new();
     for row in rows {
@@ -531,13 +548,15 @@ fn execute_grouped_aggregate_query(
             .get(&query.group_by)
             .map(|raw| raw.get())
             .unwrap_or("null");
-        if !groups.contains_key(raw) {
-            keys.push(raw.to_string());
+        let key =
+            canonical_temporal_raw(raw, group_type.as_deref()).unwrap_or_else(|| raw.to_string());
+        if !groups.contains_key(&key) {
+            keys.push(key.clone());
         }
-        groups.entry(raw.to_string()).or_default().push(row);
+        groups.entry(key).or_default().push(row);
     }
     keys.sort_by(|a, b| {
-        let cmp = compare_raw_values(a, b);
+        let cmp = compare_typed_raw_values(a, b, group_type.as_deref());
         if query.order_desc {
             cmp.reverse()
         } else {
@@ -557,27 +576,10 @@ fn execute_grouped_aggregate_query(
     if query.limit >= 0 && query.limit < keys.len() as i64 {
         keys.truncate(query.limit as usize);
     }
-
     let mut response_rows = Vec::with_capacity(keys.len());
     for key in &keys {
-        let aggregate_result = execute_aggregate_query(&groups[key], schema, aggregate)?;
-        let cell = TableCell {
-            v: if is_json_null(key) {
-                Value::Null
-            } else {
-                raw_value_for_field_response(key, &fields[0])
-            },
-        };
-        let Some(aggregate_cell) = aggregate_result
-            .rows
-            .first()
-            .and_then(|row| row.f.first())
-            .cloned()
-        else {
-            return Err("aggregate result is empty".to_string());
-        };
         response_rows.push(TableDataRow {
-            f: vec![cell, aggregate_cell],
+            f: aggregate_cells(ctx, query, &fields, &groups[key], key)?,
         });
     }
     Ok(QueryExecutionResult {
@@ -586,36 +588,100 @@ fn execute_grouped_aggregate_query(
     })
 }
 
-/// legacy `singleAggregateResult` (the value is always rendered as a JSON string
-/// cell; legacy marshals then re-decodes it, which is the identity).
-fn single_aggregate_result(name: &str, field_type: &str, value: &str) -> QueryExecutionResult {
-    QueryExecutionResult {
-        fields: vec![TableFieldSchema {
-            name: name.to_string(),
-            field_type: field_type.to_string(),
-            mode: "NULLABLE".to_string(),
-            ..Default::default()
-        }],
-        rows: vec![TableDataRow {
-            f: vec![TableCell {
-                v: Value::String(value.to_string()),
-            }],
-        }],
+/// One output row: the group key cell (`group_key` is its raw JSON) and one
+/// cell per aggregate over `rows`.
+fn aggregate_cells(
+    ctx: &AggregateContext,
+    query: &SimpleSelectQuery,
+    fields: &[TableFieldSchema],
+    rows: &[&StoredRow],
+    group_key: &str,
+) -> Result<Vec<TableCell>, String> {
+    let mut cells = Vec::with_capacity(fields.len());
+    for (column, field) in query.aggregate_columns.iter().zip(fields) {
+        let v = match column {
+            AggregateColumn::GroupKey if is_json_null(group_key) => Value::Null,
+            AggregateColumn::GroupKey => raw_value_for_field_response(group_key, field),
+            AggregateColumn::Aggregate(aggregate) => aggregate_value(ctx, rows, aggregate)?,
+        };
+        cells.push(TableCell { v });
     }
+    Ok(cells)
 }
 
-/// legacy `singleAggregateNullResult`.
-fn single_aggregate_null_result(name: &str, field_type: &str) -> QueryExecutionResult {
-    QueryExecutionResult {
-        fields: vec![TableFieldSchema {
-            name: name.to_string(),
-            field_type: field_type.to_string(),
-            mode: "NULLABLE".to_string(),
-            ..Default::default()
-        }],
-        rows: vec![TableDataRow {
-            f: vec![TableCell { v: Value::Null }],
-        }],
+/// One aggregate over `rows`. Counts and SUM render as JSON strings (legacy
+/// `singleAggregateResult`); MIN/MAX return the stored value as-is, so they use
+/// the same wire format as selecting the column; empty input gives `0` for
+/// counts and NULL otherwise.
+fn aggregate_value(
+    ctx: &AggregateContext,
+    rows: &[&StoredRow],
+    aggregate: &AggregateSelection,
+) -> Result<Value, String> {
+    let field = match &aggregate.argument {
+        AggregateArgument::Star => return Ok(Value::String(rows.len().to_string())),
+        AggregateArgument::Predicate(predicate) => {
+            let mut count = 0usize;
+            for row in rows {
+                match eval_expr(
+                    ctx.server,
+                    ctx.default_project_id,
+                    predicate,
+                    &|name| row_ident_value(row, ctx.schema, name),
+                    ctx.depth,
+                )? {
+                    SqlValue::Bool(true) => count += 1,
+                    SqlValue::Bool(false) | SqlValue::Null => {}
+                    _ => return Err("COUNTIF requires a BOOLEAN expression".to_string()),
+                }
+            }
+            return Ok(Value::String(count.to_string()));
+        }
+        AggregateArgument::Field(field_name) => aggregate_field(ctx.schema, field_name)?,
+    };
+    let non_null_raws = rows.iter().filter_map(|row| {
+        row.json
+            .get(&field.name)
+            .map(|raw| raw.get())
+            .filter(|raw| !is_json_null(raw))
+    });
+    match aggregate.function {
+        AggregateFunction::Count if aggregate.distinct => {
+            let distinct: BTreeSet<String> = non_null_raws
+                .map(|raw| SqlValue::from_raw_json(raw, Some(field)).to_raw_json())
+                .collect();
+            Ok(Value::String(distinct.len().to_string()))
+        }
+        AggregateFunction::Count | AggregateFunction::CountIf => {
+            Ok(Value::String(non_null_raws.count().to_string()))
+        }
+        AggregateFunction::Sum => {
+            if !is_numeric_field(field) {
+                return Err("SUM requires a numeric field".to_string());
+            }
+            let (sum, count) = sum_aggregate(rows, &field.name, is_integer_field(field))?;
+            Ok(if count == 0 {
+                Value::Null
+            } else {
+                Value::String(sum)
+            })
+        }
+        AggregateFunction::Avg => {
+            if !is_numeric_field(field) {
+                return Err("AVG requires a numeric field".to_string());
+            }
+            let (sum, count) = float_aggregate(rows, &field.name)?;
+            Ok(if count == 0 {
+                Value::Null
+            } else {
+                Value::String(format_float_legacy(sum / count as f64))
+            })
+        }
+        AggregateFunction::Min | AggregateFunction::Max => {
+            Ok(min_max_aggregate(rows, field, aggregate.function)
+                .map(raw_value_for_response)
+                .unwrap_or(Value::Null))
+        }
     }
 }
 
@@ -670,12 +736,12 @@ fn float_aggregate(rows: &[&StoredRow], field_name: &str) -> Result<(f64, usize)
 /// legacy `minMaxAggregate`.
 fn min_max_aggregate<'a>(
     rows: &[&'a StoredRow],
-    field_name: &str,
+    field: &TableFieldSchema,
     function: AggregateFunction,
 ) -> Option<&'a str> {
     let mut selected: Option<&str> = None;
     for row in rows {
-        let Some(raw) = row.json.get(field_name) else {
+        let Some(raw) = row.json.get(&field.name) else {
             continue;
         };
         let raw = raw.get();
@@ -686,7 +752,7 @@ fn min_max_aggregate<'a>(
             selected = Some(raw);
             continue;
         };
-        let cmp = compare_raw_values(raw, current);
+        let cmp = compare_typed_raw_values(raw, current, Some(&field.field_type));
         if function == AggregateFunction::Min && cmp == Ordering::Less
             || function == AggregateFunction::Max && cmp == Ordering::Greater
         {
@@ -733,18 +799,22 @@ pub(crate) fn aggregate_numeric_type(field: &TableFieldSchema) -> String {
 /// flattened `WhereConditions` / legacy single-condition fields are
 /// unreachable from the parser (it always fills the groups), so only the
 /// groups are consulted.
-fn row_matches_query(row: &StoredRow, query: &SimpleSelectQuery) -> bool {
+fn row_matches_query(row: &StoredRow, schema: &TableSchema, query: &SimpleSelectQuery) -> bool {
     if query.where_condition_groups.is_empty() {
         return true;
     }
     query
         .where_condition_groups
         .iter()
-        .any(|group| row_matches_all_conditions(row, group))
+        .any(|group| row_matches_all_conditions(row, schema, group))
 }
 
 /// legacy `rowMatchesAllConditions`.
-fn row_matches_all_conditions(row: &StoredRow, conditions: &[WhereCondition]) -> bool {
+fn row_matches_all_conditions(
+    row: &StoredRow,
+    schema: &TableSchema,
+    conditions: &[WhereCondition],
+) -> bool {
     conditions.iter().all(|condition| {
         let Some(raw) = row.json.get(&condition.field) else {
             return false;
@@ -753,7 +823,8 @@ fn row_matches_all_conditions(row: &StoredRow, conditions: &[WhereCondition]) ->
         if is_json_null(raw) {
             return false;
         }
-        let cmp = compare_raw_values(raw, &condition.value_raw);
+        let field_type = schema_field_type(schema, &condition.field);
+        let cmp = compare_typed_raw_values(raw, &condition.value_raw, field_type.as_deref());
         let matches = match condition.op {
             ComparisonOp::Eq => cmp == Ordering::Equal,
             ComparisonOp::NotEq => cmp != Ordering::Equal,
@@ -765,6 +836,32 @@ fn row_matches_all_conditions(row: &StoredRow, conditions: &[WhereCondition]) ->
         // legacy spells every `NOT <op>` case out; each is the exact negation.
         matches != condition.negated
     })
+}
+
+/// [`compare_raw_values`] that orders TIMESTAMP values as instants and DATE
+/// values as dates whenever both sides parse as such.
+fn compare_typed_raw_values(left: &str, right: &str, field_type: Option<&str>) -> Ordering {
+    let field_type = field_type.unwrap_or("").to_ascii_uppercase();
+    let parsed = match field_type.as_str() {
+        "TIMESTAMP" => raw_timestamp_micros(left).zip(raw_timestamp_micros(right)),
+        "DATE" => raw_date_days(left).zip(raw_date_days(right)),
+        _ => None,
+    };
+    match parsed {
+        Some((left, right)) => left.cmp(&right),
+        None => compare_raw_values(left, right),
+    }
+}
+
+/// The canonical JSON spelling of a TIMESTAMP / DATE raw value, so equal
+/// instants written differently group together.
+fn canonical_temporal_raw(raw: &str, field_type: Option<&str>) -> Option<String> {
+    let canonical = match field_type?.to_ascii_uppercase().as_str() {
+        "TIMESTAMP" => format_timestamp_canonical(raw_timestamp_micros(raw)?),
+        "DATE" => format_date(raw_date_days(raw)?),
+        _ => return None,
+    };
+    Some(String::from_utf8(wire_json::marshal(&canonical)).expect("json string is utf-8"))
 }
 
 /// legacy `compareRawValues`: numeric comparison when both sides parse as floats

@@ -640,6 +640,15 @@ pub struct QueryRequest {
     pub dry_run: bool,
     #[serde(rename = "queryParameters", default)]
     pub query_parameters: Vec<QueryParameter>,
+    #[serde(rename = "formatOptions", default)]
+    pub format_options: DataFormatOptions,
+}
+
+/// `DataFormatOptions` of a `jobs.query` request.
+#[derive(Debug, Default, Deserialize)]
+pub struct DataFormatOptions {
+    #[serde(rename = "useInt64Timestamp", default)]
+    pub use_int64_timestamp: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]

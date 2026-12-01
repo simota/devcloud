@@ -10,6 +10,7 @@ use crate::model::{
 };
 use crate::responses::ApiResponse;
 use crate::server::{now_unix_nanos, Server};
+use crate::timestamp::{encode_query_response_timestamps, int64_timestamp_requested};
 use crate::validation::{
     decode_body, max_results_from_request, row_offset_from_request, validate_resource_id, Query,
 };
@@ -233,10 +234,9 @@ impl Server {
             Ok(max_results) => max_results,
             Err(message) => return ApiResponse::error(400, "invalid", &message),
         };
-        ApiResponse::json(
-            200,
-            &self.page_query_response(job.response, offset, max_results),
-        )
+        let mut response = self.page_query_response(job.response, offset, max_results);
+        encode_query_response_timestamps(&mut response, int64_timestamp_requested(query));
+        ApiResponse::json(200, &response)
     }
 }
 

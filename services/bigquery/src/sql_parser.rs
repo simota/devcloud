@@ -4,10 +4,11 @@
 //!
 //! The legacy parser keeps the aggregate function and comparison operators as
 //! strings (`""` meaning "no aggregate", `"NOT >="` for negated operators);
-//! here they are enums (`Option<AggregateSelection>`, [`ComparisonOp`] +
-//! `negated`) with exhaustive matches, so legacy "unsupported aggregate
-//! function" / "unsupported WHERE operator" defensive branches are
-//! unrepresentable. legacy `simpleSelectQuery.WhereConditions` /
+//! here they are enums ([`AggregateColumn`], [`ComparisonOp`] + `negated`)
+//! with exhaustive matches, so legacy "unsupported aggregate function" /
+//! "unsupported WHERE operator" defensive branches are unrepresentable. Unlike
+//! legacy (one aggregate per SELECT), any number of aggregates may be selected,
+//! optionally next to the single `GROUP BY` field. legacy `simpleSelectQuery.WhereConditions` /
 //! `WhereField`/`WhereOperator`/`WhereValueRaw` mirrors of the first parsed
 //! condition are write-only outside a fallback in `rowMatchesQuery` that the
 //! parser can never trigger (it always fills the groups), so only
@@ -21,7 +22,6 @@
 
 use crate::model::{QueryParameter, TableFieldSchema, TableSchema};
 use crate::responses::default_string;
-use crate::sql_eval::{aggregate_numeric_type, is_numeric_field};
 use crate::sql_expr::{find_top_level_keyword, parse_expr, split_top_level_commas, SqlExpr};
 use crate::validation::validate_resource_id;
 use crate::wire_json;
@@ -77,7 +77,9 @@ pub struct SimpleSelectQuery {
     pub from_source: FromSource,
     pub selected_fields: Vec<String>,
     pub select_items: Vec<SelectItem>,
-    pub aggregate: Option<AggregateSelection>,
+    /// Output columns of an aggregate query in SELECT order; empty ≙ not an
+    /// aggregate query.
+    pub aggregate_columns: Vec<AggregateColumn>,
     pub where_condition_groups: Vec<Vec<WhereCondition>>,
     pub where_expr: Option<SqlExpr>,
     pub group_by: String,
@@ -89,6 +91,10 @@ pub struct SimpleSelectQuery {
 }
 
 impl SimpleSelectQuery {
+    pub fn is_aggregate(&self) -> bool {
+        !self.aggregate_columns.is_empty()
+    }
+
     pub fn has_computed_select(&self) -> bool {
         self.select_items.iter().any(|item| {
             matches!(
@@ -99,17 +105,35 @@ impl SimpleSelectQuery {
     }
 }
 
-/// legacy `aggregateSelection` (`Function: ""` ≙ `Option::None` at the use site).
+/// One output column of an aggregate query.
+#[derive(Debug, Clone)]
+pub enum AggregateColumn {
+    /// The selected `GROUP BY` field (`SimpleSelectQuery::group_by`).
+    GroupKey,
+    Aggregate(AggregateSelection),
+}
+
+/// legacy `aggregateSelection`; `name` is the alias, or BigQuery's `f<n>_` for
+/// the n-th unaliased column.
 #[derive(Debug, Clone)]
 pub struct AggregateSelection {
     pub function: AggregateFunction,
-    pub field: String,
-    pub alias: String,
+    pub argument: AggregateArgument,
+    pub distinct: bool,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum AggregateArgument {
+    Star,
+    Field(String),
+    Predicate(SqlExpr),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AggregateFunction {
     Count,
+    CountIf,
     Sum,
     Avg,
     Min,
@@ -120,6 +144,7 @@ impl AggregateFunction {
     pub(crate) fn name(self) -> &'static str {
         match self {
             AggregateFunction::Count => "COUNT",
+            AggregateFunction::CountIf => "COUNTIF",
             AggregateFunction::Sum => "SUM",
             AggregateFunction::Avg => "AVG",
             AggregateFunction::Min => "MIN",
@@ -128,8 +153,9 @@ impl AggregateFunction {
     }
 }
 
-const AGGREGATE_FUNCTIONS: [AggregateFunction; 5] = [
+const AGGREGATE_FUNCTIONS: [AggregateFunction; 6] = [
     AggregateFunction::Count,
+    AggregateFunction::CountIf,
     AggregateFunction::Sum,
     AggregateFunction::Avg,
     AggregateFunction::Min,
@@ -197,11 +223,9 @@ pub fn parse_simple_select(
         limit: -1,
         ..Default::default()
     };
-    if let Some(aggregate) = parse_aggregate_selection(selected)? {
-        parsed.aggregate = Some(aggregate);
-    } else if let Some((group_field, aggregate)) = parse_grouped_aggregate_selection(selected)? {
-        parsed.aggregate = Some(aggregate);
-        parsed.selected_fields = vec![group_field];
+    if let Some(list) = parse_aggregate_columns(selected)? {
+        parsed.aggregate_columns = list.columns;
+        parsed.selected_fields = list.group_field.into_iter().collect();
     } else {
         let items = parse_select_items(selected)?;
         if items.is_empty() {
@@ -241,7 +265,7 @@ pub fn parse_simple_select(
             if condition.is_empty() {
                 return Err("WHERE condition is required".to_string());
             }
-            if condition.contains('(') || condition.contains(')') {
+            if needs_expression_where(condition) {
                 parsed.where_expr = Some(parse_expr(condition)?);
             } else {
                 parsed.where_condition_groups = parse_simple_condition_groups(condition)?;
@@ -256,7 +280,7 @@ pub fn parse_simple_select(
             parsed.group_by = field.trim_matches('`').to_string();
             rest = suffix.trim();
         } else if upper_rest.starts_with("ORDER BY ") {
-            if parsed.aggregate.is_some() && parsed.group_by.is_empty() {
+            if parsed.is_aggregate() && parsed.group_by.is_empty() {
                 return Err("ORDER BY is not supported for aggregate queries".to_string());
             }
             let value = rest["ORDER BY ".len()..].trim();
@@ -294,12 +318,14 @@ pub fn parse_simple_select(
         }
     }
     if !parsed.group_by.is_empty() {
-        if parsed.aggregate.is_none() {
+        if !parsed.is_aggregate() {
             return Err("GROUP BY requires an aggregate selection".to_string());
         }
         if parsed.selected_fields.len() != 1 || parsed.selected_fields[0] != parsed.group_by {
             return Err("GROUP BY field must be selected".to_string());
         }
+    } else if parsed.is_aggregate() && !parsed.selected_fields.is_empty() {
+        return Err("selected field must be grouped or aggregated".to_string());
     }
     Ok(parsed)
 }
@@ -453,166 +479,141 @@ fn legacy_parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// legacy `parseAggregateSelection`: `Ok(None)` ≙ "not an aggregate" (legacy
-/// `ok == false`), `Err` ≙ malformed aggregate.
-pub(crate) fn parse_aggregate_selection(
-    selected: &str,
-) -> Result<Option<AggregateSelection>, String> {
-    let mut expr = selected.trim();
-    if expr.contains(',') {
+struct AggregateSelectList {
+    columns: Vec<AggregateColumn>,
+    group_field: Option<String>,
+}
+
+/// Splits a SELECT list into aggregate output columns. `Ok(None)` ≙ the list
+/// has no top-level aggregate call; otherwise every other item must be the
+/// single plain field the query groups by.
+fn parse_aggregate_columns(selected: &str) -> Result<Option<AggregateSelectList>, String> {
+    let parts = split_top_level_commas(selected)?;
+    let mut parsed_parts = Vec::with_capacity(parts.len());
+    for part in &parts {
+        let (expr_text, alias) = split_select_alias(part.trim())?;
+        let aggregate = parse_aggregate_call(expr_text)?;
+        parsed_parts.push((expr_text, alias, aggregate));
+    }
+    if parsed_parts
+        .iter()
+        .all(|(_, _, aggregate)| aggregate.is_none())
+    {
         return Ok(None);
     }
-    let mut alias = String::new();
-    // legacy checks the exact markers " AS " and " as " only (no "As"/"aS").
-    for marker in [" AS ", " as "] {
-        if let Some((left, right)) = expr.split_once(marker) {
-            expr = left.trim();
-            alias = right.trim().trim_matches('`').to_string();
-            if alias.is_empty() {
-                return Err("aggregate alias is empty".to_string());
+    let mut columns = Vec::with_capacity(parsed_parts.len());
+    let mut group_field: Option<String> = None;
+    let mut unnamed = 0usize;
+    for (expr_text, alias, aggregate) in parsed_parts {
+        match aggregate {
+            Some((function, argument, distinct)) => {
+                let name = alias.unwrap_or_else(|| {
+                    let generated = format!("f{unnamed}_");
+                    unnamed += 1;
+                    generated
+                });
+                columns.push(AggregateColumn::Aggregate(AggregateSelection {
+                    function,
+                    argument,
+                    distinct,
+                    name,
+                }));
             }
-            break;
+            None => {
+                if alias.is_some() || !is_simple_column_ident(expr_text) {
+                    return Err("unsupported grouped SELECT expression".to_string());
+                }
+                if group_field.is_some() {
+                    return Err("GROUP BY supports one selected field".to_string());
+                }
+                group_field = Some(expr_text.trim().trim_matches('`').to_string());
+                columns.push(AggregateColumn::GroupKey);
+            }
         }
     }
-    let upper = expr.to_ascii_uppercase();
-    let function = AGGREGATE_FUNCTIONS
-        .into_iter()
-        .find(|candidate| upper.starts_with(&format!("{}(", candidate.name())));
-    let function = match function {
-        Some(function) if expr.ends_with(')') => function,
-        _ => return Ok(None),
-    };
-    let field = expr[function.name().len() + 1..expr.len() - 1]
-        .trim()
-        .trim_matches('`');
-    if field.is_empty() {
-        return Err(format!("{} requires a field or *", function.name()));
-    }
-    if field == "*" && function != AggregateFunction::Count {
-        return Err(format!("{} requires a field", function.name()));
-    }
-    Ok(Some(AggregateSelection {
-        function,
-        field: field.to_string(),
-        alias,
+    Ok(Some(AggregateSelectList {
+        columns,
+        group_field,
     }))
 }
 
-/// legacy `parseGroupedAggregateSelection`: `Ok(Some((group_field, aggregate)))`
-/// for a two-part `field, AGG(...)` selection.
-pub(crate) fn parse_grouped_aggregate_selection(
-    selected: &str,
-) -> Result<Option<(String, AggregateSelection)>, String> {
-    let parts = split_top_level_commas(selected)?;
-    if parts.len() != 2 {
-        return Ok(None);
-    }
-    let mut group_field = String::new();
-    let mut aggregate: Option<AggregateSelection> = None;
-    let mut group_field_count = 0;
-    for part in &parts {
-        let expr = part.trim();
-        if let Some(parsed_aggregate) = parse_aggregate_selection(expr)? {
-            if aggregate.is_some() {
-                return Err("GROUP BY supports one aggregate expression".to_string());
-            }
-            aggregate = Some(parsed_aggregate);
-            continue;
-        }
-        if expr.contains(['(', ')']) {
-            if aggregate.is_some() {
-                return Err("unsupported grouped SELECT expression".to_string());
-            }
-            return Ok(None);
-        }
-        if group_field_count > 0 && aggregate.is_some() {
-            return Err("GROUP BY supports one selected field".to_string());
-        }
-        group_field = expr.trim_matches('`').to_string();
-        group_field_count += 1;
-    }
-    let Some(aggregate) = aggregate else {
+/// Parses `FUNC([DISTINCT] arg)` for a supported aggregate; `Ok(None)` ≙ the
+/// text is not exactly one aggregate call (e.g. `COUNT(*) + 1`).
+fn parse_aggregate_call(
+    text: &str,
+) -> Result<Option<(AggregateFunction, AggregateArgument, bool)>, String> {
+    let text = text.trim();
+    let Some(paren) = text.find('(') else {
         return Ok(None);
     };
-    if group_field_count != 1 {
-        return Err("GROUP BY supports one selected field".to_string());
-    }
-    if group_field.is_empty() {
+    let name = text[..paren].trim();
+    let Some(function) = AGGREGATE_FUNCTIONS
+        .into_iter()
+        .find(|candidate| name.eq_ignore_ascii_case(candidate.name()))
+    else {
+        return Ok(None);
+    };
+    let (inner, trailing) = consume_balanced_parens(&text[paren..])?;
+    if !trailing.trim().is_empty() {
         return Ok(None);
     }
-    Ok(Some((group_field, aggregate)))
-}
-
-/// legacy `aggregateField`.
-pub(crate) fn aggregate_field<'a>(
-    schema: &'a TableSchema,
-    aggregate: &AggregateSelection,
-) -> Option<&'a TableFieldSchema> {
-    if aggregate.field == "*" {
-        return None;
-    }
-    schema.fields.iter().find(|f| f.name == aggregate.field)
-}
-
-/// legacy `aggregateDryRunFields`.
-pub(crate) fn aggregate_dry_run_fields(
-    schema: &TableSchema,
-    aggregate: &AggregateSelection,
-) -> Result<Vec<TableFieldSchema>, String> {
-    let field_name = if aggregate.alias.is_empty() {
-        "f0_".to_string()
-    } else {
-        aggregate.alias.clone()
-    };
-    let single = |field_type: String| -> Vec<TableFieldSchema> {
-        vec![TableFieldSchema {
-            name: field_name.clone(),
-            field_type,
-            mode: "NULLABLE".to_string(),
-            ..Default::default()
-        }]
-    };
-    if aggregate.field == "*" {
-        if aggregate.function != AggregateFunction::Count {
-            return Err(format!("{} requires a field", aggregate.function.name()));
+    let mut inner = inner.trim();
+    if function == AggregateFunction::CountIf {
+        if inner.is_empty() {
+            return Err("COUNTIF requires a boolean expression".to_string());
         }
-        return Ok(single("INTEGER".to_string()));
+        return Ok(Some((
+            function,
+            AggregateArgument::Predicate(parse_expr(inner)?),
+            false,
+        )));
     }
-    let Some(field) = aggregate_field(schema, aggregate) else {
+    let mut distinct = false;
+    if inner
+        .get(.."DISTINCT ".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("DISTINCT "))
+    {
+        if function != AggregateFunction::Count {
+            return Err(format!("{} DISTINCT is not supported", function.name()));
+        }
+        distinct = true;
+        inner = inner["DISTINCT ".len()..].trim();
+    }
+    if inner.is_empty() {
+        return Err(format!("{} requires a field or *", function.name()));
+    }
+    if inner == "*" {
+        if function != AggregateFunction::Count || distinct {
+            return Err(format!("{} requires a field", function.name()));
+        }
+        return Ok(Some((function, AggregateArgument::Star, false)));
+    }
+    if !is_simple_column_ident(inner) {
         return Err(format!(
-            "aggregate field {:?} does not exist",
-            aggregate.field
+            "{} supports a column argument only",
+            function.name()
         ));
-    };
-    match aggregate.function {
-        AggregateFunction::Count => Ok(single("INTEGER".to_string())),
-        AggregateFunction::Sum => {
-            if !is_numeric_field(field) {
-                return Err("SUM requires a numeric field".to_string());
-            }
-            Ok(single(aggregate_numeric_type(field)))
-        }
-        AggregateFunction::Avg => {
-            if !is_numeric_field(field) {
-                return Err("AVG requires a numeric field".to_string());
-            }
-            Ok(single("FLOAT".to_string()))
-        }
-        AggregateFunction::Min | AggregateFunction::Max => {
-            Ok(single(default_string(field.field_type.clone(), "STRING")))
-        }
     }
+    Ok(Some((
+        function,
+        AggregateArgument::Field(inner.trim_matches('`').to_string()),
+        distinct,
+    )))
 }
 
-/// legacy `groupedAggregateDryRunFields`.
-pub(crate) fn grouped_aggregate_dry_run_fields(
-    schema: &TableSchema,
-    group_by: &str,
-    aggregate: &AggregateSelection,
-) -> Result<Vec<TableFieldSchema>, String> {
-    let mut fields = fields_for_query(schema, &[group_by.to_string()])?;
-    fields.extend(aggregate_dry_run_fields(schema, aggregate)?);
-    Ok(fields)
+/// Typed literals (`DATE '2026-01-01'`) and `IS [NOT] NULL` need the expression
+/// parser; plain `field <op> literal` chains keep the legacy simple path.
+fn needs_expression_where(condition: &str) -> bool {
+    if condition.contains(['(', ')']) || find_top_level_keyword(condition, " IS ").is_some() {
+        return true;
+    }
+    let words: Vec<&str> = condition.split_whitespace().collect();
+    words.windows(2).any(|pair| {
+        ["DATE", "DATETIME", "TIME", "TIMESTAMP"]
+            .iter()
+            .any(|keyword| pair[0].eq_ignore_ascii_case(keyword))
+            && pair[1].starts_with(['\'', '"'])
+    })
 }
 
 /// legacy `nextQueryToken`: one whitespace-delimited token (backquoted tokens kept

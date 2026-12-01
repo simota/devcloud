@@ -10,6 +10,10 @@ use crate::model::{TableFieldSchema, TableSchema};
 use crate::responses::default_string;
 use crate::server::Server;
 use crate::sql_eval::{is_json_null, raw_float, raw_int, raw_value_for_response};
+use crate::timestamp::{
+    format_date, format_timestamp_canonical, parse_date_days, parse_timestamp_micros,
+    raw_date_days, raw_timestamp_micros,
+};
 use crate::wire_json;
 
 pub const MAX_ROUTINE_DEPTH: i32 = 8;
@@ -30,6 +34,14 @@ impl SqlValue {
         }
         if let Some(field) = field {
             let field_type = default_string(field.field_type.clone(), "STRING").to_uppercase();
+            let canonical = match field_type.as_str() {
+                "TIMESTAMP" => raw_timestamp_micros(raw).map(format_timestamp_canonical),
+                "DATE" => raw_date_days(raw).map(format_date),
+                _ => None,
+            };
+            if let Some(canonical) = canonical {
+                return SqlValue::String(canonical);
+            }
             match field_type.as_str() {
                 "INTEGER" | "INT64" => {
                     if let Some(v) = raw_int(raw) {
@@ -154,8 +166,21 @@ impl SqlValue {
         }
         match target_type.trim().to_ascii_uppercase().as_str() {
             "" => Ok(self.clone()),
-            "STRING" | "BYTES" | "DATE" | "DATETIME" | "TIME" | "TIMESTAMP" | "GEOGRAPHY"
-            | "JSON" => Ok(SqlValue::String(self.to_display_string())),
+            "TIMESTAMP" => match self {
+                SqlValue::String(s) => parse_timestamp_micros(s)
+                    .map(|micros| SqlValue::String(format_timestamp_canonical(micros)))
+                    .ok_or_else(|| "cannot cast value to TIMESTAMP".to_string()),
+                _ => Err("cannot cast value to TIMESTAMP".to_string()),
+            },
+            "DATE" => match self {
+                SqlValue::String(s) => parse_date_days(s)
+                    .map(|days| SqlValue::String(format_date(days)))
+                    .ok_or_else(|| "cannot cast value to DATE".to_string()),
+                _ => Err("cannot cast value to DATE".to_string()),
+            },
+            "STRING" | "BYTES" | "DATETIME" | "TIME" | "GEOGRAPHY" | "JSON" => {
+                Ok(SqlValue::String(self.to_display_string()))
+            }
             "INT64" | "INTEGER" => match self {
                 SqlValue::Int(i) => Ok(SqlValue::Int(*i)),
                 SqlValue::Float(f) if f.is_finite() => Ok(SqlValue::Int(f.round() as i64)),
@@ -800,6 +825,23 @@ impl Parser {
             }
             Token::Ident(ref s) if s.eq_ignore_ascii_case("CASE") => self.parse_case(),
             Token::Ident(ref s)
+                if ["DATE", "DATETIME", "TIME", "TIMESTAMP"]
+                    .iter()
+                    .any(|kw| s.eq_ignore_ascii_case(kw))
+                    && matches!(self.peek_at(1), Some(Token::StringLit(_))) =>
+            {
+                let target_type = s.to_ascii_uppercase();
+                self.next();
+                let Some(Token::StringLit(literal)) = self.next() else {
+                    unreachable!("peeked a string literal");
+                };
+                Ok(SqlExpr::Cast {
+                    expr: Box::new(SqlExpr::String(literal)),
+                    target_type,
+                    safe: false,
+                })
+            }
+            Token::Ident(ref s)
                 if (s.eq_ignore_ascii_case("CAST") || s.eq_ignore_ascii_case("SAFE_CAST"))
                     && matches!(self.peek_at(1), Some(Token::LParen)) =>
             {
@@ -1158,10 +1200,28 @@ pub fn compare_values(left: &SqlValue, right: &SqlValue) -> Option<std::cmp::Ord
             a.partial_cmp(&(*b as f64))
                 .unwrap_or(std::cmp::Ordering::Equal),
         ),
-        (SqlValue::String(a), SqlValue::String(b)) => Some(a.cmp(b)),
+        (SqlValue::String(a), SqlValue::String(b)) => Some(compare_strings(a, b)),
         (SqlValue::Bool(a), SqlValue::Bool(b)) => Some(a.cmp(b)),
         _ => None,
     }
+}
+
+/// TIMESTAMP columns and literals evaluate to the canonical
+/// [`format_timestamp_canonical`] text; comparing one with any other timestamp
+/// spelling compares instants (BigQuery coerces the string side to TIMESTAMP).
+fn compare_strings(left: &str, right: &str) -> std::cmp::Ordering {
+    if is_canonical_timestamp(left) || is_canonical_timestamp(right) {
+        if let (Some(left), Some(right)) =
+            (parse_timestamp_micros(left), parse_timestamp_micros(right))
+        {
+            return left.cmp(&right);
+        }
+    }
+    left.cmp(right)
+}
+
+fn is_canonical_timestamp(text: &str) -> bool {
+    parse_timestamp_micros(text).is_some_and(|micros| format_timestamp_canonical(micros) == text)
 }
 
 fn eval_function_call(

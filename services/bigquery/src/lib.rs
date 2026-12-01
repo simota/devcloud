@@ -66,5 +66,6 @@ pub mod storage_api;
 pub mod strict_auth;
 pub mod table_handlers;
 pub mod tabledata_handlers;
+pub mod timestamp;
 pub mod validation;
 pub mod wire_json;

@@ -263,7 +263,7 @@ fn list_rows(server: &Server, table_id: &str) -> TableDataListResponse {
         "local-project",
         "analytics",
         table_id,
-        &Query::parse("maxResults=1000"),
+        &Query::parse("maxResults=1000&formatOptions.useInt64Timestamp=true"),
     );
     assert_eq!(response.status, 200, "{}", response.body_str());
     serde_json::from_slice(&response.body).expect("decode rows")
@@ -336,7 +336,7 @@ fn parquet_load_matches_ndjson_load_for_redshift_unload_files() {
     assert_eq!(
         values[0],
         vec![
-            json!("2024-01-02 03:04:05.123456 UTC"),
+            json!("1704164645123456"),
             json!("2024-01-02"),
             json!("alpha"),
             json!("7"),
@@ -346,7 +346,7 @@ fn parquet_load_matches_ndjson_load_for_redshift_unload_files() {
     assert_eq!(
         values[1],
         vec![
-            json!("1970-01-01 00:00:00 UTC"),
+            json!("0"),
             json!("1970-01-01"),
             json!("<β & \"q\">"),
             Value::Null,
@@ -356,7 +356,7 @@ fn parquet_load_matches_ndjson_load_for_redshift_unload_files() {
     assert_eq!(
         values[2],
         vec![
-            json!("1969-12-31 23:59:59.999999 UTC"),
+            json!("-1"),
             json!("1969-12-31"),
             Value::Null,
             json!("9"),
@@ -374,6 +374,7 @@ fn parquet_load_matches_ndjson_load_for_redshift_unload_files() {
         let body = json!({
             "query": format!("SELECT name, Event_TS FROM analytics.{table} WHERE qty = 7"),
             "useLegacySql": false,
+            "formatOptions": {"useInt64Timestamp": true},
         });
         let response = server.query_rows("local-project", body.to_string().as_bytes());
         assert_eq!(response.status, 200, "{}", response.body_str());
@@ -384,8 +385,8 @@ fn parquet_load_matches_ndjson_load_for_redshift_unload_files() {
     assert_eq!(
         parquet_query,
         json!([
-            {"f": [{"v": "alpha"}, {"v": "2024-01-02 03:04:05.123456 UTC"}]},
-            {"f": [{"v": "alpha"}, {"v": "2024-01-02 03:04:05.123456 UTC"}]},
+            {"f": [{"v": "alpha"}, {"v": "1704164645123456"}]},
+            {"f": [{"v": "alpha"}, {"v": "1704164645123456"}]},
         ])
     );
     assert_eq!(parquet_query, query("staging_ndjson"));
@@ -446,13 +447,13 @@ fn parquet_load_reads_snappy_dictionary_multi_row_group_files() {
         vec![
             json!("0"),
             json!("Tokyo"),
-            json!("2024-01-02 03:04:05.123000 UTC"),
-            json!("2024-01-02 03:04:05.123456 UTC"),
+            json!("1704164645123000"),
+            json!("1704164645123456"),
             json!(0.25),
             json!("true"),
             json!("123.45"),
             json!("AP8A"),
-            json!("2024-01-02 03:04:05.123456 UTC"),
+            json!("1704164645123456"),
             Value::Null,
         ]
     );
@@ -462,13 +463,13 @@ fn parquet_load_reads_snappy_dictionary_multi_row_group_files() {
         vec![
             json!("73"),
             json!("Osaka"),
-            json!("2024-01-02 03:04:05.196000 UTC"),
-            json!("2024-01-02 03:04:05.123529 UTC"),
+            json!("1704164645196000"),
+            json!("1704164645123529"),
             json!(73.25),
             json!("false"),
             json!("124.18"),
             json!("AP9J"),
-            json!("2024-01-02 03:04:05.123529 UTC"),
+            json!("1704164645123529"),
             Value::Null,
         ]
     );
@@ -697,7 +698,7 @@ fn parquet_upload_load_job_reads_multipart_media() {
     assert_eq!(table.schema.fields[0].field_type, "TIMESTAMP");
     assert_eq!(
         row_values(&list_rows(&server, "uploaded"))[0][0],
-        json!("2024-01-02 03:04:05.123456 UTC")
+        json!("1704164645123456")
     );
 }
 

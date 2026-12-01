@@ -17,6 +17,10 @@ use crate::model::{
 use crate::responses::{dataset_etag, default_string, ApiResponse};
 use crate::server::{now_unix_nanos, Server};
 use crate::sql_eval::{format_row_values, is_json_null, raw_float, raw_int};
+use crate::timestamp::{
+    civil_from_days, encode_query_response_timestamps, encode_timestamp_cells,
+    int64_timestamp_requested,
+};
 use crate::validation::{decode_body, max_results_from_request, row_offset_from_request, Query};
 
 impl Server {
@@ -147,12 +151,17 @@ impl Server {
         let offset = offset.min(total);
         let end = (offset + max_results).min(total);
         let fields = selected_row_fields(&table.schema, query.get("selectedFields"));
-        let response_rows: Vec<TableDataRow> = rows[offset as usize..end as usize]
+        let mut response_rows: Vec<TableDataRow> = rows[offset as usize..end as usize]
             .iter()
             .map(|row| TableDataRow {
                 f: format_row_values(&row.json, &fields),
             })
             .collect();
+        encode_timestamp_cells(
+            &fields,
+            &mut response_rows,
+            int64_timestamp_requested(query),
+        );
         let response = TableDataListResponse {
             kind: "bigquery#tableDataList".to_string(),
             etag: dataset_etag(now_unix_nanos()),
@@ -193,7 +202,13 @@ impl Server {
         );
         match job {
             Err(message) => ApiResponse::error(400, "invalidQuery", &message),
-            Ok(job) => ApiResponse::json(200, &job.response),
+            Ok(mut job) => {
+                encode_query_response_timestamps(
+                    &mut job.response,
+                    request.format_options.use_int64_timestamp,
+                );
+                ApiResponse::json(200, &job.response)
+            }
         }
     }
 }
@@ -357,20 +372,6 @@ pub(crate) fn format_rfc3339_nanos(unix_nanos: i64) -> String {
     }
     out.push('Z');
     out
-}
-
-/// Days since 1970-01-01 → (year, month, day), Howard Hinnant's algorithm.
-pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
 #[cfg(test)]
