@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use devcloud_bigquery::model::{JobResource, TableDataListResponse, TableResource};
+use devcloud_bigquery::routes::{self, Request};
 use devcloud_bigquery::server::{Config, Server};
 use devcloud_bigquery::validation::Query;
 use devcloud_s3::objops::PutObjectInput;
@@ -661,7 +662,43 @@ fn parquet_load_write_truncate_create_never_replaces_existing_rows() {
     assert_eq!(get_table(&server, "staging").num_rows, "3");
 
     let missing = load("missing", "CREATE_NEVER");
-    assert_eq!(missing.status, 400, "{}", missing.body_str());
+    assert_eq!(missing.status, 200, "{}", missing.body_str());
+    let missing: JobResource = serde_json::from_slice(&missing.body).unwrap();
+    assert_eq!(
+        missing.status.error_result.map(|error| error.reason),
+        Some("notFound".to_string())
+    );
+}
+
+#[test]
+fn parquet_upload_load_job_reads_multipart_media() {
+    let (store_dir, data_dir) = (tempdir(), tempdir());
+    let (server, _store) = new_server(&store_dir, &data_dir);
+    let boundary = "parquet-boundary-6b1d";
+    let metadata = r#"{"jobReference":{"jobId":"upload_parquet"},"configuration":{"load":{"destinationTable":{"datasetId":"analytics","tableId":"uploaded"},"sourceFormat":"PARQUET"}}}"#;
+    let mut body = format!(
+        "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend(redshift_unload_parquet());
+    body.extend(format!("\r\n--{boundary}--\r\n").into_bytes());
+    let mut request = Request::new(
+        "POST",
+        "/upload/bigquery/v2/projects/local-project/jobs?uploadType=multipart",
+        &body,
+    );
+    request.content_type = format!("multipart/related; boundary={boundary}");
+    let response = routes::handle(&server, &request);
+    assert_eq!(response.status, 200, "{}", response.body_str());
+    let job: JobResource = serde_json::from_slice(&response.body).unwrap();
+    assert!(job.status.error_result.is_none(), "job = {job:?}");
+    let table = get_table(&server, "uploaded");
+    assert_eq!(table.num_rows, "3");
+    assert_eq!(table.schema.fields[0].field_type, "TIMESTAMP");
+    assert_eq!(
+        row_values(&list_rows(&server, "uploaded"))[0][0],
+        json!("2024-01-02 03:04:05.123456 UTC")
+    );
 }
 
 // --- minimal tempdir --------------------------------------------------------

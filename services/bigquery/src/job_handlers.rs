@@ -4,9 +4,12 @@
 //! `insertJob` dispatches on the populated configuration exactly like legacy;
 //! the copy/load/extract arms execute through `job_load_extract`.
 
-use crate::model::{JobCancelResponse, JobInsertRequest, JobResource, JobsListResponse};
+use crate::model::{
+    ErrorProto, JobCancelResponse, JobConfiguration, JobInsertRequest, JobResource,
+    JobsListResponse,
+};
 use crate::responses::ApiResponse;
-use crate::server::Server;
+use crate::server::{now_unix_nanos, Server};
 use crate::validation::{
     decode_body, max_results_from_request, row_offset_from_request, validate_resource_id, Query,
 };
@@ -27,18 +30,38 @@ impl Server {
                 "jobReference.projectId must match request project",
             );
         }
+        if let Err(response) = self.check_new_job_id(project_id, &request.job_reference.job_id) {
+            return response;
+        }
         let config = request.configuration;
         if !config.query.query.trim().is_empty() {
             let use_legacy_sql = self.effective_use_legacy_sql(config.query.use_legacy_sql);
-            return match self.create_query_job(
+            let started = now_unix_nanos();
+            let result = match self.create_query_job(
                 project_id,
                 &request.job_reference,
-                config.query,
+                config.query.clone(),
                 0,
                 true,
                 config.dry_run,
                 use_legacy_sql,
             ) {
+                // A dry run or a legacy-SQL request is rejected outright, like
+                // BigQuery; a query that fails to run is recorded as a failed job.
+                Err(message) if config.dry_run || use_legacy_sql => Err(message),
+                Err(message) => self.record_job(
+                    project_id,
+                    &request.job_reference,
+                    JobConfiguration {
+                        query: config.query,
+                        ..Default::default()
+                    },
+                    started,
+                    Some(query_job_error(message)),
+                ),
+                Ok(job) => Ok(job),
+            };
+            return match result {
                 Err(message) => ApiResponse::error(400, "invalidQuery", &message),
                 Ok(job) => {
                     self.emit_job_inserted(project_id, "query");
@@ -198,6 +221,10 @@ impl Server {
             }
             Ok(Some(job)) => job,
         };
+        if let Some(error) = &job.job.status.error_result {
+            let status = if error.reason == "notFound" { 404 } else { 400 };
+            return ApiResponse::error(status, &error.reason, &error.message);
+        }
         let offset = match row_offset_from_request(query) {
             Ok(offset) => offset,
             Err(message) => return ApiResponse::error(400, "invalid", &message),
@@ -210,5 +237,23 @@ impl Server {
             200,
             &self.page_query_response(job.response, offset, max_results),
         )
+    }
+}
+
+/// The `errorResult` of a query job that failed to run: a missing table is
+/// `notFound`, anything else `invalidQuery`, like BigQuery.
+fn query_job_error(message: String) -> ErrorProto {
+    if message.starts_with("not found") {
+        ErrorProto {
+            reason: "notFound".to_string(),
+            location: String::new(),
+            message,
+        }
+    } else {
+        ErrorProto {
+            reason: "invalidQuery".to_string(),
+            location: "query".to_string(),
+            message,
+        }
     }
 }

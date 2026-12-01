@@ -535,12 +535,14 @@ fn jobs_query_same_job_id_is_rejected_without_duplicating_destination_rows() {
     let second = server.insert_job("local-project", body.as_bytes());
     assert_eq!(
         second.status,
-        400,
+        409,
         "retried query job with the same jobId must fail, body = {}",
         second.body_str()
     );
     assert!(
-        second.body_str().contains("already exists"),
+        second
+            .body_str()
+            .contains("Already Exists: Job local-project:retry_query"),
         "retried query job error should report already exists, body = {}",
         second.body_str()
     );
