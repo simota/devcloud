@@ -9,49 +9,61 @@ cd "${ROOT_DIR}"
 VERIFY_STAGE="${VERIFY_STAGE:-foundation}"
 VERIFY_HOST="127.0.0.1"
 
-
-pick_free_port() {
-  local fallback="$1"
-  python3 - <<'PY' 2>/dev/null || printf '%s\n' "${fallback}"
+allocate_ports() {
+  local ports
+  ports="$(python3 - <<'PY'
+import os
 import socket
+from contextlib import ExitStack
 
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-    sock.bind(("127.0.0.1", 0))
-    print(sock.getsockname()[1])
+with ExitStack() as held:
+    ports = []
+    for name in ("SMTP_VERIFY_PORT", "MAIL_HTTP_VERIFY_PORT", "EVENT_RELAY_VERIFY_PORT",
+                 "DASHBOARD_VERIFY_PORT", "S3_VERIFY_PORT"):
+        sock = held.enter_context(socket.socket())
+        sock.bind(("127.0.0.1", int(os.environ.get(name) or 0)))
+        ports.append(sock.getsockname()[1])
+    print(*ports)
 PY
+)"
+  read -r SMTP_VERIFY_PORT MAIL_HTTP_VERIFY_PORT EVENT_RELAY_VERIFY_PORT DASHBOARD_VERIFY_PORT S3_VERIFY_PORT <<< "${ports}"
+  DASHBOARD_ENDPOINT="http://${VERIFY_HOST}:${DASHBOARD_VERIFY_PORT}"
 }
-
-SMTP_VERIFY_PORT="${SMTP_VERIFY_PORT:-$(pick_free_port 18125)}"
-DASHBOARD_VERIFY_PORT="${DASHBOARD_VERIFY_PORT:-$(pick_free_port 18825)}"
-S3_VERIFY_PORT="${S3_VERIFY_PORT:-$(pick_free_port 18466)}"
-DASHBOARD_ENDPOINT="http://${VERIFY_HOST}:${DASHBOARD_VERIFY_PORT}"
 
 PASS=0
 FAIL=0
-TMP_DIR=""
+TMP_DIR="$(mktemp -d)"
 DEV_PID=""
-VERIFY_OUT="${TMPDIR:-/tmp}/devcloud-dashboard-renewal-verify.out"
-VERIFY_ERR="${TMPDIR:-/tmp}/devcloud-dashboard-renewal-verify.err"
+VERIFY_OUT="${TMP_DIR}/verify.out"
+VERIFY_ERR="${TMP_DIR}/verify.err"
 
-cleanup() {
+stop_devcloud() {
   if [[ -n "${DEV_PID}" ]]; then
     kill "${DEV_PID}" >/dev/null 2>&1 || true
     wait "${DEV_PID}" >/dev/null 2>&1 || true
   fi
-  if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
-    rm -rf "${TMP_DIR}"
-  fi
 }
-trap cleanup EXIT
+trap 'rm -rf "${TMP_DIR}"' EXIT
 
 run_check() {
   local name="$1"
   shift
-  if "$@" > "${VERIFY_OUT}" 2>"${VERIFY_ERR}"; then
+  local status
+  # Bash disables errexit throughout a function called as an if condition.
+  set +e
+  (
+    set -Ee
+    trap 'printf "Check failed at %s line %s\n" "${BASH_SOURCE[0]}" "${LINENO}" >&2' ERR
+    "$@"
+  ) > "${VERIFY_OUT}" 2>"${VERIFY_ERR}"
+  status=$?
+  set -e
+  if [[ "${status}" -eq 0 ]]; then
     echo "[PASS] ${name}"
     PASS=$((PASS + 1))
   else
     echo "[FAIL] ${name}"
+    tail -20 "${VERIFY_OUT}"
     sed 's/^/  stderr: /' "${VERIFY_ERR}" | tail -40
     FAIL=$((FAIL + 1))
   fi
@@ -68,7 +80,11 @@ finish() {
 wait_for_http() {
   local url="$1"
   local deadline=$((SECONDS + 12))
-  until curl -fsS "${url}" >/dev/null 2>&1; do
+  until curl --max-time 2 -fsS "${url}" >/dev/null 2>&1; do
+    if ! kill -0 "${DEV_PID}" 2>/dev/null; then
+      tail -20 "${TMP_DIR}/devcloud-up.log" >&2
+      return 1
+    fi
     if (( SECONDS >= deadline )); then
       return 1
     fi
@@ -77,9 +93,9 @@ wait_for_http() {
 }
 
 assert_no_unsafe_react_rendering() {
-  if env -u RIPGREP_CONFIG_PATH rg -n 'dangerouslySetInnerHTML|innerHTML' web/dashboard/src; then
-    return 1
-  fi
+  local status=0
+  env -u RIPGREP_CONFIG_PATH rg -n 'dangerouslySetInnerHTML|innerHTML' web/dashboard/src || status=$?
+  [[ "${status}" -eq 1 ]]
 }
 
 assert_loop_scripts_parse() {
@@ -90,34 +106,39 @@ assert_loop_scripts_parse() {
 }
 
 assert_footer_contract() {
-  env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS: READY' "${LOOP_DIR}/goal.md" &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_SUMMARY:' "${LOOP_DIR}/goal.md" &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS:' "${LOOP_DIR}/run-loop.sh"
+  env -u RIPGREP_CONFIG_PATH rg -Uq '^NEXUS_LOOP_STATUS: READY\nNEXUS_LOOP_SUMMARY: \S' "${LOOP_DIR}/bootstrap.sh"
+  tail -n 2 "${LOOP_DIR}/goal.md" |
+    env -u RIPGREP_CONFIG_PATH rg -Uq '^NEXUS_LOOP_STATUS: (READY|CONTINUE|DONE)\nNEXUS_LOOP_SUMMARY: \S'
+  env -u RIPGREP_CONFIG_PATH rg -Uq '^NEXUS_LOOP_STATUS: CONTINUE or DONE\nNEXUS_LOOP_SUMMARY: \S' "${LOOP_DIR}/run-loop.sh"
+  env -u RIPGREP_CONFIG_PATH rg -Uq '^NEXUS_LOOP_STATUS: DONE\nNEXUS_LOOP_SUMMARY: \S' "${LOOP_DIR}/run-loop.sh"
 }
 
 rust_foundation() {
-  cargo test --workspace
+  cargo test --locked --workspace
 }
 
 dashboard_registry_tests() {
-  cargo test --workspace
+  cargo test --locked -p devcloud-dashboard --lib services::tests
 }
 
 react_build() {
-  if [[ ! -d web/dashboard/node_modules ]]; then
-    npm --prefix web/dashboard install
-  fi
+  npm --prefix web/dashboard ci
   npm --prefix web/dashboard run build
 }
 
 start_devcloud() {
-  TMP_DIR="$(mktemp -d)"
+  devcloud_build "${TMP_DIR}/devcloud"
+  allocate_ports
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
 project: dashboard-renewal-verify
 
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
+  imapPort: 0
+  pop3Port: 0
+  mailHttpPort: ${MAIL_HTTP_VERIFY_PORT}
+  eventRelayPort: ${EVENT_RELAY_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
   s3Port: ${S3_VERIFY_PORT}
 
@@ -132,63 +153,47 @@ auth:
 storage:
   path: .devcloud/data
 
-services:
-  mail:
-    enabled: true
-    maxMessageBytes: 10485760
-  s3:
-    enabled: true
-    region: us-east-1
-    pathStyle: true
-    virtualHostStyle: false
-    maxObjectBytes: 5368709120
-    multipart:
-      minPartBytes: 5242880
-  gcs:
-    enabled: false
-  dynamodb:
-    enabled: false
-  bigquery:
-    enabled: false
-  sqs:
-    enabled: false
-  pubsub:
-    enabled: false
-  redshift:
-    enabled: false
-# Lambda / Cloud Run are not exercised here; keep them off their default ports.
-services:
-  lambda:
-    enabled: false
-  cloudRun:
-    enabled: false
-  ssm:
-    enabled: false
-  sts:
-    enabled: false
 EOF
 
-  devcloud_build "${TMP_DIR}/devcloud"
   (
     cd "${TMP_DIR}"
-    exec "${TMP_DIR}/devcloud" up
+    exec "${TMP_DIR}/devcloud" up mail s3
   ) >"${TMP_DIR}/devcloud-up.log" 2>&1 &
   DEV_PID="$!"
 }
 
 api_smoke() {
+  trap stop_devcloud EXIT
   start_devcloud
   wait_for_http "${DASHBOARD_ENDPOINT}/api/dashboard/services"
-  curl -fsS "${DASHBOARD_ENDPOINT}/" | grep -q 'devcloud Services'
-  # Compatibility compatibility paths must 301-redirect to /dashboard/<svc>.
-  curl -fsS -o /dev/null -w '%{http_code} %{redirect_url}\n' "${DASHBOARD_ENDPOINT}/mail" | grep -q '^301 .*/dashboard/mail$'
-  curl -fsS -o /dev/null -w '%{http_code} %{redirect_url}\n' "${DASHBOARD_ENDPOINT}/s3" | grep -q '^301 .*/dashboard/s3$'
-  # React shell serves all service pages under /dashboard/<svc>.
-  curl -fsS "${DASHBOARD_ENDPOINT}/dashboard/mail" | grep -q 'devcloud Dashboard'
-  curl -fsS "${DASHBOARD_ENDPOINT}/dashboard/s3" | grep -q 'devcloud Dashboard'
-  curl -fsS "${DASHBOARD_ENDPOINT}/api/dashboard/services" | grep -q '"id":"mail"'
-  curl -fsS "${DASHBOARD_ENDPOINT}/api/dashboard/services" | grep -q '"id":"s3"'
-  curl -fsS "${DASHBOARD_ENDPOINT}/api/dashboard/services" | grep -q '"status":"running"'
+  curl --max-time 5 -fsS "${DASHBOARD_ENDPOINT}/" -o "${TMP_DIR}/index.html"
+  grep -q 'devcloud Services' "${TMP_DIR}/index.html"
+  local service redirect
+  for service in mail s3; do
+    redirect="$(curl --max-time 5 -fsS -o /dev/null -w '%{http_code} %{redirect_url}' "${DASHBOARD_ENDPOINT}/${service}")"
+    [[ "${redirect}" == "301 ${DASHBOARD_ENDPOINT}/dashboard/${service}" ]]
+    curl --max-time 5 -fsS "${DASHBOARD_ENDPOINT}/dashboard/${service}" -o "${TMP_DIR}/${service}.html"
+    grep -q 'devcloud Dashboard' "${TMP_DIR}/${service}.html"
+  done
+  curl --max-time 5 -fsS "${DASHBOARD_ENDPOINT}/api/dashboard/services" -o "${TMP_DIR}/registry.json"
+  curl --max-time 5 -fsS "${DASHBOARD_ENDPOINT}/api/messages" -o "${TMP_DIR}/messages.json"
+  curl --max-time 5 -fsS "${DASHBOARD_ENDPOINT}/api/s3/buckets" -o "${TMP_DIR}/buckets.json"
+  python3 - "${TMP_DIR}" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+services = {item["id"]: item for item in json.loads((root / "registry.json").read_text())["services"]}
+for name in ("mail", "s3"):
+    if services[name]["status"] != "running" or services[name]["path"] != f"/dashboard/{name}":
+        sys.exit(f"Unexpected dashboard registry entry for {name}")
+if services["gcs"]["status"] != "disabled":
+    sys.exit("Disabled GCS was advertised as running")
+for collection in ("messages", "buckets"):
+    if json.loads((root / f"{collection}.json").read_text())[collection] != []:
+        sys.exit(f"Expected an empty {collection} list in the fresh workspace")
+PY
 }
 
 case "${VERIFY_STAGE}" in
