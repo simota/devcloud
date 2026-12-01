@@ -48,6 +48,7 @@ pub mod iam_handlers;
 pub mod introspect;
 pub mod job_handlers;
 pub mod job_load_extract;
+pub mod load_parquet;
 pub mod ml;
 pub mod model;
 pub mod model_handlers;

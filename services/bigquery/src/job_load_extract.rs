@@ -11,10 +11,11 @@ use std::collections::BTreeMap;
 use devcloud_s3::objops::PutObjectInput;
 use devcloud_s3::store::StoreError;
 
+use crate::load_parquet::ParquetFile;
 use crate::model::{
-    CopyJobConfiguration, ExtractJobConfiguration, JobConfiguration, JobReference, JobResource,
-    JobStatistics, JobStatus, LoadJobConfiguration, QueryJobRecord, QueryResponse, RawJson,
-    StoredRow, TableFieldSchema, TableReference, TableResource, TableSchema,
+    CopyJobConfiguration, ErrorProto, ExtractJobConfiguration, JobConfiguration, JobReference,
+    JobResource, JobStatistics, JobStatus, LoadJobConfiguration, QueryJobRecord, QueryResponse,
+    RawJson, StoredRow, TableFieldSchema, TableReference, TableResource, TableSchema,
 };
 use crate::query_engine::{normalize_table_reference, validate_table_reference};
 use crate::responses::{dataset_etag, default_string, unix_millis_string};
@@ -193,6 +194,7 @@ impl Server {
                 end_time: unix_millis_string(now),
                 ..Default::default()
             },
+            None,
         )
     }
 
@@ -219,7 +221,10 @@ impl Server {
             ));
         }
         let source_format = normalize_data_format(&config.source_format, "NEWLINE_DELIMITED_JSON");
-        if source_format != "NEWLINE_DELIMITED_JSON" && source_format != "CSV" {
+        if !matches!(
+            source_format.as_str(),
+            "NEWLINE_DELIMITED_JSON" | "CSV" | "PARQUET"
+        ) {
             return Err(format!(
                 "unsupported load sourceFormat {:?}",
                 config.source_format
@@ -227,6 +232,15 @@ impl Server {
         }
         if config.source_uris.is_empty() {
             return Err("configuration.load.sourceUris is required".to_string());
+        }
+        if source_format == "PARQUET" {
+            return self.create_parquet_load_job(
+                request_project_id,
+                requested_ref,
+                config,
+                &destination_ref,
+                &create_disposition,
+            );
         }
         let table_lock = self.table_lock(
             &destination_ref.project_id,
@@ -296,6 +310,7 @@ impl Server {
                 end_time: unix_millis_string(now),
                 ..Default::default()
             },
+            None,
         )
     }
 
@@ -395,7 +410,165 @@ impl Server {
                 end_time: unix_millis_string(now),
                 ..Default::default()
             },
+            None,
         )
+    }
+
+    /// `sourceFormat: PARQUET` load. Every source file is decoded before the
+    /// destination is created, truncated or appended to, so a load that fails
+    /// on data leaves the table untouched and is recorded as a DONE job with
+    /// `status.errorResult`, like BigQuery.
+    fn create_parquet_load_job(
+        &self,
+        request_project_id: &str,
+        requested_ref: &JobReference,
+        config: LoadJobConfiguration,
+        destination_ref: &TableReference,
+        create_disposition: &str,
+    ) -> Result<QueryJobRecord, String> {
+        let sources = config
+            .source_uris
+            .iter()
+            .map(|uri| parse_gcs_uri(uri).map(|(bucket, key)| (uri.trim(), bucket, key)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let table_lock = self.table_lock(
+            &destination_ref.project_id,
+            &destination_ref.dataset_id,
+            &destination_ref.table_id,
+        );
+        let _guard = table_lock.lock().unwrap();
+        let existing = self
+            .read_table(
+                &destination_ref.project_id,
+                &destination_ref.dataset_id,
+                &destination_ref.table_id,
+            )
+            .map_err(|err| err.to_string())?;
+        if existing.is_none() {
+            if create_disposition == "CREATE_NEVER" {
+                return Err(format!(
+                    "not found: table {}:{}.{}",
+                    destination_ref.project_id,
+                    destination_ref.dataset_id,
+                    destination_ref.table_id
+                ));
+            }
+            let dataset = self
+                .read_dataset(&destination_ref.project_id, &destination_ref.dataset_id)
+                .map_err(|err| err.to_string())?;
+            if dataset.is_none() {
+                return Err(format!(
+                    "not found: dataset {}:{}",
+                    destination_ref.project_id, destination_ref.dataset_id
+                ));
+            }
+        }
+        let write_disposition = default_string(config.write_disposition.clone(), "WRITE_APPEND");
+        self.check_load_write_disposition(&config, &write_disposition, destination_ref)?;
+
+        let target_schema = match &existing {
+            Some(table) => Some(&table.schema),
+            None if !config.schema.fields.is_empty() => Some(&config.schema),
+            None => None,
+        };
+        let loaded =
+            self.read_parquet_sources(&sources, target_schema, config.ignore_unknown_values);
+        let now = now_unix_nanos();
+        let statistics = JobStatistics {
+            creation_time: unix_millis_string(now),
+            start_time: unix_millis_string(now),
+            end_time: unix_millis_string(now),
+            ..Default::default()
+        };
+        let (schema, rows) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                return self.create_completed_job(
+                    request_project_id,
+                    requested_ref,
+                    JobConfiguration {
+                        load: config,
+                        ..Default::default()
+                    },
+                    statistics,
+                    Some(error),
+                );
+            }
+        };
+        let table = match existing {
+            Some(table) => table,
+            None => self.create_load_destination_table(destination_ref, schema)?,
+        };
+        if write_disposition == "WRITE_TRUNCATE" {
+            self.remove_rows_file(destination_ref)?;
+        }
+        if !rows.is_empty() {
+            self.append_rows(
+                &destination_ref.project_id,
+                &destination_ref.dataset_id,
+                &destination_ref.table_id,
+                &rows,
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        self.refresh_table_row_stats(&table)
+            .map_err(|err| err.to_string())?;
+        self.create_completed_job(
+            request_project_id,
+            requested_ref,
+            JobConfiguration {
+                load: config,
+                ..Default::default()
+            },
+            statistics,
+            None,
+        )
+    }
+
+    /// Fetches and decodes every PARQUET source. With no `schema` (a new
+    /// table and no `configuration.load.schema`) the first file's schema is
+    /// inferred and used for all files.
+    fn read_parquet_sources(
+        &self,
+        sources: &[(&str, String, String)],
+        schema: Option<&TableSchema>,
+        ignore_unknown_values: bool,
+    ) -> Result<(TableSchema, Vec<StoredRow>), ErrorProto> {
+        let store = self
+            .object_store
+            .as_ref()
+            .expect("checked by create_load_job");
+        let inserted_at = format_rfc3339_nanos(now_unix_nanos());
+        let mut schema = schema.cloned();
+        let mut rows: Vec<StoredRow> = Vec::new();
+        for (uri, bucket, key) in sources {
+            let invalid = |message: String| ErrorProto {
+                reason: "invalid".to_string(),
+                location: (*uri).to_string(),
+                message: format!("Error while reading data, error message: {message}; File: {uri}"),
+            };
+            let body = match store.get_object(bucket, key) {
+                Ok(Some((_, body))) => body,
+                Ok(None) | Err(StoreError::BucketNotExist) => {
+                    return Err(ErrorProto {
+                        reason: "notFound".to_string(),
+                        location: (*uri).to_string(),
+                        message: format!("Not found: URI {uri}"),
+                    });
+                }
+                Err(err) => return Err(invalid(store_error_text(&err, bucket))),
+            };
+            let file = ParquetFile::open(body).map_err(invalid)?;
+            let file_schema = match &schema {
+                Some(schema) => schema,
+                None => schema.insert(file.infer_schema().map_err(invalid)?),
+            };
+            let file_rows = file
+                .rows(file_schema, ignore_unknown_values, &inserted_at)
+                .map_err(invalid)?;
+            rows.extend(file_rows);
+        }
+        Ok((schema.unwrap_or_default(), rows))
     }
 
     /// The shared writeDisposition validation + WRITE_EMPTY check (inlined
@@ -574,6 +747,7 @@ impl Server {
                 end_time: unix_millis_string(now),
                 ..Default::default()
             },
+            None,
         )
     }
 
@@ -632,6 +806,7 @@ impl Server {
         requested_ref: &JobReference,
         config: JobConfiguration,
         statistics: JobStatistics,
+        error: Option<ErrorProto>,
     ) -> Result<QueryJobRecord, String> {
         let now = now_unix_nanos();
         let mut job_id = requested_ref.job_id.trim().to_string();
@@ -663,6 +838,8 @@ impl Server {
             configuration: config,
             status: JobStatus {
                 state: "DONE".to_string(),
+                errors: error.iter().cloned().collect(),
+                error_result: error,
             },
             statistics,
         };

@@ -99,6 +99,7 @@ impl Server {
             configuration: JobConfiguration::default(),
             status: JobStatus {
                 state: "DONE".to_string(),
+                ..Default::default()
             },
             statistics: JobStatistics {
                 creation_time: unix_millis_string(now),

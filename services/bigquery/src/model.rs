@@ -813,6 +813,12 @@ pub struct LoadJobConfiguration {
         skip_serializing_if = "String::is_empty"
     )]
     pub write_disposition: String,
+    #[serde(
+        rename = "ignoreUnknownValues",
+        default,
+        skip_serializing_if = "is_false"
+    )]
+    pub ignore_unknown_values: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -911,6 +917,23 @@ pub struct JobResource {
 pub struct JobStatus {
     #[serde(default)]
     pub state: String,
+    #[serde(
+        rename = "errorResult",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub error_result: Option<ErrorProto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<ErrorProto>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ErrorProto {
+    pub reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub location: String,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
