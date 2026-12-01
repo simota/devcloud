@@ -7,29 +7,32 @@ cd "${ROOT_DIR}"
 
 VERIFY_STAGE="${VERIFY_STAGE:-foundation}"
 
-free_port() {
-  python3 - <<'PY'
+allocate_ports() {
+  local bindings variable port
+  bindings="$(python3 - <<'PY'
+import os
 import socket
+from contextlib import ExitStack
 
-with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-    sock.bind(("127.0.0.1", 0))
-    print(sock.getsockname()[1])
+names = (
+    "BIGQUERY_VERIFY_PORT", "BIGQUERY_STORAGE_VERIFY_PORT", "DASHBOARD_VERIFY_PORT",
+    "EVENT_RELAY_VERIFY_PORT", "GCS_VERIFY_PORT", "S3_VERIFY_PORT", "SMTP_VERIFY_PORT",
+    "IMAP_VERIFY_PORT", "POP3_VERIFY_PORT", "MAIL_HTTP_VERIFY_PORT", "DYNAMODB_VERIFY_PORT",
+    "DAX_VERIFY_PORT", "APP_AUTOSCALING_VERIFY_PORT", "REDIS_HTTP_VERIFY_PORT",
+)
+with ExitStack() as stack:
+    for name in names:
+        sock = stack.enter_context(socket.socket())
+        sock.bind(("127.0.0.1", int(os.environ.get(name) or 0)))
+        print(name, sock.getsockname()[1])
 PY
+)" || return 1
+  while read -r variable port; do
+    printf -v "${variable}" '%s' "${port}"
+  done <<< "${bindings}"
+  BIGQUERY_ENDPOINT="http://127.0.0.1:${BIGQUERY_VERIFY_PORT}"
+  DASHBOARD_ENDPOINT="http://127.0.0.1:${DASHBOARD_VERIFY_PORT}"
 }
-
-BIGQUERY_VERIFY_PORT="${BIGQUERY_VERIFY_PORT:-19050}"
-GCS_VERIFY_PORT="${GCS_VERIFY_PORT:-14443}"
-S3_VERIFY_PORT="${S3_VERIFY_PORT:-14566}"
-DASHBOARD_VERIFY_PORT="${DASHBOARD_VERIFY_PORT:-18025}"
-SMTP_VERIFY_PORT="${SMTP_VERIFY_PORT:-11025}"
-MAIL_HTTP_VERIFY_PORT="${MAIL_HTTP_VERIFY_PORT:-$(free_port)}"
-EVENT_RELAY_VERIFY_PORT="${EVENT_RELAY_VERIFY_PORT:-$(free_port)}"
-APP_AUTOSCALING_VERIFY_PORT="${APP_AUTOSCALING_VERIFY_PORT:-$(free_port)}"
-REDIS_HTTP_VERIFY_PORT="${REDIS_HTTP_VERIFY_PORT:-$(free_port)}"
-DYNAMODB_VERIFY_PORT="${DYNAMODB_VERIFY_PORT:-18000}"
-VERIFY_HOST="127.0.0.1"
-BIGQUERY_ENDPOINT="http://${VERIFY_HOST}:${BIGQUERY_VERIFY_PORT}"
-DASHBOARD_ENDPOINT="http://${VERIFY_HOST}:${DASHBOARD_VERIFY_PORT}"
 PROJECT="${BIGQUERY_VERIFY_PROJECT:-devcloud}"
 DATASET="${BIGQUERY_VERIFY_DATASET:-devcloud_loop}"
 TABLE="${BIGQUERY_VERIFY_TABLE:-people}"
@@ -38,10 +41,10 @@ LOCATION="${BIGQUERY_VERIFY_LOCATION:-US}"
 
 PASS=0
 FAIL=0
-TMP_DIR=""
+TMP_DIR="$(mktemp -d)"
 DEV_PID=""
-VERIFY_OUT="${TMPDIR:-/tmp}/devcloud-bigquery-verify.out"
-VERIFY_ERR="${TMPDIR:-/tmp}/devcloud-bigquery-verify.err"
+VERIFY_OUT="${TMP_DIR}/verify.out"
+VERIFY_ERR="${TMP_DIR}/verify.err"
 
 cleanup() {
   if [[ -n "${DEV_PID}" ]]; then
@@ -62,6 +65,7 @@ run_check() {
     PASS=$((PASS + 1))
   else
     echo "[FAIL] ${name}"
+    grep -E '^test .* \.\.\. FAILED$' "${VERIFY_OUT}" || true
     sed 's/^/  stderr: /' "${VERIFY_ERR}" | tail -30
     FAIL=$((FAIL + 1))
   fi
@@ -129,13 +133,16 @@ json_delete() {
 }
 
 start_devcloud() {
-  TMP_DIR="$(mktemp -d)"
+  devcloud_build "${TMP_DIR}/devcloud" || return 1
+  allocate_ports || return 1
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
 project: bigquery-e2e
 
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
+  imapPort: ${IMAP_VERIFY_PORT}
+  pop3Port: ${POP3_VERIFY_PORT}
   mailHttpPort: ${MAIL_HTTP_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
   eventRelayPort: ${EVENT_RELAY_VERIFY_PORT}
@@ -144,7 +151,9 @@ server:
   gcsPort: ${GCS_VERIFY_PORT}
   redisHttpPort: ${REDIS_HTTP_VERIFY_PORT}
   dynamodbPort: ${DYNAMODB_VERIFY_PORT}
+  daxPort: ${DAX_VERIFY_PORT}
   bigqueryPort: ${BIGQUERY_VERIFY_PORT}
+  bigqueryStoragePort: ${BIGQUERY_STORAGE_VERIFY_PORT}
 
 auth:
   smtp:
@@ -193,7 +202,6 @@ services:
   pubsub:
     enabled: false
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
-services:
   lambda:
     enabled: false
   cloudRun:
@@ -204,14 +212,11 @@ services:
     enabled: false
 EOF
 
-  local failures_before_build="${FAIL}"
-  run_check "devcloud binary builds" devcloud_build "${TMP_DIR}/devcloud"
-  if [[ "${FAIL}" -gt "${failures_before_build}" ]]; then
-    return 1
-  fi
-
   (
-    cd "${TMP_DIR}"
+    cd "${TMP_DIR}" || exit 1
+    if [[ "${VERIFY_STAGE}" == query ]]; then
+      exec "${TMP_DIR}/devcloud" up bigquery
+    fi
     exec "${TMP_DIR}/devcloud" up
   ) >"${TMP_DIR}/devcloud-up.log" 2>&1 &
   DEV_PID="$!"
@@ -223,13 +228,20 @@ assert_bigquery_design_contract() {
 }
 
 assert_bigquery_config_shape() {
-  env -u RIPGREP_CONFIG_PATH rg -q 'bigqueryPort|services\\.bigquery|auth\\.bigquery|BigQuery|bigquery' rust docs &&
-    cargo test --workspace
+  cargo test --locked -p devcloud-orchestrator --bin devcloud \
+    config::tests::bigquery_storage_port_round_trips_and_defaults_on_old_configs -- --exact |
+    grep -F '1 passed'
 }
 
 bigquery_endpoint_starts() {
   start_devcloud || return 1
   wait_for_bigquery
+}
+
+require_bigquery() {
+  local previous_failures="${FAIL}"
+  run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+  [[ "${FAIL}" == "${previous_failures}" ]] || exit 1
 }
 
 dashboard_starts() {
@@ -312,28 +324,9 @@ list_rows() {
     grep -q 'Ada'
 }
 
-query_rows() {
-  json_post "${BIGQUERY_ENDPOINT}/bigquery/v2/projects/${PROJECT}/queries" "{
-    \"query\":\"SELECT id, age FROM \`${PROJECT}.${DATASET}.${TABLE}\` WHERE age >= 30 ORDER BY id\",
-    \"useLegacySql\":false,
-    \"location\":\"${LOCATION}\"
-  }" | tee "${VERIFY_OUT}" | grep -Eq 'Ada|Grace|\"totalRows\"[[:space:]]*:[[:space:]]*\"?[12]'
-}
-
-get_query_results() {
-  local job_id
-  job_id="$(python3 - <<'PY' "${VERIFY_OUT}"
-import json, sys
-try:
-    data = json.load(open(sys.argv[1]))
-    print(data.get("jobReference", {}).get("jobId", ""))
-except Exception:
-    print("")
-PY
-)"
-  [[ -n "${job_id}" ]] || return 0
-  json_get "${BIGQUERY_ENDPOINT}/bigquery/v2/projects/${PROJECT}/queries/${job_id}?location=${LOCATION}" |
-    grep -Eq 'Ada|Grace|\"jobComplete\"[[:space:]]*:[[:space:]]*true'
+verify_jobs() {
+  python3 -I scripts/bigquery-autoloop/verify_jobs.py \
+    "${BIGQUERY_ENDPOINT}" "${PROJECT}" "${DATASET}" "${TABLE}" "${LOCATION}"
 }
 
 dashboard_bigquery_api() {
@@ -368,11 +361,11 @@ case "${VERIFY_STAGE}" in
     run_check "all Rust tests pass" cargo test --workspace
     ;;
   server)
-    run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+    require_bigquery
     run_check "projects list works" list_projects
     ;;
   catalog)
-    run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+    require_bigquery
     run_check "datasets.insert works" create_dataset
     run_check "datasets.get works" get_dataset
     run_check "datasets.patch works" patch_dataset
@@ -383,22 +376,21 @@ case "${VERIFY_STAGE}" in
     run_check "tables.list works" list_tables
     ;;
   tabledata)
-    run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+    require_bigquery
     run_check "datasets.insert works" create_dataset
     run_check "tables.insert works" create_table
     run_check "tabledata.insertAll works" insert_rows
     run_check "tabledata.list works" list_rows
     ;;
   query)
-    run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+    require_bigquery
     run_check "datasets.insert works" create_dataset
     run_check "tables.insert works" create_table
     run_check "tabledata.insertAll works" insert_rows
-    run_check "jobs.query works" query_rows
-    run_check "jobs.getQueryResults works" get_query_results
+    run_check "query results and named job retries use the original job" verify_jobs
     ;;
   dashboard)
-    run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+    require_bigquery
     run_check "BigQuery dashboard APIs work" dashboard_bigquery_api
     run_check "BigQuery dashboard page works" dashboard_bigquery_page
     ;;
@@ -406,7 +398,7 @@ case "${VERIFY_STAGE}" in
     run_check "BigQuery design contract exists" assert_bigquery_design_contract
     run_check "BigQuery config shape exists" assert_bigquery_config_shape
     run_check "all Rust tests pass" cargo test --workspace
-    run_check "BigQuery endpoint starts" bigquery_endpoint_starts
+    require_bigquery
     run_check "projects list works" list_projects
     run_check "datasets.insert works" create_dataset
     run_check "datasets.get works" get_dataset
@@ -418,8 +410,7 @@ case "${VERIFY_STAGE}" in
     run_check "tables.list works" list_tables
     run_check "tabledata.insertAll works" insert_rows
     run_check "tabledata.list works" list_rows
-    run_check "jobs.query works" query_rows
-    run_check "jobs.getQueryResults works" get_query_results
+    run_check "query results and named job retries use the original job" verify_jobs
     run_check "BigQuery dashboard APIs work" dashboard_bigquery_api
     run_check "BigQuery dashboard page works" dashboard_bigquery_page
     run_check "tables.delete works" delete_table

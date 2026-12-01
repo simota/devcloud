@@ -6,7 +6,7 @@
 //! the already-routed parameters — same scenarios, same expected statuses
 //! and JSON.
 
-use devcloud_bigquery::model::{JobResource, QueryResponse};
+use devcloud_bigquery::model::{JobReference, JobResource, QueryJobConfiguration, QueryResponse};
 use devcloud_bigquery::server::{Config, Server};
 use devcloud_bigquery::validation::Query;
 use serde_json::json;
@@ -507,32 +507,60 @@ fn jobs_query_rejects_unsupported_query_without_leaking_query_text() {
     );
 }
 
-// devcloud-only regression coverage: a client retry with the same explicit
-// jobId must be rejected before the destination-table write runs a second
-// time, not after (OMEN-3) — the job-id existence check has to happen
-// before `write_query_destination_table` mutates anything.
 #[test]
-fn jobs_query_same_job_id_is_rejected_without_duplicating_destination_rows() {
+fn concurrent_query_jobs_with_one_id_append_only_the_winners_result() {
     let dir = tempdir();
     let server = new_server(&dir);
     create_dataset_for_test(&server, "local-project", "analytics");
     create_table_for_test(&server, "local-project", "analytics", "people");
     insert_rows_for_test(&server, "local-project", "analytics", "people");
 
-    let body = "{\"jobReference\":{\"jobId\":\"retry_query\"},\"configuration\":{\"query\":{\"query\":\"SELECT id, age FROM `local-project.analytics.people`\",\"useLegacySql\":false,\"destinationTable\":{\"datasetId\":\"analytics\",\"tableId\":\"query_dest\"}}}}";
+    let candidate_ids = ["1", "2", "1", "2"];
+    let requests = candidate_ids.map(|id| {
+        json!({
+            "jobReference": {"jobId": "retry_query"},
+            "configuration": {"query": {
+                "query": format!("SELECT id FROM `local-project.analytics.people` WHERE id = '{id}'"),
+                "useLegacySql": false,
+                "destinationTable": {"datasetId": "analytics", "tableId": "query_dest"},
+                "writeDisposition": "WRITE_APPEND"
+            }}
+        }).to_string()
+    });
+    let start = std::sync::Barrier::new(requests.len());
+    let responses = std::thread::scope(|scope| {
+        let workers: Vec<_> = requests
+            .iter()
+            .map(|body| {
+                scope.spawn(|| {
+                    start.wait();
+                    server.insert_job("local-project", body.as_bytes())
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let mut statuses: Vec<_> = responses.iter().map(|response| response.status).collect();
+    statuses.sort();
+    assert_eq!(statuses, [200, 409, 409, 409]);
+    let winner = responses
+        .iter()
+        .position(|response| response.status == 200)
+        .unwrap();
+    let accepted = &responses[winner];
+    let job: JobResource = serde_json::from_slice(&accepted.body).unwrap();
+    assert_eq!(job.job_reference.job_id, "retry_query");
+    assert!(job.status.error_result.is_none(), "{:?}", job.status);
+    for response in responses.iter().filter(|response| response.status == 409) {
+        let error: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(error["error"]["errors"][0]["reason"], "duplicate");
+    }
 
-    let first = server.insert_job("local-project", body.as_bytes());
-    assert_eq!(
-        first.status,
-        200,
-        "first query job status = {}, body = {}",
-        first.status,
-        first.body_str()
-    );
-    let first_job: JobResource = serde_json::from_slice(&first.body).expect("decode first job");
-    assert_eq!(first_job.job_reference.job_id, "retry_query");
-
-    let second = server.insert_job("local-project", body.as_bytes());
+    let reopened = new_server(&dir);
+    let second = reopened.insert_job("local-project", requests[winner].as_bytes());
     assert_eq!(
         second.status,
         409,
@@ -547,18 +575,149 @@ fn jobs_query_same_job_id_is_rejected_without_duplicating_destination_rows() {
         second.body_str()
     );
 
-    let rows = server.list_rows(
+    let stored = reopened.get_job("local-project", "retry_query");
+    assert_eq!(stored.status, 200);
+    let stored: serde_json::Value = serde_json::from_slice(&stored.body).unwrap();
+    assert_eq!(stored, json!(job));
+    let results = reopened.get_query_results("local-project", "retry_query", &Query::default());
+    assert_eq!(results.status, 200);
+    let result: QueryResponse = serde_json::from_slice(&results.body).unwrap();
+    assert_eq!(result.total_rows, "1");
+    assert_eq!(result.rows[0].f[0].v, candidate_ids[winner]);
+
+    let rows = reopened.list_rows(
         "local-project",
         "analytics",
         "query_dest",
         &Query::parse(""),
     );
+    assert_eq!(rows.status, 200);
     let row_list: devcloud_bigquery::model::TableDataListResponse =
         serde_json::from_slice(&rows.body).expect("decode destination rows after retry");
     assert_eq!(
-        row_list.total_rows, "2",
+        row_list.total_rows, "1",
         "retried jobId must not duplicate the destination-table rows, rows = {row_list:?}"
     );
+    assert_eq!(row_list.rows[0].f[0].v, candidate_ids[winner]);
+}
+
+#[test]
+fn immediate_query_releases_invalid_sql_but_keeps_a_partially_written_destination() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    let reference = JobReference {
+        job_id: "immediate".into(),
+        project_id: "ignored-by-the-direct-rust-api".into(),
+        ..Default::default()
+    };
+    let submit = |server: &Server, sql: &str| {
+        let config: QueryJobConfiguration = serde_json::from_value(json!({
+            "query": sql,
+            "destinationTable": {"datasetId":"analytics", "tableId":"dest"},
+            "writeDisposition": "WRITE_APPEND"
+        }))
+        .unwrap();
+        server.create_query_job(
+            "local-project",
+            &reference,
+            config,
+            None,
+            false,
+            false,
+            false,
+        )
+    };
+    assert!(submit(&server, "unsupported").is_err());
+    assert_eq!(server.get_job("local-project", "immediate").status, 404);
+
+    // The append succeeds, then writing the history-reset marker fails.
+    let marker = server
+        .table_dir("local-project", "analytics", "dest")
+        .join("rows-history-reset");
+    std::fs::create_dir_all(&marker).unwrap();
+    let query = "SELECT 7 AS value";
+    assert_eq!(submit(&server, query).unwrap_err(), "internal error");
+    std::fs::remove_dir(&marker).unwrap();
+    let reopened = new_server(&dir);
+    assert_eq!(
+        submit(&reopened, query).unwrap_err(),
+        "already exists: job local-project:immediate"
+    );
+    let stored = reopened
+        .read_query_job("local-project", "immediate")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        stored.job.status.error_result.unwrap().reason,
+        "backendError"
+    );
+    assert!(stored.job.configuration.query.query.is_empty());
+    let rows = reopened
+        .read_rows("local-project", "analytics", "dest")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+}
+
+#[test]
+fn model_storage_failure_is_reported_without_repeating_the_model_write() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    let weights_path = server.model_weights_path("local-project", "analytics", "trained");
+    std::fs::create_dir_all(&weights_path).unwrap();
+    let query = "CREATE OR REPLACE MODEL `local-project.analytics.trained` OPTIONS(model_type='LINEAR_REG', input_label_cols=['y'], l2_reg=1) AS SELECT 1 AS x, 2 AS y";
+    let request = json!({"query": query, "useLegacySql": false});
+    let response = server.query_rows("local-project", request.to_string().as_bytes());
+    assert_eq!(response.status, 500, "{}", response.body_str());
+    assert!(server
+        .read_model("local-project", "analytics", "trained")
+        .unwrap()
+        .is_some());
+    let jobs = server.read_query_job_records("local-project").unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        jobs[0].job.status.error_result.as_ref().unwrap().reason,
+        "backendError"
+    );
+    assert!(jobs[0].job.configuration.query.query.is_empty());
+    std::fs::remove_dir(&weights_path).unwrap();
+    let retry = json!({
+        "jobReference": jobs[0].job.job_reference,
+        "configuration": {"query": request},
+    });
+    assert_eq!(
+        server
+            .insert_job("local-project", retry.to_string().as_bytes())
+            .status,
+        409
+    );
+    assert!(!weights_path.exists());
+}
+
+#[test]
+fn a_view_cannot_execute_model_ddl_while_serving_a_select() {
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    let view = json!({
+        "tableReference": {"tableId": "model_view"},
+        "type": "VIEW",
+        "view": {"query": "CREATE MODEL `local-project.analytics.hidden` OPTIONS(model_type='LINEAR_REG', input_label_cols=['y'], l2_reg=1) AS SELECT 1 AS x, 2 AS y", "useLegacySql": false}
+    });
+    let created = server.create_table("local-project", "analytics", view.to_string().as_bytes());
+    assert_eq!(created.status, 200, "{}", created.body_str());
+    let select = json!({"query": "SELECT * FROM `local-project.analytics.model_view`", "useLegacySql": false});
+    let response = server.query_rows("local-project", select.to_string().as_bytes());
+    assert_eq!(response.status, 400);
+    assert!(server
+        .read_model("local-project", "analytics", "hidden")
+        .unwrap()
+        .is_none());
+    assert!(server
+        .read_query_job_records("local-project")
+        .unwrap()
+        .is_empty());
 }
 
 // --- minimal tempdir --------------------------------------------------------

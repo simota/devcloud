@@ -3,15 +3,11 @@
 //! from the job layer: `pageQueryResponse` (job_handlers.rs) and
 //! `normalizeTableReference`/`validateTableReference` (job_load_extract.rs),
 //! which the job handlers (part 3) reuse.
-//!
-//! Engine errors are plain strings; the legacy handlers turn every error from
-//! these paths into a 400 `invalidQuery`/`invalid` envelope (part 3 wires
-//! that mapping).
 
+use crate::job_submission::{JobError, NewJob};
 use crate::model::{
-    JobConfiguration, JobReference, JobResource, JobStatistics, JobStatus, QueryJobConfiguration,
-    QueryJobRecord, QueryResponse, QueryStatistics, StoredRow, TableReference, TableResource,
-    TableSchema,
+    ErrorProto, JobConfiguration, JobReference, QueryJobConfiguration, QueryJobRecord,
+    QueryResponse, QueryStatistics, StoredRow, TableReference, TableResource, TableSchema,
 };
 use crate::responses::{dataset_etag, default_string, unix_millis_string};
 use crate::server::{now_unix_nanos, Server};
@@ -22,7 +18,56 @@ use crate::sql_eval::{
 use crate::sql_parser::{
     bind_query_parameters, parse_simple_select, FromSource, SimpleSelectQuery,
 };
-use crate::validation::{path_escape, validate_resource_id};
+use crate::validation::validate_resource_id;
+
+const LEGACY_SQL_UNSUPPORTED: &str = "legacy SQL is not supported; set useLegacySql to false";
+
+#[derive(Debug)]
+pub(crate) enum QueryFailure {
+    Invalid(String),
+    Backend,
+    Checkpoint,
+}
+
+impl From<String> for QueryFailure {
+    fn from(message: String) -> Self {
+        Self::Invalid(message)
+    }
+}
+
+impl From<&str> for QueryFailure {
+    fn from(message: &str) -> Self {
+        Self::Invalid(message.to_owned())
+    }
+}
+
+impl QueryFailure {
+    fn job_error(self) -> JobError {
+        match self {
+            Self::Invalid(message) => JobError::InvalidQuery(message),
+            Self::Backend | Self::Checkpoint => JobError::Backend,
+        }
+    }
+
+    fn status(self) -> ErrorProto {
+        match self {
+            Self::Invalid(message) => query_job_error(message),
+            Self::Backend | Self::Checkpoint => ErrorProto {
+                reason: "backendError".into(),
+                message: "internal error".into(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+pub(crate) enum QuerySubmission {
+    Insert,
+    Immediate {
+        max_results: Option<i64>,
+        include_configuration: bool,
+    },
+}
 
 impl Server {
     /// legacy `createQueryJob`.
@@ -30,105 +75,132 @@ impl Server {
         &self,
         request_project_id: &str,
         requested_ref: &JobReference,
-        mut config: QueryJobConfiguration,
+        config: QueryJobConfiguration,
         max_results: Option<i64>,
         include_configuration: bool,
         dry_run: bool,
         use_legacy_sql: bool,
     ) -> Result<QueryJobRecord, String> {
         if use_legacy_sql {
-            return Err("legacy SQL is not supported; set useLegacySql to false".to_string());
+            return Err(LEGACY_SQL_UNSUPPORTED.to_string());
         }
-        let now = now_unix_nanos();
-        // Check job-id idempotency before the destination-table write below:
-        // a client retry with the same explicit jobId must be rejected
-        // before the query result gets written a second time, not after.
-        let mut job_id = requested_ref.job_id.trim().to_string();
-        if job_id.is_empty() {
-            job_id = format!("devcloud_query_{now}");
-        } else {
-            validate_resource_id(&job_id, "job")?;
-            let existing = self
-                .read_query_job(request_project_id, &job_id)
-                .map_err(|err| err.to_string())?;
-            if existing.is_some() {
-                return Err(format!("already exists: job {request_project_id}:{job_id}"));
+        let job = self
+            .reserve_job(request_project_id, requested_ref, "devcloud_query")
+            .map_err(|err| match err {
+                JobError::Duplicate(id) => format!("already exists: job {id}"),
+                other => other.to_string(),
+            })?;
+        self.run_query_job(
+            job,
+            config,
+            dry_run,
+            use_legacy_sql,
+            QuerySubmission::Immediate {
+                max_results,
+                include_configuration,
+            },
+        )
+        .map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn run_query_job(
+        &self,
+        mut job: NewJob<'_>,
+        config: QueryJobConfiguration,
+        dry_run: bool,
+        use_legacy_sql: bool,
+        submission: QuerySubmission,
+    ) -> Result<QueryJobRecord, JobError> {
+        if use_legacy_sql {
+            return Err(JobError::InvalidQuery(LEGACY_SQL_UNSUPPORTED.to_string()));
+        }
+        let configuration = JobConfiguration {
+            query: config,
+            dry_run,
+            ..Default::default()
+        };
+        let include_configuration = !matches!(
+            submission,
+            QuerySubmission::Immediate {
+                include_configuration: false,
+                ..
             }
+        );
+        let config = if include_configuration {
+            job.record.job.configuration = configuration;
+            &job.record.job.configuration
+        } else {
+            &configuration
+        };
+        let mut checkpointed = false;
+        let output = self.execute_job_query(&job.record.job.job_reference, config, &mut || {
+            if !checkpointed {
+                job.checkpoint().map_err(|_| QueryFailure::Checkpoint)?;
+                checkpointed = true;
+            }
+            Ok(())
+        });
+        let (result, statistics) = match output {
+            Ok(result) => result,
+            Err(QueryFailure::Checkpoint) => return Err(JobError::Backend),
+            Err(error) => {
+                if !dry_run && matches!(submission, QuerySubmission::Insert) {
+                    return job.finish(Some(error.status()));
+                }
+                return Err(error.job_error());
+            }
+        };
+        job.record.response.total_rows = statistics.total_rows.clone();
+        job.record.response.rows = result.rows;
+        job.record.response.schema = TableSchema {
+            fields: result.fields,
+        };
+        job.record.job.statistics.query = statistics;
+        if include_configuration {
+            job.record.job.configuration.query.use_legacy_sql = Some(false);
         }
+        let mut completed = job.finish(None)?;
+        if let QuerySubmission::Immediate { max_results, .. } = submission {
+            completed.response = self.page_query_response(completed.response, 0, max_results);
+        }
+        Ok(completed)
+    }
+
+    fn execute_job_query(
+        &self,
+        job_ref: &JobReference,
+        configuration: &JobConfiguration,
+        before_write: &mut dyn FnMut() -> Result<(), QueryFailure>,
+    ) -> Result<(QueryExecutionResult, QueryStatistics), QueryFailure> {
+        let request_project_id = &job_ref.project_id;
+        let config = &configuration.query;
+        let dry_run = configuration.dry_run;
         let effective_query = bind_query_parameters(&config.query, &config.query_parameters)?;
-        let result = self.execute_query_for_job(request_project_id, &effective_query, dry_run)?;
+        let result = self.execute_query_with_depth(
+            request_project_id,
+            &effective_query,
+            dry_run,
+            0,
+            before_write,
+        )?;
         if !config.destination_table.table_id.is_empty() && !dry_run {
-            self.write_query_destination_table(request_project_id, &config, &result)?;
+            self.write_query_destination_table(request_project_id, config, &result, before_write)?;
         }
-        let effective_location =
-            default_string(requested_ref.location.clone(), self.default_location());
         let parsed_source = parse_simple_select(&effective_query, request_project_id)
             .ok()
             .map(|q| q.from_source);
         let bi_engine_statistics = self.compute_bi_engine_statistics(
             request_project_id,
-            &effective_location,
+            &job_ref.location,
             parsed_source.as_ref(),
         );
-        let job_ref = JobReference {
-            project_id: request_project_id.to_string(),
-            job_id: job_id.clone(),
-            location: effective_location,
-        };
-        let response = QueryResponse {
-            kind: "bigquery#queryResponse".to_string(),
-            schema: TableSchema {
-                fields: result.fields.clone(),
-            },
-            job_reference: job_ref.clone(),
+        let statistics = QueryStatistics {
             total_rows: result.rows.len().to_string(),
-            page_token: String::new(),
-            rows: result.rows,
-            job_complete: true,
             cache_hit: false,
+            dry_run,
+            bi_engine_statistics,
         };
-        let mut resource = JobResource {
-            kind: "bigquery#job".to_string(),
-            id: format!("{request_project_id}:{job_id}"),
-            self_link: format!(
-                "/bigquery/v2/projects/{}/jobs/{}",
-                path_escape(request_project_id),
-                path_escape(&job_id)
-            ),
-            job_reference: job_ref,
-            configuration: JobConfiguration::default(),
-            status: JobStatus {
-                state: "DONE".to_string(),
-                ..Default::default()
-            },
-            statistics: JobStatistics {
-                creation_time: unix_millis_string(now),
-                start_time: unix_millis_string(now),
-                end_time: unix_millis_string(now),
-                query: QueryStatistics {
-                    total_rows: response.total_rows.clone(),
-                    cache_hit: false,
-                    dry_run,
-                    bi_engine_statistics,
-                },
-            },
-        };
-        if include_configuration {
-            config.use_legacy_sql = Some(false);
-            resource.configuration = JobConfiguration {
-                dry_run,
-                query: config,
-                ..Default::default()
-            };
-        }
-        let mut job = QueryJobRecord {
-            job: resource,
-            response: response.clone(),
-        };
-        self.write_query_job(request_project_id, &job_id, &job)
-            .map_err(|err| err.to_string())?;
-        job.response = self.page_query_response(response, 0, max_results);
-        Ok(job)
+        Ok((result, statistics))
     }
 
     /// legacy `writeQueryDestinationTable`.
@@ -137,18 +209,20 @@ impl Server {
         request_project_id: &str,
         config: &QueryJobConfiguration,
         result: &QueryExecutionResult,
-    ) -> Result<(), String> {
+        before_write: &mut dyn FnMut() -> Result<(), QueryFailure>,
+    ) -> Result<(), QueryFailure> {
         let destination_ref =
             normalize_table_reference(config.destination_table.clone(), request_project_id);
         validate_table_reference(&destination_ref)?;
         let dataset = self
             .read_dataset(&destination_ref.project_id, &destination_ref.dataset_id)
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         if dataset.is_none() {
             return Err(format!(
                 "not found: dataset {}:{}",
                 destination_ref.project_id, destination_ref.dataset_id
-            ));
+            )
+            .into());
         }
         let create_disposition =
             default_string(config.create_disposition.clone(), "CREATE_IF_NEEDED");
@@ -157,7 +231,8 @@ impl Server {
             return Err(format!(
                 "unsupported createDisposition {:?}",
                 config.create_disposition
-            ));
+            )
+            .into());
         }
         if write_disposition != "WRITE_EMPTY"
             && write_disposition != "WRITE_TRUNCATE"
@@ -166,7 +241,8 @@ impl Server {
             return Err(format!(
                 "unsupported writeDisposition {:?}",
                 config.write_disposition
-            ));
+            )
+            .into());
         }
 
         let table_lock = self.table_lock(
@@ -181,12 +257,13 @@ impl Server {
                 &destination_ref.dataset_id,
                 &destination_ref.table_id,
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         if destination.is_none() && create_disposition == "CREATE_NEVER" {
             return Err(format!(
                 "not found: table {}:{}.{}",
                 destination_ref.project_id, destination_ref.dataset_id, destination_ref.table_id
-            ));
+            )
+            .into());
         }
         if destination.is_some() && write_disposition == "WRITE_EMPTY" {
             let existing_rows = self
@@ -195,9 +272,9 @@ impl Server {
                     &destination_ref.dataset_id,
                     &destination_ref.table_id,
                 )
-                .map_err(|err| err.to_string())?;
+                .map_err(|_| QueryFailure::Backend)?;
             if !existing_rows.is_empty() {
-                return Err("destination table is not empty".to_string());
+                return Err("destination table is not empty".into());
             }
         }
         let result_schema = TableSchema {
@@ -205,7 +282,7 @@ impl Server {
         };
         if let Some(destination) = &destination {
             if write_disposition == "WRITE_APPEND" && destination.schema != result_schema {
-                return Err("destination table schema does not match query result".to_string());
+                return Err("destination table schema does not match query result".into());
             }
         }
 
@@ -241,8 +318,9 @@ impl Server {
         destination.schema = result_schema;
         destination.etag = dataset_etag(now);
         destination.last_modified_time = unix_millis_string(now);
+        before_write()?;
         self.write_table(&destination)
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         if write_disposition == "WRITE_TRUNCATE" {
             let rows_path = self.rows_path(
                 &destination_ref.project_id,
@@ -251,7 +329,7 @@ impl Server {
             );
             if let Err(err) = std::fs::remove_file(&rows_path) {
                 if err.kind() != std::io::ErrorKind::NotFound {
-                    return Err(err.to_string());
+                    return Err(QueryFailure::Backend);
                 }
             }
         }
@@ -263,7 +341,7 @@ impl Server {
                 &destination_ref.table_id,
                 &rows,
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         }
         // Query results carry no insert time.
         self.mark_rows_history_reset(
@@ -271,22 +349,9 @@ impl Server {
             &destination_ref.dataset_id,
             &destination_ref.table_id,
         )
-        .map_err(|err| err.to_string())?;
+        .map_err(|_| QueryFailure::Backend)?;
         self.refresh_table_row_stats(&destination)
-            .map_err(|err| err.to_string())
-    }
-
-    /// legacy `executeQueryForJob`.
-    fn execute_query_for_job(
-        &self,
-        request_project_id: &str,
-        raw_query: &str,
-        dry_run: bool,
-    ) -> Result<QueryExecutionResult, String> {
-        if dry_run {
-            return self.dry_run_query_with_depth(request_project_id, raw_query, 0);
-        }
-        self.execute_query_with_depth(request_project_id, raw_query, 0)
+            .map_err(|_| QueryFailure::Backend)
     }
 
     /// legacy `dryRunQuery`.
@@ -295,35 +360,8 @@ impl Server {
         request_project_id: &str,
         raw_query: &str,
     ) -> Result<QueryExecutionResult, String> {
-        self.dry_run_query_with_depth(request_project_id, raw_query, 0)
-    }
-
-    /// legacy `dryRunQueryWithDepth`.
-    fn dry_run_query_with_depth(
-        &self,
-        request_project_id: &str,
-        raw_query: &str,
-        depth: i32,
-    ) -> Result<QueryExecutionResult, String> {
-        let trimmed = raw_query.strip_suffix(';').unwrap_or(raw_query).trim();
-        let upper = trimmed.to_ascii_uppercase();
-        if upper.starts_with("CALL ") {
-            return self.execute_call_procedure(trimmed, request_project_id, true, depth);
-        }
-        if Self::is_create_model_query(trimmed) {
-            return self.execute_create_model(trimmed, request_project_id, true, depth);
-        }
-        if Self::is_drop_model_query(trimmed) {
-            return self.execute_drop_model(trimmed, request_project_id, true);
-        }
-        let query = parse_simple_select(raw_query, request_project_id)?;
-        let (schema, _) = self.query_source(&query, request_project_id, true, depth)?;
-        let fields =
-            dry_run_parsed_query_with_server(self, request_project_id, &schema, &query, depth)?;
-        Ok(QueryExecutionResult {
-            fields,
-            rows: Vec::new(),
-        })
+        self.execute_query_with_depth(request_project_id, raw_query, true, 0, &mut || Ok(()))
+            .map_err(|err| err.job_error().to_string())
     }
 
     /// legacy `executeQuery`.
@@ -332,7 +370,8 @@ impl Server {
         request_project_id: &str,
         raw_query: &str,
     ) -> Result<QueryExecutionResult, String> {
-        self.execute_query_with_depth(request_project_id, raw_query, 0)
+        self.execute_query_with_depth(request_project_id, raw_query, false, 0, &mut || Ok(()))
+            .map_err(|err| err.job_error().to_string())
     }
 
     /// legacy `executeQueryWithDepth`.
@@ -340,21 +379,47 @@ impl Server {
         &self,
         request_project_id: &str,
         raw_query: &str,
+        dry_run: bool,
         depth: i32,
-    ) -> Result<QueryExecutionResult, String> {
+        before_write: &mut dyn FnMut() -> Result<(), QueryFailure>,
+    ) -> Result<QueryExecutionResult, QueryFailure> {
         let trimmed = raw_query.strip_suffix(';').unwrap_or(raw_query).trim();
         let upper = trimmed.to_ascii_uppercase();
         if upper.starts_with("CALL ") {
-            return self.execute_call_procedure(trimmed, request_project_id, false, depth);
+            return Ok(self.execute_call_procedure(trimmed, request_project_id, dry_run, depth)?);
         }
         if Self::is_create_model_query(trimmed) {
-            return self.execute_create_model(trimmed, request_project_id, false, depth);
+            return self.execute_create_model(
+                trimmed,
+                request_project_id,
+                dry_run,
+                depth,
+                before_write,
+            );
         }
         if Self::is_drop_model_query(trimmed) {
-            return self.execute_drop_model(trimmed, request_project_id, false);
+            return self.execute_drop_model(trimmed, request_project_id, dry_run, before_write);
         }
+        Ok(self.execute_query_for_view(request_project_id, raw_query, dry_run, depth)?)
+    }
+
+    pub(crate) fn execute_query_for_view(
+        &self,
+        request_project_id: &str,
+        raw_query: &str,
+        dry_run: bool,
+        depth: i32,
+    ) -> Result<QueryExecutionResult, String> {
         let query = parse_simple_select(raw_query, request_project_id)?;
-        let (schema, rows) = self.query_source(&query, request_project_id, false, depth)?;
+        let (schema, rows) = self.query_source(&query, request_project_id, dry_run, depth)?;
+        if dry_run {
+            let fields =
+                dry_run_parsed_query_with_server(self, request_project_id, &schema, &query, depth)?;
+            return Ok(QueryExecutionResult {
+                fields,
+                rows: Vec::new(),
+            });
+        }
         execute_parsed_query_with_server(self, request_project_id, &schema, &rows, &query, depth)
     }
 
@@ -456,20 +521,6 @@ impl Server {
         }
     }
 
-    /// legacy `executeQueryForView`.
-    pub(crate) fn execute_query_for_view(
-        &self,
-        request_project_id: &str,
-        raw_query: &str,
-        dry_run: bool,
-        depth: i32,
-    ) -> Result<QueryExecutionResult, String> {
-        if dry_run {
-            return self.dry_run_query_with_depth(request_project_id, raw_query, depth);
-        }
-        self.execute_query_with_depth(request_project_id, raw_query, depth)
-    }
-
     /// legacy `pageQueryResponse` (job_handlers.rs): slices `rows` to the window
     /// and sets `pageToken` to the next offset when truncated.
     pub fn page_query_response(
@@ -495,6 +546,22 @@ impl Server {
             String::new()
         };
         paged
+    }
+}
+
+fn query_job_error(message: String) -> ErrorProto {
+    if message.starts_with("not found") {
+        ErrorProto {
+            reason: "notFound".to_string(),
+            message,
+            ..Default::default()
+        }
+    } else {
+        ErrorProto {
+            reason: "invalidQuery".to_string(),
+            location: "query".to_string(),
+            message,
+        }
     }
 }
 

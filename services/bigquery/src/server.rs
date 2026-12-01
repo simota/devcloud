@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use devcloud_s3::store::FileBucketStore;
 
+use crate::job_submission::JobLocks;
 use crate::validation::path_escape;
 
 /// Mirrors the legacy `Config` (minus `ObjectStore`, which is attached to the
@@ -46,6 +47,7 @@ pub struct Server {
     /// whole sequence so concurrent requests against the same table can't
     /// both observe the pre-mutation snapshot before either one writes.
     table_locks: Mutex<HashMap<(String, String, String), Arc<Mutex<()>>>>,
+    pub(crate) job_locks: JobLocks,
     /// Strict-mode `(bearer token, IAM member)` pairs; see `strict_auth`.
     pub(crate) principals: Vec<(String, String)>,
 }
@@ -57,6 +59,7 @@ impl Server {
             object_store: None,
             events_enabled: false,
             table_locks: Mutex::new(HashMap::new()),
+            job_locks: JobLocks::default(),
             principals: Vec::new(),
         }
     }

@@ -27,7 +27,7 @@ VERIFY_STAGE=full bash scripts/bigquery-autoloop/verify.sh
 - `server`: checks BigQuery REST v2 endpoint startup and project discovery.
 - `catalog`: checks dataset and table CRUD.
 - `tabledata`: checks `tabledata.insertAll` and `tabledata.list` for persisted rows.
-- `query`: checks `jobs.query` and `jobs.getQueryResults` for the GoogleSQL subset.
+- `query`: checks the returned job ID and rows through `jobs.query` and `jobs.getQueryResults`, then retries a named `jobs.insert` and verifies HTTP 409 and the original job result.
 - `dashboard`: checks dashboard service registry and `/api/bigquery/*` visibility.
 - `full`: final BigQuery compatibility acceptance gate.
 

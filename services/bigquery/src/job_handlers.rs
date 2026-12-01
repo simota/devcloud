@@ -4,12 +4,10 @@
 //! `insertJob` dispatches on the populated configuration exactly like legacy;
 //! the copy/load/extract arms execute through `job_load_extract`.
 
-use crate::model::{
-    ErrorProto, JobCancelResponse, JobConfiguration, JobInsertRequest, JobResource,
-    JobsListResponse,
-};
+use crate::model::{JobCancelResponse, JobInsertRequest, JobResource, JobsListResponse};
+use crate::query_engine::QuerySubmission;
 use crate::responses::ApiResponse;
-use crate::server::{now_unix_nanos, Server};
+use crate::server::Server;
 use crate::timestamp::{encode_query_response_timestamps, int64_timestamp_requested};
 use crate::validation::{
     decode_body, explicit_max_results_from_request, max_results_from_request,
@@ -23,87 +21,52 @@ impl Server {
             Ok(request) => request,
             Err(()) => return ApiResponse::error(400, "invalid", "invalid json request"),
         };
-        if !request.job_reference.project_id.is_empty()
-            && request.job_reference.project_id != project_id
-        {
+        if let Err(error) = request.job_reference.validate_project(project_id) {
+            return error.response();
+        }
+        let config = request.configuration;
+        let is_query = !config.query.query.trim().is_empty();
+        let prefix = if is_query {
+            "devcloud_query"
+        } else {
+            "devcloud_job"
+        };
+        let job = match self.reserve_job(project_id, &request.job_reference, prefix) {
+            Ok(job) => job,
+            Err(error) => return error.response(),
+        };
+        let (kind, result) = if is_query {
+            let use_legacy_sql = self.effective_use_legacy_sql(config.query.use_legacy_sql);
+            (
+                "query",
+                self.run_query_job(
+                    job,
+                    config.query,
+                    config.dry_run,
+                    use_legacy_sql,
+                    QuerySubmission::Insert,
+                ),
+            )
+        } else if !config.copy.destination_table.table_id.is_empty() {
+            ("copy", self.create_copy_job(job, config.copy))
+        } else if !config.load.destination_table.table_id.is_empty() {
+            ("load", self.create_load_job(job, config.load))
+        } else if !config.extract.source_table.table_id.is_empty() {
+            ("extract", self.create_extract_job(job, config.extract))
+        } else {
             return ApiResponse::error(
                 400,
                 "invalid",
-                "jobReference.projectId must match request project",
+                "configuration.query.query, configuration.copy, configuration.load, or configuration.extract is required",
             );
+        };
+        match result {
+            Ok(job) => {
+                self.emit_job_inserted(project_id, kind);
+                ApiResponse::json(200, &job.job)
+            }
+            Err(error) => error.response(),
         }
-        if let Err(response) = self.check_new_job_id(project_id, &request.job_reference.job_id) {
-            return response;
-        }
-        let config = request.configuration;
-        if !config.query.query.trim().is_empty() {
-            let use_legacy_sql = self.effective_use_legacy_sql(config.query.use_legacy_sql);
-            let started = now_unix_nanos();
-            let result = match self.create_query_job(
-                project_id,
-                &request.job_reference,
-                config.query.clone(),
-                None,
-                true,
-                config.dry_run,
-                use_legacy_sql,
-            ) {
-                // A dry run or a legacy-SQL request is rejected outright, like
-                // BigQuery; a query that fails to run is recorded as a failed job.
-                Err(message) if config.dry_run || use_legacy_sql => Err(message),
-                Err(message) => self.record_job(
-                    project_id,
-                    &request.job_reference,
-                    JobConfiguration {
-                        query: config.query,
-                        ..Default::default()
-                    },
-                    started,
-                    Some(query_job_error(message)),
-                ),
-                Ok(job) => Ok(job),
-            };
-            return match result {
-                Err(message) => ApiResponse::error(400, "invalidQuery", &message),
-                Ok(job) => {
-                    self.emit_job_inserted(project_id, "query");
-                    ApiResponse::json(200, &job.job)
-                }
-            };
-        }
-        if !config.copy.destination_table.table_id.is_empty() {
-            return match self.create_copy_job(project_id, &request.job_reference, config.copy) {
-                Err(message) => ApiResponse::error(400, "invalid", &message),
-                Ok(job) => {
-                    self.emit_job_inserted(project_id, "copy");
-                    ApiResponse::json(200, &job.job)
-                }
-            };
-        }
-        if !config.load.destination_table.table_id.is_empty() {
-            return match self.create_load_job(project_id, &request.job_reference, config.load) {
-                Err(message) => ApiResponse::error(400, "invalid", &message),
-                Ok(job) => {
-                    self.emit_job_inserted(project_id, "load");
-                    ApiResponse::json(200, &job.job)
-                }
-            };
-        }
-        if !config.extract.source_table.table_id.is_empty() {
-            return match self.create_extract_job(project_id, &request.job_reference, config.extract)
-            {
-                Err(message) => ApiResponse::error(400, "invalid", &message),
-                Ok(job) => {
-                    self.emit_job_inserted(project_id, "extract");
-                    ApiResponse::json(200, &job.job)
-                }
-            };
-        }
-        ApiResponse::error(
-            400,
-            "invalid",
-            "configuration.query.query, configuration.copy, configuration.load, or configuration.extract is required",
-        )
     }
 
     /// legacy `events.Emit(... "bigquery.job.inserted" ...)` in `insertJob`.
@@ -212,6 +175,7 @@ impl Server {
             return ApiResponse::error(400, "invalid", &message);
         }
         let path = self.query_job_path(project_id, job_id);
+        let _lock = self.job_locks.lock(path.clone());
         match std::fs::remove_file(&path) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => ApiResponse::error(
                 404,
@@ -242,7 +206,11 @@ impl Server {
             Ok(Some(job)) => job,
         };
         if let Some(error) = &job.job.status.error_result {
-            let status = if error.reason == "notFound" { 404 } else { 400 };
+            let status = match error.reason.as_str() {
+                "notFound" => 404,
+                "backendError" => 500,
+                _ => 400,
+            };
             return ApiResponse::error(status, &error.reason, &error.message);
         }
         let offset = match row_offset_from_request(query) {
@@ -256,23 +224,5 @@ impl Server {
         let mut response = self.page_query_response(job.response, offset, max_results);
         encode_query_response_timestamps(&mut response, int64_timestamp_requested(query));
         ApiResponse::json(200, &response)
-    }
-}
-
-/// The `errorResult` of a query job that failed to run: a missing table is
-/// `notFound`, anything else `invalidQuery`, like BigQuery.
-fn query_job_error(message: String) -> ErrorProto {
-    if message.starts_with("not found") {
-        ErrorProto {
-            reason: "notFound".to_string(),
-            location: String::new(),
-            message,
-        }
-    } else {
-        ErrorProto {
-            reason: "invalidQuery".to_string(),
-            location: "query".to_string(),
-            message,
-        }
     }
 }

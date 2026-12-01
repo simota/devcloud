@@ -15,6 +15,7 @@ use crate::model::{
     IterationResult, ModelReference, ModelResource, ModelWeights, StandardSqlDataType,
     StandardSqlField, TableCell, TableDataRow, TableFieldSchema, TrainingOptions, TrainingRun,
 };
+use crate::query_engine::QueryFailure;
 use crate::responses::{dataset_etag, default_string, unix_millis_string};
 use crate::server::{now_unix_nanos, Server};
 use crate::sql_eval::QueryExecutionResult;
@@ -57,7 +58,8 @@ impl Server {
         request_project_id: &str,
         dry_run: bool,
         depth: i32,
-    ) -> Result<QueryExecutionResult, String> {
+        before_write: &mut dyn FnMut() -> Result<(), QueryFailure>,
+    ) -> Result<QueryExecutionResult, QueryFailure> {
         let parsed = parse_create_model(raw_query, request_project_id)?;
         validate_resource_id(&parsed.project_id, "project")?;
         validate_resource_id(&parsed.dataset_id, "dataset")?;
@@ -65,17 +67,18 @@ impl Server {
 
         let dataset = self
             .read_dataset(&parsed.project_id, &parsed.dataset_id)
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         if dataset.is_none() {
             return Err(format!(
                 "not found: dataset {}:{}",
                 parsed.project_id, parsed.dataset_id
-            ));
+            )
+            .into());
         }
 
         let existing = self
             .read_model(&parsed.project_id, &parsed.dataset_id, &parsed.model_id)
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         if existing.is_some() {
             if parsed.if_not_exists {
                 return Ok(QueryExecutionResult::default());
@@ -84,7 +87,8 @@ impl Server {
                 return Err(format!(
                     "already exists: model {}:{}.{}",
                     parsed.project_id, parsed.dataset_id, parsed.model_id
-                ));
+                )
+                .into());
             }
         }
 
@@ -109,7 +113,7 @@ impl Server {
         let label_type =
             standard_sql_to_legacy_type(&default_string(label_field.field_type.clone(), "FLOAT"));
         if !is_ml_numeric_or_bool(&label_type) {
-            return Err("BigQuery ML label column must be numeric or BOOLEAN".to_string());
+            return Err("BigQuery ML label column must be numeric or BOOLEAN".into());
         }
 
         let mut feature_indices = Vec::new();
@@ -123,14 +127,14 @@ impl Server {
             if !is_ml_numeric_or_bool(&ft) {
                 return Err(
                     "BigQuery ML local subset supports numeric and BOOLEAN feature columns only"
-                        .to_string(),
+                        .into(),
                 );
             }
             feature_indices.push(i);
             feature_fields.push((field.name.clone(), ft));
         }
         if feature_indices.is_empty() {
-            return Err("BigQuery ML requires at least one feature column".to_string());
+            return Err("BigQuery ML requires at least one feature column".into());
         }
 
         if dry_run {
@@ -160,7 +164,7 @@ impl Server {
             }
         }
         if x_rows.is_empty() {
-            return Err("BigQuery ML training query produced no valid numeric rows".to_string());
+            return Err("BigQuery ML training query produced no valid numeric rows".into());
         }
 
         let (intercept, weights, training_loss, loss_type, max_iter) =
@@ -175,7 +179,7 @@ impl Server {
                         if (y - 0.0).abs() > 1e-9 && (y - 1.0).abs() > 1e-9 {
                             return Err(
                                 "LOGISTIC_REG requires binary labels (0/1 or FALSE/TRUE)"
-                                    .to_string(),
+                                    .into(),
                             );
                         }
                     }
@@ -187,7 +191,7 @@ impl Server {
                 _ => {
                     return Err(
                         "unsupported BigQuery ML model_type; local subset supports LINEAR_REG and LOGISTIC_REG"
-                            .to_string(),
+                            .into(),
                     )
                 }
             };
@@ -247,15 +251,16 @@ impl Server {
             label_type,
         };
 
+        before_write()?;
         self.write_model(&model_resource)
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         self.write_model_weights(
             &parsed.project_id,
             &parsed.dataset_id,
             &parsed.model_id,
             &model_weights,
         )
-        .map_err(|err| err.to_string())?;
+        .map_err(|_| QueryFailure::Backend)?;
 
         Ok(QueryExecutionResult::default())
     }
@@ -265,7 +270,8 @@ impl Server {
         raw_query: &str,
         request_project_id: &str,
         dry_run: bool,
-    ) -> Result<QueryExecutionResult, String> {
+        before_write: &mut dyn FnMut() -> Result<(), QueryFailure>,
+    ) -> Result<QueryExecutionResult, QueryFailure> {
         let trimmed = raw_query.strip_suffix(';').unwrap_or(raw_query).trim();
         let after_drop = trimmed["DROP MODEL ".len()..].trim();
         let upper = after_drop.to_ascii_uppercase();
@@ -281,18 +287,17 @@ impl Server {
 
         let existing = self
             .read_model(&project_id, &dataset_id, &model_id)
-            .map_err(|err| err.to_string())?;
+            .map_err(|_| QueryFailure::Backend)?;
         if existing.is_none() {
             if if_exists {
                 return Ok(QueryExecutionResult::default());
             }
-            return Err(format!(
-                "not found: model {project_id}:{dataset_id}.{model_id}"
-            ));
+            return Err(format!("not found: model {project_id}:{dataset_id}.{model_id}").into());
         }
         if !dry_run {
             let dir = self.model_dir(&project_id, &dataset_id, &model_id);
-            std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+            before_write()?;
+            std::fs::remove_dir_all(&dir).map_err(|_| QueryFailure::Backend)?;
         }
         Ok(QueryExecutionResult::default())
     }

@@ -191,14 +191,8 @@ fn insert_upload_job(server: &Server, req: &Request, project_id: &str) -> ApiRes
     let Some((request, media)) = decode_multipart_job_insert_request(server, req) else {
         return ApiResponse::error(400, "invalid", "invalid multipart upload request");
     };
-    if !request.job_reference.project_id.is_empty()
-        && request.job_reference.project_id != project_id
-    {
-        return ApiResponse::error(
-            400,
-            "invalid",
-            "jobReference.projectId must match request project",
-        );
+    if let Err(error) = request.job_reference.validate_project(project_id) {
+        return error.response();
     }
     if request
         .configuration
@@ -213,16 +207,12 @@ fn insert_upload_job(server: &Server, req: &Request, project_id: &str) -> ApiRes
             "configuration.load.destinationTable is required",
         );
     }
-    if let Err(response) = server.check_new_job_id(project_id, &request.job_reference.job_id) {
-        return response;
-    }
-    match server.create_upload_load_job(
-        project_id,
-        &request.job_reference,
-        request.configuration.load,
-        &media,
-    ) {
-        Err(message) => ApiResponse::error(400, "invalid", &message),
+    let job = match server.reserve_job(project_id, &request.job_reference, "devcloud_job") {
+        Ok(job) => job,
+        Err(error) => return error.response(),
+    };
+    match server.create_upload_load_job(job, request.configuration.load, &media) {
+        Err(error) => error.response(),
         Ok(job) => ApiResponse::json(200, &job.job),
     }
 }

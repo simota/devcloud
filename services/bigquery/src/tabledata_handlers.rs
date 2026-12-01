@@ -14,6 +14,7 @@ use crate::model::{
     QueryJobConfiguration, QueryRequest, RawJson, StoredRow, TableDataListResponse, TableDataRow,
     TableFieldSchema, TableSchema,
 };
+use crate::query_engine::QuerySubmission;
 use crate::responses::{dataset_etag, default_string, ApiResponse};
 use crate::server::{now_unix_nanos, Server};
 use crate::sql_eval::{format_row_values, is_json_null, raw_float, raw_int};
@@ -186,25 +187,34 @@ impl Server {
             Err(()) => return ApiResponse::error(400, "invalid", "invalid json request"),
         };
         let use_legacy_sql = self.effective_use_legacy_sql(request.use_legacy_sql);
-        let job = self.create_query_job(
+        let job = match self.reserve_job(
             project_id,
             &JobReference {
                 location: request.location,
                 ..Default::default()
             },
+            "devcloud_query",
+        ) {
+            Ok(job) => job,
+            Err(error) => return error.response(),
+        };
+        let result = self.run_query_job(
+            job,
             QueryJobConfiguration {
                 query: request.query,
                 use_legacy_sql: request.use_legacy_sql,
                 query_parameters: request.query_parameters,
                 ..Default::default()
             },
-            request.max_results,
-            false,
             request.dry_run,
             use_legacy_sql,
+            QuerySubmission::Immediate {
+                max_results: request.max_results,
+                include_configuration: false,
+            },
         );
-        match job {
-            Err(message) => ApiResponse::error(400, "invalidQuery", &message),
+        match result {
+            Err(error) => error.response(),
             Ok(mut job) => {
                 encode_query_response_timestamps(
                     &mut job.response,

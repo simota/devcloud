@@ -1,6 +1,4 @@
-//! Load/extract/copy job execution — port of
-//! `internal/services/bigquery/job_load_extract.rs` plus
-//! `createCompletedJob` from `job_handlers.rs`.
+//! Load/extract/copy request validation and execution.
 //!
 //! Load and extract jobs read/write `gs://` URIs through the shared S3
 //! `FileBucketStore` (the same on-disk layout the legacy `s3svc.BucketStore`
@@ -11,19 +9,19 @@ use std::collections::BTreeMap;
 use devcloud_s3::objops::PutObjectInput;
 use devcloud_s3::store::StoreError;
 
+use crate::job_submission::{JobError, NewJob};
 use crate::load_parquet::ParquetFile;
 use crate::model::{
-    CopyJobConfiguration, ErrorProto, ExtractJobConfiguration, JobConfiguration, JobReference,
-    JobResource, JobStatistics, JobStatus, LoadJobConfiguration, QueryJobRecord, QueryResponse,
-    RawJson, StoredRow, TableFieldSchema, TableReference, TableResource, TableSchema,
+    CopyJobConfiguration, ErrorProto, ExtractJobConfiguration, JobConfiguration,
+    LoadJobConfiguration, QueryJobRecord, RawJson, StoredRow, TableFieldSchema, TableReference,
+    TableResource, TableSchema,
 };
 use crate::query_engine::{normalize_table_reference, validate_table_reference};
-use crate::responses::ApiResponse;
 use crate::responses::{dataset_etag, default_string, unix_millis_string};
 use crate::server::{now_unix_nanos, Server};
 use crate::sql_eval::{is_json_null, raw_value_for_response};
 use crate::tabledata_handlers::{format_rfc3339_nanos, validate_row_json};
-use crate::validation::{path_escape, validate_resource_id, validate_table_schema};
+use crate::validation::validate_table_schema;
 use crate::wire_json;
 
 /// A validated copy job: what `jobs.insert` accepted before anything ran.
@@ -51,26 +49,18 @@ struct ExtractPlan {
 }
 
 impl Server {
-    /// legacy `createCopyJob`. `Err` is a malformed request (HTTP 400); an
-    /// execution failure is recorded as a DONE job with `status.errorResult`.
     pub(crate) fn create_copy_job(
         &self,
-        request_project_id: &str,
-        requested_ref: &JobReference,
+        job: NewJob<'_>,
         config: CopyJobConfiguration,
-    ) -> Result<QueryJobRecord, String> {
-        let plan = copy_plan(request_project_id, &config)?;
-        let started = now_unix_nanos();
-        let outcome = self.execute_copy_job(&plan);
-        self.record_job(
-            request_project_id,
-            requested_ref,
+    ) -> Result<QueryJobRecord, JobError> {
+        let plan = copy_plan(job.project_id(), &config)?;
+        job.run(
             JobConfiguration {
                 copy: config,
                 ..Default::default()
             },
-            started,
-            outcome.err(),
+            |_| self.execute_copy_job(&plan),
         )
     }
 
@@ -199,39 +189,37 @@ impl Server {
             .map_err(backend_error)
     }
 
-    /// legacy `createLoadJob`. `Err` is a malformed request (HTTP 400); an
-    /// execution failure is recorded as a DONE job with `status.errorResult`.
     pub(crate) fn create_load_job(
         &self,
-        request_project_id: &str,
-        requested_ref: &JobReference,
+        job: NewJob<'_>,
         config: LoadJobConfiguration,
-    ) -> Result<QueryJobRecord, String> {
+    ) -> Result<QueryJobRecord, JobError> {
         if self.object_store.is_none() {
-            return Err("local GCS object store is not configured".to_string());
+            return Err(JobError::Invalid(
+                "local GCS object store is not configured".into(),
+            ));
         }
-        let plan = load_plan(request_project_id, &config)?;
+        let plan = load_plan(job.project_id(), &config)?;
         if config.source_uris.is_empty() {
-            return Err("configuration.load.sourceUris is required".to_string());
+            return Err(JobError::Invalid(
+                "configuration.load.sourceUris is required".into(),
+            ));
         }
         let sources = config
             .source_uris
             .iter()
-            .map(|uri| parse_gcs_uri(uri).map(|(bucket, key)| (uri.trim(), bucket, key)))
+            .map(|uri| parse_gcs_uri(uri).map(|(bucket, key)| (uri.trim().to_owned(), bucket, key)))
             .collect::<Result<Vec<_>, String>>()?;
-        let started = now_unix_nanos();
-        let outcome = self.execute_load_job(&plan, &config, |schema| {
-            self.read_gcs_load_sources(&sources, &plan, &config, schema)
-        });
-        self.record_job(
-            request_project_id,
-            requested_ref,
+        job.run(
             JobConfiguration {
                 load: config,
                 ..Default::default()
             },
-            started,
-            outcome.err(),
+            |config| {
+                self.execute_load_job(&plan, &config.load, |schema| {
+                    self.read_gcs_load_sources(&sources, &plan, &config.load, schema)
+                })
+            },
         )
     }
 
@@ -239,35 +227,31 @@ impl Server {
     /// store required).
     pub(crate) fn create_upload_load_job(
         &self,
-        request_project_id: &str,
-        requested_ref: &JobReference,
+        job: NewJob<'_>,
         config: LoadJobConfiguration,
         media: &[u8],
-    ) -> Result<QueryJobRecord, String> {
-        let plan = load_plan(request_project_id, &config)?;
-        let started = now_unix_nanos();
-        let outcome = self.execute_load_job(&plan, &config, |schema| {
-            let mut schema = schema.cloned();
-            let inserted_at = format_rfc3339_nanos(now_unix_nanos());
-            let rows = decode_load_source(
-                media.to_vec(),
-                "upload",
-                &plan,
-                &config,
-                &mut schema,
-                &inserted_at,
-            )?;
-            Ok((schema.unwrap_or_default(), rows))
-        });
-        self.record_job(
-            request_project_id,
-            requested_ref,
+    ) -> Result<QueryJobRecord, JobError> {
+        let plan = load_plan(job.project_id(), &config)?;
+        job.run(
             JobConfiguration {
                 load: config,
                 ..Default::default()
             },
-            started,
-            outcome.err(),
+            |config| {
+                self.execute_load_job(&plan, &config.load, |schema| {
+                    let mut schema = schema.cloned();
+                    let inserted_at = format_rfc3339_nanos(now_unix_nanos());
+                    let rows = decode_load_source(
+                        media.to_vec(),
+                        "upload",
+                        &plan,
+                        &config.load,
+                        &mut schema,
+                        &inserted_at,
+                    )?;
+                    Ok((schema.unwrap_or_default(), rows))
+                })
+            },
         )
     }
 
@@ -354,7 +338,7 @@ impl Server {
     /// legacy `loadRowsFromGCSObjects`: fetches and decodes every source URI.
     fn read_gcs_load_sources(
         &self,
-        sources: &[(&str, String, String)],
+        sources: &[(String, String, String)],
         plan: &LoadPlan,
         config: &LoadJobConfiguration,
         schema: Option<&TableSchema>,
@@ -371,7 +355,7 @@ impl Server {
                 Ok(Some((_, body))) => body,
                 Ok(None) | Err(StoreError::BucketNotExist) => {
                     return Err(ErrorProto {
-                        location: (*uri).to_string(),
+                        location: uri.clone(),
                         ..not_found(format!("Not found: URI {uri}"))
                     });
                 }
@@ -473,29 +457,23 @@ impl Server {
         Ok(table)
     }
 
-    /// legacy `createExtractJob`. `Err` is a malformed request (HTTP 400); an
-    /// execution failure is recorded as a DONE job with `status.errorResult`.
     pub(crate) fn create_extract_job(
         &self,
-        request_project_id: &str,
-        requested_ref: &JobReference,
+        job: NewJob<'_>,
         config: ExtractJobConfiguration,
-    ) -> Result<QueryJobRecord, String> {
+    ) -> Result<QueryJobRecord, JobError> {
         if self.object_store.is_none() {
-            return Err("local GCS object store is not configured".to_string());
+            return Err(JobError::Invalid(
+                "local GCS object store is not configured".into(),
+            ));
         }
-        let plan = extract_plan(request_project_id, &config)?;
-        let started = now_unix_nanos();
-        let outcome = self.execute_extract_job(&plan);
-        self.record_job(
-            request_project_id,
-            requested_ref,
+        let plan = extract_plan(job.project_id(), &config)?;
+        job.run(
             JobConfiguration {
                 extract: config,
                 ..Default::default()
             },
-            started,
-            outcome.err(),
+            |_| self.execute_extract_job(&plan),
         )
     }
 
@@ -540,120 +518,6 @@ impl Server {
             ))),
             Err(err) => Err(invalid(store_error_text(&err, &plan.destination_bucket))),
         }
-    }
-
-    /// The job-id checks `jobs.insert` runs before anything executes, so a
-    /// client retry with the same explicit jobId is rejected (HTTP 409, like
-    /// BigQuery) instead of running the job twice. An empty jobId
-    /// (auto-generated later) is always available.
-    pub(crate) fn check_new_job_id(
-        &self,
-        request_project_id: &str,
-        job_id: &str,
-    ) -> Result<(), ApiResponse> {
-        let job_id = job_id.trim();
-        if job_id.is_empty() {
-            return Ok(());
-        }
-        validate_resource_id(job_id, "job")
-            .map_err(|message| ApiResponse::error(400, "invalid", &message))?;
-        let existing = self
-            .read_query_job(request_project_id, job_id)
-            .map_err(|_| ApiResponse::error(500, "backendError", "internal error"))?;
-        if existing.is_some() {
-            return Err(ApiResponse::error(
-                409,
-                "duplicate",
-                &format!("Already Exists: Job {request_project_id}:{job_id}"),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Persists a finished job; `error` (if any) becomes `status.errorResult`
-    /// and `status.errors`.
-    pub(crate) fn record_job(
-        &self,
-        request_project_id: &str,
-        requested_ref: &JobReference,
-        config: JobConfiguration,
-        started: i64,
-        error: Option<ErrorProto>,
-    ) -> Result<QueryJobRecord, String> {
-        let ended = now_unix_nanos();
-        self.create_completed_job(
-            request_project_id,
-            requested_ref,
-            config,
-            JobStatistics {
-                creation_time: unix_millis_string(started),
-                start_time: unix_millis_string(started),
-                end_time: unix_millis_string(ended),
-                ..Default::default()
-            },
-            error,
-        )
-    }
-
-    /// legacy `createCompletedJob` (job_handlers.rs): persists a DONE job record
-    /// with an empty query response.
-    pub(crate) fn create_completed_job(
-        &self,
-        request_project_id: &str,
-        requested_ref: &JobReference,
-        config: JobConfiguration,
-        statistics: JobStatistics,
-        error: Option<ErrorProto>,
-    ) -> Result<QueryJobRecord, String> {
-        let now = now_unix_nanos();
-        let mut job_id = requested_ref.job_id.trim().to_string();
-        if job_id.is_empty() {
-            job_id = format!("devcloud_job_{now}");
-        } else {
-            validate_resource_id(&job_id, "job")?;
-            let existing = self
-                .read_query_job(request_project_id, &job_id)
-                .map_err(|err| err.to_string())?;
-            if existing.is_some() {
-                return Err(format!("already exists: job {request_project_id}:{job_id}"));
-            }
-        }
-        let job_ref = JobReference {
-            project_id: request_project_id.to_string(),
-            job_id: job_id.clone(),
-            location: default_string(requested_ref.location.clone(), self.default_location()),
-        };
-        let resource = JobResource {
-            kind: "bigquery#job".to_string(),
-            id: format!("{request_project_id}:{job_id}"),
-            self_link: format!(
-                "/bigquery/v2/projects/{}/jobs/{}",
-                path_escape(request_project_id),
-                path_escape(&job_id)
-            ),
-            job_reference: job_ref.clone(),
-            configuration: config,
-            status: JobStatus {
-                state: "DONE".to_string(),
-                errors: error.iter().cloned().collect(),
-                error_result: error,
-            },
-            statistics,
-        };
-        let job = QueryJobRecord {
-            job: resource,
-            response: QueryResponse {
-                kind: "bigquery#queryResponse".to_string(),
-                job_reference: job_ref,
-                total_rows: "0".to_string(),
-                job_complete: true,
-                cache_hit: false,
-                ..Default::default()
-            },
-        };
-        self.write_query_job(request_project_id, &job_id, &job)
-            .map_err(|err| err.to_string())?;
-        Ok(job)
     }
 }
 

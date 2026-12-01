@@ -6,6 +6,7 @@
 //! `routes::handle` exactly like legacy drives `/upload/bigquery/v2/...`.
 
 use devcloud_bigquery::model::{JobResource, TableDataListResponse, TableResource};
+use devcloud_bigquery::responses::ApiResponse;
 use devcloud_bigquery::routes::{self, Request};
 use devcloud_bigquery::server::{Config, Server};
 use devcloud_bigquery::validation::Query;
@@ -174,7 +175,7 @@ fn jobs_insert_load_job_can_create_destination_table_with_schema() {
         "created load table = {table:?}"
     );
 
-    let create_never_body = r#"{"configuration":{"load":{"sourceUris":["gs://bq-fixtures/new-people.ndjson"],"destinationTable":{"datasetId":"analytics","tableId":"missing"},"schema":{"fields":[{"name":"id","type":"STRING"}]},"sourceFormat":"NEWLINE_DELIMITED_JSON","createDisposition":"CREATE_NEVER"}}}"#;
+    let create_never_body = r#"{"jobReference":{"jobId":"load_missing"},"configuration":{"load":{"sourceUris":["gs://bq-fixtures/new-people.ndjson"],"destinationTable":{"datasetId":"analytics","tableId":"missing"},"schema":{"fields":[{"name":"id","type":"STRING"}]},"sourceFormat":"NEWLINE_DELIMITED_JSON","createDisposition":"CREATE_NEVER"}}}"#;
     let create_never = server.insert_job("local-project", create_never_body.as_bytes());
     assert_eq!(
         create_never.status,
@@ -189,6 +190,8 @@ fn jobs_insert_load_job_can_create_destination_table_with_schema() {
         .error_result
         .expect("CREATE_NEVER errorResult");
     assert_eq!(error.reason, "notFound", "errorResult = {error:?}");
+    let retry = server.insert_job("local-project", create_never_body.as_bytes());
+    assert_eq!(retry.status, 409, "{}", retry.body_str());
     assert_eq!(
         server
             .get_table("local-project", "analytics", "missing")
@@ -303,20 +306,9 @@ fn jobs_insert_upload_load_job_reads_multipart_ndjson() {
     create_dataset_for_test(&server, "local-project", "analytics");
     create_table_for_test(&server, "local-project", "analytics", "people");
 
-    // The same wire bytes legacy mime/multipart writer produces.
-    let boundary = "11dee1fab14b3cf66ba1677d2c0d";
     let metadata = r#"{"jobReference":{"jobId":"upload_load_people","location":"US"},"configuration":{"load":{"destinationTable":{"datasetId":"analytics","tableId":"people"},"sourceFormat":"NEWLINE_DELIMITED_JSON","writeDisposition":"WRITE_APPEND"}}}"#;
     let media = "{\"id\":\"5\",\"name\":\"Dorothy\",\"age\":36,\"active\":true}\n";
-    let body = format!(
-        "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n{media}\r\n--{boundary}--\r\n"
-    );
-
-    let mut request = Request::new(
-        "POST",
-        "/upload/bigquery/v2/projects/local-project/jobs?uploadType=multipart",
-        body.as_bytes(),
-    );
-    request.content_type = format!("multipart/form-data; boundary={boundary}");
+    let request = multipart_request(metadata, media);
     let insert = routes::handle(&server, &request);
     assert_eq!(
         insert.status,
@@ -434,12 +426,9 @@ fn jobs_insert_extract_job_writes_gcs_csv() {
     );
 }
 
-// devcloud-only regression coverage: a client retry with the same explicit
-// jobId must be rejected before the load mutates anything a second time,
-// not after (OMEN-3) — the job-id existence check has to be the first thing
-// `create_load_job` does.
+// A retry with an explicit jobId must leave the destination rows intact (OMEN-3).
 #[test]
-fn jobs_insert_load_job_same_job_id_is_rejected_without_duplicating_rows() {
+fn load_job_id_can_be_reused_after_invalid_request_but_not_after_success() {
     let store_dir = tempdir();
     let object_store = new_object_store(&store_dir, "bq-fixtures");
     put_fixture_object(
@@ -456,6 +445,12 @@ fn jobs_insert_load_job_same_job_id_is_rejected_without_duplicating_rows() {
     create_table_for_test(&server, "local-project", "analytics", "people");
 
     let body = r#"{"jobReference":{"jobId":"retry_load"},"configuration":{"load":{"sourceUris":["gs://bq-fixtures/retry-people.ndjson"],"destinationTable":{"datasetId":"analytics","tableId":"people"},"sourceFormat":"NEWLINE_DELIMITED_JSON","writeDisposition":"WRITE_APPEND"}}}"#;
+
+    let mut malformed: serde_json::Value = serde_json::from_str(body).unwrap();
+    malformed["configuration"]["load"]["sourceUris"] = serde_json::json!([]);
+    let rejected = server.insert_job("local-project", malformed.to_string().as_bytes());
+    assert_eq!(rejected.status, 400, "{}", rejected.body_str());
+    assert_eq!(server.get_job("local-project", "retry_load").status, 404);
 
     let first = server.insert_job("local-project", body.as_bytes());
     assert_eq!(
@@ -488,6 +483,140 @@ fn jobs_insert_load_job_same_job_id_is_rejected_without_duplicating_rows() {
         row_list.total_rows, "1",
         "retried jobId must not duplicate the loaded row, rows = {row_list:?}"
     );
+}
+
+fn multipart_request(metadata: &str, media: &str) -> Request {
+    let boundary = "11dee1fab14b3cf66ba1677d2c0d";
+    let body = format!(
+        "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{metadata}\r\n--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n{media}\r\n--{boundary}--\r\n"
+    );
+    let mut request = Request::new(
+        "POST",
+        "/upload/bigquery/v2/projects/local-project/jobs?uploadType=multipart",
+        body.as_bytes(),
+    );
+    request.content_type = format!("multipart/form-data; boundary={boundary}");
+    request
+}
+
+#[test]
+fn load_job_id_belongs_to_the_request_project() {
+    let object_store = new_object_store(&tempdir(), "bq-fixtures");
+    put_fixture_object(
+        &object_store,
+        "bq-fixtures",
+        "row.ndjson",
+        "{\"id\":\"9\"}\n",
+        "application/x-ndjson",
+    );
+    let server = new_server_with_store(&tempdir(), object_store);
+    let body = br#"{"jobReference":{"jobId":"same_id"},"configuration":{"load":{"sourceUris":["gs://bq-fixtures/row.ndjson"],"destinationTable":{"datasetId":"analytics","tableId":"people"},"sourceFormat":"NEWLINE_DELIMITED_JSON","writeDisposition":"WRITE_APPEND"}}}"#;
+    let projects = ["local-project", "other-project"];
+    let requests = projects.map(|project| {
+        create_dataset_for_test(&server, project, "analytics");
+        create_table_for_test(&server, project, "analytics", "people");
+        Request::new(
+            "POST",
+            &format!("/bigquery/v2/projects/{project}/jobs"),
+            body,
+        )
+    });
+    let responses = send_concurrently(&server, &[&requests[0], &requests[1]]);
+    for (project, response) in projects.into_iter().zip(responses) {
+        assert_eq!(response.status, 200, "{}", response.body_str());
+        let job: JobResource = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(job.job_reference.project_id, project);
+        assert_eq!(job.job_reference.job_id, "same_id");
+        assert!(job.status.error_result.is_none(), "{:?}", job.status);
+    }
+}
+
+#[test]
+fn concurrent_jobs_insert_appends_once() {
+    assert_concurrent_load_appends_once(false);
+}
+
+#[test]
+fn concurrent_jobs_insert_and_multipart_upload_append_once() {
+    assert_concurrent_load_appends_once(true);
+}
+
+fn assert_concurrent_load_appends_once(include_multipart: bool) {
+    let media = "{\"id\":\"9\"}\n";
+    let object_store = new_object_store(&tempdir(), "bq-fixtures");
+    put_fixture_object(
+        &object_store,
+        "bq-fixtures",
+        "row.ndjson",
+        media,
+        "application/x-ndjson",
+    );
+    let server = new_server_with_store(&tempdir(), object_store);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    create_table_for_test(&server, "local-project", "analytics", "people");
+
+    let mut metadata = serde_json::json!({
+        "jobReference": {"jobId": "racing_load"},
+        "configuration": {"load": {
+            "destinationTable": {"datasetId": "analytics", "tableId": "people"},
+            "sourceFormat": "NEWLINE_DELIMITED_JSON",
+            "writeDisposition": "WRITE_APPEND"
+        }}
+    });
+    let upload = multipart_request(&metadata.to_string(), media);
+    metadata["configuration"]["load"]["sourceUris"] =
+        serde_json::json!(["gs://bq-fixtures/row.ndjson"]);
+    let insert = Request::new(
+        "POST",
+        "/bigquery/v2/projects/local-project/jobs",
+        metadata.to_string().as_bytes(),
+    );
+    let other = if include_multipart { &upload } else { &insert };
+    let mut responses = send_concurrently(&server, &[&insert, other, &insert, other]);
+    responses.sort_by_key(|response| response.status);
+    let statuses: Vec<_> = responses.iter().map(|response| response.status).collect();
+    assert_eq!(statuses, [200, 409, 409, 409]);
+    let accepted: serde_json::Value = serde_json::from_slice(&responses[0].body).unwrap();
+    assert_eq!(accepted["jobReference"]["jobId"], "racing_load");
+    assert_eq!(accepted["status"]["state"], "DONE");
+    assert!(
+        accepted["status"].get("errorResult").is_none(),
+        "{accepted}"
+    );
+    for duplicate in &responses[1..] {
+        let error: serde_json::Value = serde_json::from_slice(&duplicate.body).unwrap();
+        assert_eq!(error["error"]["errors"][0]["reason"], "duplicate");
+    }
+
+    let reopened = Server::new(server.config().clone());
+    let persisted = reopened.get_job("local-project", "racing_load");
+    assert_eq!(persisted.status, 200);
+    let persisted: serde_json::Value = serde_json::from_slice(&persisted.body).unwrap();
+    assert_eq!(persisted, accepted);
+    let rows = reopened.list_rows("local-project", "analytics", "people", &Query::parse(""));
+    assert_eq!(rows.status, 200);
+    let rows: TableDataListResponse = serde_json::from_slice(&rows.body).unwrap();
+    assert_eq!(rows.total_rows, "1");
+    assert_eq!(rows.rows[0].f[0].v, "9");
+}
+
+fn send_concurrently(server: &Server, requests: &[&Request]) -> Vec<ApiResponse> {
+    let start = std::sync::Barrier::new(requests.len());
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = requests
+            .iter()
+            .map(|request| {
+                scope.spawn(|| {
+                    start.wait();
+                    routes::handle(server, request)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect()
+    })
 }
 
 // --- minimal tempdir --------------------------------------------------------

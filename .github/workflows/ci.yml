@@ -62,8 +62,10 @@ jobs:
           done
       - name: Run Rust tests
         run: cargo test --locked --workspace --no-fail-fast
-      - name: Build CLI for browser test
+      - name: Build CLI for integration tests
         run: cargo build --locked -p devcloud-orchestrator
+      - name: Check BigQuery job submission and retrieval over HTTP
+        run: VERIFY_STAGE=query bash scripts/bigquery-autoloop/verify.sh
       - name: Install browser
         working-directory: web/dashboard
         run: npx playwright install --with-deps chromium

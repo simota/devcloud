@@ -505,10 +505,8 @@ impl Server {
         job_id: &str,
         job: &QueryJobRecord,
     ) -> StorageResult<()> {
-        write_atomic(
-            &self.query_job_path(project_id, job_id),
-            &wire_json::to_vec_indent(job),
-        )
+        let lock = self.job_locks.lock(self.query_job_path(project_id, job_id));
+        lock.write(job)
     }
 
     pub fn read_query_job(
@@ -516,7 +514,8 @@ impl Server {
         project_id: &str,
         job_id: &str,
     ) -> StorageResult<Option<QueryJobRecord>> {
-        read_json_resource(&self.query_job_path(project_id, job_id))
+        let lock = self.job_locks.lock(self.query_job_path(project_id, job_id));
+        lock.read()
     }
 
     /// legacy `readQueryJobRecords`: every `<job>.json` under the project's jobs
@@ -608,7 +607,9 @@ impl Server {
 
 /// Reads one JSON resource file; missing file → `None` (legacy
 /// `(resource, false, nil)`).
-fn read_json_resource<T: serde::de::DeserializeOwned>(path: &Path) -> StorageResult<Option<T>> {
+pub(crate) fn read_json_resource<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> StorageResult<Option<T>> {
     let data = match fs::read(path) {
         Ok(data) => data,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -639,7 +640,7 @@ fn read_subdir_names(root: &Path) -> StorageResult<Vec<String>> {
 
 /// legacy tmp-file + rename atomic write (`MkdirAll` + `O_CREATE|O_TRUNC` +
 /// `Rename`).
-fn write_atomic(path: &Path, data: &[u8]) -> StorageResult<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> StorageResult<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
