@@ -29,6 +29,7 @@ serde = { version = "1", features = ["derive"] }
 # map marshaling. Do NOT enable preserve_order.
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "signal", "time", "sync"] }
+parquet = { version = "60.2.0", default-features = false, features = ["snap"] }
 
 [dev-dependencies]
 # Test-only: issues a throwaway CA and server certificate for the TLS tests.
