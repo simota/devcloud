@@ -181,7 +181,8 @@ struct TeardownGuard {
 }
 
 /// Container removals running on their own threads.
-type Removals = Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>;
+type Removal = std::thread::JoinHandle<std::io::Result<(u32, std::process::ExitStatus)>>;
+type Removals = Arc<Mutex<Vec<Removal>>>;
 
 impl TeardownGuard {
     fn disarm(&mut self) {
@@ -210,7 +211,10 @@ impl Drop for TeardownGuard {
 /// Drop-time cleanup has no async runtime to enforce a timeout. Bound the
 /// Docker CLI itself, including any subprocesses it launches, so a stalled
 /// daemon cannot leave cleanup threads and children alive after shutdown.
-fn remove_container_blocking(docker: &str, name: &str) {
+fn remove_container_blocking(
+    docker: &str,
+    name: &str,
+) -> std::io::Result<(u32, std::process::ExitStatus)> {
     let mut command = std::process::Command::new(docker);
     command
         .args(["rm", "-f", name])
@@ -221,9 +225,7 @@ fn remove_container_blocking(docker: &str, name: &str) {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let Ok(mut child) = command.spawn() else {
-        return;
-    };
+    let mut child = command.spawn()?;
     let pid = child.id();
     let deadline = std::time::Instant::now() + DOCKER_RM_TIMEOUT;
     loop {
@@ -231,15 +233,14 @@ fn remove_container_blocking(docker: &str, name: &str) {
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Ok(Some(_)) => {
+            Ok(Some(status)) => {
                 signal_group(pid, Signal::Kill);
-                return;
+                return Ok((pid, status));
             }
             _ => {
                 signal_group(pid, Signal::Kill);
                 let _ = child.kill();
-                let _ = child.wait();
-                return;
+                return child.wait().map(|status| (pid, status));
             }
         }
     }
@@ -1092,6 +1093,29 @@ mod tests {
         assert!(m.slots.lock().unwrap().map.is_empty());
     }
 
+    #[tokio::test]
+    async fn shutdown_waits_for_an_in_progress_container_removal() {
+        let m = Manager::new(None);
+        let (finish, wait) = std::sync::mpsc::sync_channel(0);
+        let removal = std::thread::spawn(move || {
+            let _ = wait.recv();
+            // Shutdown also waits for a removal that ultimately fails to spawn Docker.
+            Err(std::io::ErrorKind::NotFound.into())
+        });
+        m.removals.lock().unwrap().push(removal);
+
+        let shutdown = m.stop_all();
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => panic!("shutdown returned while container removal was pending"),
+            _ = std::future::ready(()) => {}
+        }
+        finish.send(()).unwrap();
+        shutdown.await;
+        assert!(m.removals.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn platform_env_wins_over_container_env_in_docker_args() {
         let mut svc = service();
@@ -1280,6 +1304,7 @@ mod tests {
     #[tokio::test]
     async fn dropped_instance_bounds_and_reaps_a_hung_docker_cleanup() {
         use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::ExitStatusExt;
 
         let dir = std::env::temp_dir().join(format!(
             "devcloud-cloudrun-drop-cleanup-{}-{}",
@@ -1288,46 +1313,37 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let fake = dir.join("docker");
-        std::fs::write(
-            &fake,
-            "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$0.pid\"\nexec sleep 60\n",
-        )
-        .unwrap();
+        std::fs::write(&fake, "#!/bin/sh\nexec sleep 5\n").unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
         let m = Manager::new(Some(fake.to_string_lossy().into_owned()));
+        let started = tokio::time::Instant::now();
+        let deadline = started + DOCKER_RM_TIMEOUT + Duration::from_secs(2);
         drop(TeardownGuard {
             pgid: None,
             container: Some((fake.to_string_lossy().into_owned(), "test-container".into())),
             removals: Arc::clone(&m.removals),
         });
-        m.stop_all().await;
-        // The thread can finish just after stop_all's own timeout expires.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-        let finished = loop {
-            if m.removals.lock().unwrap().iter().all(|h| h.is_finished()) {
-                break true;
+        let removal = m.removals.lock().unwrap().pop().expect("scheduled removal");
+        let finished = tokio::time::timeout_at(deadline, async {
+            while !removal.is_finished() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
-            if tokio::time::Instant::now() >= deadline {
-                break false;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        };
-        let pid: libc::pid_t = std::fs::read_to_string(dir.join("docker.pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        // SAFETY: signal 0 probes only the cleanup process this test started.
-        let still_running = unsafe { libc::kill(pid, 0) } == 0;
-        if still_running {
-            // Ensure a failing regression test does not leave its sleeper.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+        })
+        .await;
         let _ = std::fs::remove_dir_all(dir);
-        assert!(finished, "drop-time Docker cleanup exceeded its deadline");
+        finished.expect("drop-time Docker cleanup exceeded its deadline");
         assert!(
-            !still_running,
-            "drop-time Docker cleanup left its CLI alive"
+            started.elapsed() >= DOCKER_RM_TIMEOUT,
+            "CLI killed before its deadline"
+        );
+        // Observe the child from its parent even if the shell never ran a line.
+        let (pid, status) = removal.join().unwrap().expect("spawn and reap Docker CLI");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        // SAFETY: signal 0 only probes whether the child still exists.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
         );
     }
 
