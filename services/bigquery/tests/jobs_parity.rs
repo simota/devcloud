@@ -339,13 +339,13 @@ fn jobs_insert_query_job_honors_destination_dispositions() {
 
     let create_never_body = "{\"configuration\":{\"query\":{\"query\":\"SELECT id FROM `local-project.analytics.people`\",\"useLegacySql\":false,\"destinationTable\":{\"datasetId\":\"analytics\",\"tableId\":\"missing\"},\"createDisposition\":\"CREATE_NEVER\"}}}";
     let create_never = server.insert_job("local-project", create_never_body.as_bytes());
-    assert_eq!(
-        create_never.status,
-        400,
-        "CREATE_NEVER status = {}, body = {}",
-        create_never.status,
-        create_never.body_str()
+    let failed = assert_failed_job(&server, &create_never, "notFound");
+    let results = server.get_query_results(
+        "local-project",
+        &failed.job_reference.job_id,
+        &Query::parse(""),
     );
+    assert_eq!(results.status, 404, "{}", results.body_str());
 
     let first_body = "{\"jobReference\":{\"jobId\":\"query_write_empty_first\"},\"configuration\":{\"query\":{\"query\":\"SELECT id, age FROM `local-project.analytics.people`\",\"useLegacySql\":false,\"destinationTable\":{\"datasetId\":\"analytics\",\"tableId\":\"query_disposition\"},\"writeDisposition\":\"WRITE_EMPTY\"}}}";
     let first = server.insert_job("local-project", first_body.as_bytes());
@@ -359,13 +359,7 @@ fn jobs_insert_query_job_honors_destination_dispositions() {
 
     let write_empty_again_body = "{\"configuration\":{\"query\":{\"query\":\"SELECT id, age FROM `local-project.analytics.people`\",\"useLegacySql\":false,\"destinationTable\":{\"datasetId\":\"analytics\",\"tableId\":\"query_disposition\"},\"writeDisposition\":\"WRITE_EMPTY\"}}}";
     let write_empty_again = server.insert_job("local-project", write_empty_again_body.as_bytes());
-    assert_eq!(
-        write_empty_again.status,
-        400,
-        "second WRITE_EMPTY status = {}, body = {}",
-        write_empty_again.status,
-        write_empty_again.body_str()
-    );
+    assert_failed_job(&server, &write_empty_again, "invalidQuery");
 
     let append_body = "{\"jobReference\":{\"jobId\":\"query_append\"},\"configuration\":{\"query\":{\"query\":\"SELECT id, age FROM `local-project.analytics.people`\",\"useLegacySql\":false,\"destinationTable\":{\"datasetId\":\"analytics\",\"tableId\":\"query_disposition\"},\"writeDisposition\":\"WRITE_APPEND\"}}}";
     let append_rec = server.insert_job("local-project", append_body.as_bytes());
@@ -589,24 +583,164 @@ fn jobs_insert_copy_job_honors_create_never_and_write_empty() {
 
     let create_never_body = r#"{"configuration":{"copy":{"sourceTable":{"datasetId":"analytics","tableId":"people"},"destinationTable":{"datasetId":"analytics","tableId":"missing"},"createDisposition":"CREATE_NEVER"}}}"#;
     let create_never = server.insert_job("local-project", create_never_body.as_bytes());
-    assert_eq!(
-        create_never.status,
-        400,
-        "CREATE_NEVER status = {}, body = {}",
-        create_never.status,
-        create_never.body_str()
-    );
+    assert_failed_job(&server, &create_never, "notFound");
 
     create_table_for_test(&server, "local-project", "analytics", "occupied");
     insert_rows_for_test(&server, "local-project", "analytics", "occupied");
     let write_empty_body = r#"{"configuration":{"copy":{"sourceTable":{"datasetId":"analytics","tableId":"people"},"destinationTable":{"datasetId":"analytics","tableId":"occupied"},"writeDisposition":"WRITE_EMPTY"}}}"#;
     let write_empty = server.insert_job("local-project", write_empty_body.as_bytes());
+    assert_failed_job(&server, &write_empty, "invalid");
+}
+
+/// jobs.insert accepted the job (HTTP 200) and it ended DONE with
+/// `status.errorResult.reason == reason`, readable again through jobs.get.
+fn assert_failed_job(
+    server: &Server,
+    response: &devcloud_bigquery::responses::ApiResponse,
+    reason: &str,
+) -> JobResource {
+    assert_eq!(response.status, 200, "body = {}", response.body_str());
+    let job: JobResource = serde_json::from_slice(&response.body).expect("decode failed job");
+    assert_eq!(job.status.state, "DONE");
+    let error = job.status.error_result.clone().expect("errorResult");
+    assert_eq!(error.reason, reason, "errorResult = {error:?}");
+    assert_eq!(job.status.errors, vec![error]);
+    let stored = server.get_job("local-project", &job.job_reference.job_id);
+    assert_eq!(stored.status, 200, "jobs.get body = {}", stored.body_str());
+    let stored: JobResource = serde_json::from_slice(&stored.body).expect("decode jobs.get");
+    assert_eq!(stored.status.error_result, job.status.error_result);
+    job
+}
+
+#[test]
+fn jobs_insert_copy_job_write_truncate_keeps_destination_partitioning_and_clustering() {
+    use devcloud_bigquery::routes::{handle, Request};
+
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    let schema = r#"{"fields":[{"name":"id","type":"STRING","mode":"REQUIRED"},{"name":"load_date","type":"DATE"},{"name":"region","type":"STRING"}]}"#;
+    let create = |table_id: &str, extra: &str| {
+        let body =
+            format!(r#"{{"tableReference":{{"tableId":"{table_id}"}},"schema":{schema}{extra}}}"#);
+        let response = server.create_table("local-project", "analytics", body.as_bytes());
+        assert_eq!(response.status, 200, "{}", response.body_str());
+    };
+    create(
+        "events",
+        r#","description":"partitioned events","labels":{"team":"data"},"timePartitioning":{"type":"DAY","field":"load_date"},"clustering":{"fields":["region"]}"#,
+    );
+    create("events_staging", "");
+    for (table_id, rows) in [
+        (
+            "events",
+            r#"{"rows":[{"json":{"id":"old","load_date":"2024-01-01","region":"eu"}}]}"#,
+        ),
+        (
+            "events_staging",
+            r#"{"rows":[{"json":{"id":"a","load_date":"2024-02-01","region":"us"}},{"json":{"id":"b","load_date":"2024-02-02","region":"ap"}}]}"#,
+        ),
+    ] {
+        let response = server.insert_rows("local-project", "analytics", table_id, rows.as_bytes());
+        assert_eq!(response.status, 200, "{}", response.body_str());
+    }
+
+    let body = r#"{"jobReference":{"jobId":"copy_events_truncate","location":"US"},"configuration":{"copy":{"sourceTable":{"datasetId":"analytics","tableId":"events_staging"},"destinationTable":{"datasetId":"analytics","tableId":"events"},"createDisposition":"CREATE_NEVER","writeDisposition":"WRITE_TRUNCATE"}}}"#;
+    let insert = server.insert_job("local-project", body.as_bytes());
+    assert_eq!(insert.status, 200, "{}", insert.body_str());
+
+    let fetched = handle(
+        &server,
+        &Request::new(
+            "GET",
+            "/bigquery/v2/projects/local-project/jobs/copy_events_truncate?location=US",
+            b"",
+        ),
+    );
+    assert_eq!(fetched.status, 200, "{}", fetched.body_str());
+    let job: JobResource = serde_json::from_slice(&fetched.body).expect("decode jobs.get");
+    assert_eq!(job.status.state, "DONE");
+    assert!(job.status.error_result.is_none(), "job = {job:?}");
+    assert_eq!(job.job_reference.location, "US");
+
+    let table: TableResource = serde_json::from_slice(
+        &server
+            .get_table("local-project", "analytics", "events")
+            .body,
+    )
+    .expect("decode destination table");
+    let partitioning = table
+        .time_partitioning
+        .as_ref()
+        .expect("timePartitioning kept");
     assert_eq!(
-        write_empty.status,
-        400,
-        "WRITE_EMPTY status = {}, body = {}",
-        write_empty.status,
-        write_empty.body_str()
+        (
+            partitioning.partition_type.as_str(),
+            partitioning.field.as_str()
+        ),
+        ("DAY", "load_date")
+    );
+    assert_eq!(
+        table.clustering.as_ref().map(|c| c.fields.clone()),
+        Some(vec!["region".to_string()])
+    );
+    assert_eq!(table.description, "partitioned events");
+    assert_eq!(
+        table
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get("team"))
+            .map(String::as_str),
+        Some("data")
+    );
+    assert_eq!(table.num_rows, "2");
+    let rows: TableDataListResponse = serde_json::from_slice(
+        &server
+            .list_rows("local-project", "analytics", "events", &Query::parse(""))
+            .body,
+    )
+    .expect("decode destination rows");
+    let ids: Vec<_> = rows.rows.iter().map(|row| row.f[0].v.clone()).collect();
+    assert_eq!(ids, vec![json!("a"), json!("b")]);
+}
+
+#[test]
+fn jobs_get_returns_failed_copy_job_with_location() {
+    use devcloud_bigquery::routes::{handle, Request};
+
+    let dir = tempdir();
+    let server = new_server(&dir);
+    create_dataset_for_test(&server, "local-project", "analytics");
+    let body = r#"{"jobReference":{"jobId":"copy_missing_source","location":"US"},"configuration":{"copy":{"sourceTable":{"datasetId":"analytics","tableId":"nope"},"destinationTable":{"datasetId":"analytics","tableId":"dest"}}}}"#;
+    let insert = server.insert_job("local-project", body.as_bytes());
+    assert_failed_job(&server, &insert, "notFound");
+    for location in ["US", "EU"] {
+        let fetched = handle(
+            &server,
+            &Request::new(
+                "GET",
+                &format!(
+                    "/bigquery/v2/projects/local-project/jobs/copy_missing_source?location={location}"
+                ),
+                b"",
+            ),
+        );
+        assert_eq!(fetched.status, 200, "{}", fetched.body_str());
+        let job: JobResource = serde_json::from_slice(&fetched.body).unwrap();
+        assert_eq!(job.job_reference.location, "US");
+        assert!(
+            job.status
+                .error_result
+                .as_ref()
+                .is_some_and(|error| error.message.contains("analytics.nope")),
+            "job = {job:?}"
+        );
+    }
+    assert_eq!(
+        server
+            .get_table("local-project", "analytics", "dest")
+            .status,
+        404
     );
 }
 

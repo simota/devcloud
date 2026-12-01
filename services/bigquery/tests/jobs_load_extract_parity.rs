@@ -178,10 +178,22 @@ fn jobs_insert_load_job_can_create_destination_table_with_schema() {
     let create_never = server.insert_job("local-project", create_never_body.as_bytes());
     assert_eq!(
         create_never.status,
-        400,
+        200,
         "CREATE_NEVER status = {}, body = {}",
         create_never.status,
         create_never.body_str()
+    );
+    let failed: JobResource = serde_json::from_slice(&create_never.body).expect("decode job");
+    let error = failed
+        .status
+        .error_result
+        .expect("CREATE_NEVER errorResult");
+    assert_eq!(error.reason, "notFound", "errorResult = {error:?}");
+    assert_eq!(
+        server
+            .get_table("local-project", "analytics", "missing")
+            .status,
+        404
     );
 }
 
@@ -457,12 +469,14 @@ fn jobs_insert_load_job_same_job_id_is_rejected_without_duplicating_rows() {
     let second = server.insert_job("local-project", body.as_bytes());
     assert_eq!(
         second.status,
-        400,
+        409,
         "retried load job with the same jobId must fail, body = {}",
         second.body_str()
     );
     assert!(
-        second.body_str().contains("already exists"),
+        second
+            .body_str()
+            .contains("Already Exists: Job local-project:retry_load"),
         "retried load job error should report already exists, body = {}",
         second.body_str()
     );

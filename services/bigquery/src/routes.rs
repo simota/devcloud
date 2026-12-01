@@ -213,6 +213,9 @@ fn insert_upload_job(server: &Server, req: &Request, project_id: &str) -> ApiRes
             "configuration.load.destinationTable is required",
         );
     }
+    if let Err(response) = server.check_new_job_id(project_id, &request.job_reference.job_id) {
+        return response;
+    }
     match server.create_upload_load_job(
         project_id,
         &request.job_reference,
