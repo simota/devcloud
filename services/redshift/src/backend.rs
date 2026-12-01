@@ -33,17 +33,8 @@ pub trait SqlBackend: Send + Sync {
 
     /// Like [`Self::exec`], but preserves SQL `NULL` as `None` instead of
     /// rendering it as `""`.
-    fn exec_nullable(
-        &self,
-        statement: &str,
-    ) -> Result<(Vec<Field>, Vec<Vec<Option<String>>>), SqlError> {
-        let res = self.exec(statement)?;
-        let rows = res
-            .rows
-            .into_iter()
-            .map(|r| r.into_iter().map(Some).collect())
-            .collect();
-        Ok((res.fields, rows))
+    fn exec_nullable(&self, statement: &str) -> Result<NullableExecResult, SqlError> {
+        self.exec(statement).map(NullableExecResult::from)
     }
 }
 
@@ -53,17 +44,8 @@ pub trait SqlSession: Send {
 
     /// Like [`Self::exec`], but preserves SQL `NULL` as `None` instead of
     /// rendering it as `""`.
-    fn exec_nullable(
-        &mut self,
-        statement: &str,
-    ) -> Result<(Vec<Field>, Vec<Vec<Option<String>>>), SqlError> {
-        let res = self.exec(statement)?;
-        let rows = res
-            .rows
-            .into_iter()
-            .map(|r| r.into_iter().map(Some).collect())
-            .collect();
-        Ok((res.fields, rows))
+    fn exec_nullable(&mut self, statement: &str) -> Result<NullableExecResult, SqlError> {
+        self.exec(statement).map(NullableExecResult::from)
     }
 }
 
@@ -79,6 +61,44 @@ pub struct ExecResult {
     pub fields: Vec<Field>,
     pub rows: Vec<Vec<String>>,
     pub tag: String,
+}
+
+/// [`ExecResult`] with SQL `NULL` kept as `None`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NullableExecResult {
+    pub fields: Vec<Field>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub tag: String,
+}
+
+impl From<ExecResult> for NullableExecResult {
+    /// Every value is taken as non-NULL.
+    fn from(result: ExecResult) -> NullableExecResult {
+        NullableExecResult {
+            fields: result.fields,
+            rows: result
+                .rows
+                .into_iter()
+                .map(|row| row.into_iter().map(Some).collect())
+                .collect(),
+            tag: result.tag,
+        }
+    }
+}
+
+impl From<NullableExecResult> for ExecResult {
+    /// SQL `NULL` becomes `""`.
+    fn from(result: NullableExecResult) -> ExecResult {
+        ExecResult {
+            fields: result.fields,
+            rows: result
+                .rows
+                .into_iter()
+                .map(|row| row.into_iter().map(Option::unwrap_or_default).collect())
+                .collect(),
+            tag: result.tag,
+        }
+    }
 }
 
 /// Mirrors `backend.Field`.

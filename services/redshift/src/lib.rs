@@ -43,6 +43,7 @@ pub mod errors;
 pub mod http;
 pub mod http_api;
 pub mod model;
+pub mod pg_binary;
 pub mod pg_types;
 pub mod pgwire;
 pub mod pgwire_codec;

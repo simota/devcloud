@@ -413,7 +413,9 @@ fn postgres_backend_maps_mixed_types_and_nulls() {
     let _ = backend.close();
 }
 
-/// Mirrors `TestPostgresBackendCommandTagForNonSelect`.
+/// `TestPostgresBackendCommandTagForNonSelect`, except that the tag is now
+/// PostgreSQL's own CommandComplete tag (with the row count clients such as
+/// redshift_connector parse) instead of the statement's first word.
 #[test]
 fn postgres_backend_command_tag_for_non_select() {
     let server = start_fake_server(false);
@@ -424,7 +426,7 @@ fn postgres_backend_command_tag_for_non_select() {
     .expect("open");
 
     let result = backend.exec("insert into events values (1)").expect("exec");
-    assert_eq!(result.tag, "INSERT");
+    assert_eq!(result.tag, "INSERT 0 1");
     assert_eq!(result.fields.len(), 0);
     assert_eq!(result.rows.len(), 0);
     let _ = backend.close();

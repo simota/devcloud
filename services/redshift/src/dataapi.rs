@@ -11,8 +11,8 @@ use crate::engine::QueryResult;
 use crate::errors::SqlError;
 use crate::model::Column;
 use crate::pg_types::{
-    pg_type_oid, pg_type_size, PgField, PG_TYPE_BOOL_OID, PG_TYPE_FLOAT8_OID, PG_TYPE_INT4_OID,
-    PG_TYPE_VARCHAR_OID,
+    pg_type_oid, pg_type_size, PgField, PG_TYPE_BOOL_OID, PG_TYPE_FLOAT4_OID, PG_TYPE_FLOAT8_OID,
+    PG_TYPE_INT2_OID, PG_TYPE_INT4_OID, PG_TYPE_INT8_OID, PG_TYPE_VARCHAR_OID,
 };
 use crate::server::StatementRecord;
 use crate::snapshot::safe_sql_preview;
@@ -401,7 +401,7 @@ fn csv_field_needs_quoting(field: &str) -> bool {
 /// Mirrors `dataAPIField`.
 pub fn data_api_field(value: &str, type_oid: i32) -> DataApiResultField {
     match type_oid {
-        PG_TYPE_INT4_OID => {
+        PG_TYPE_INT2_OID | PG_TYPE_INT4_OID | PG_TYPE_INT8_OID => {
             if let Ok(parsed) = value.parse::<i64>() {
                 return DataApiResultField {
                     long_value: Some(parsed),
@@ -409,7 +409,7 @@ pub fn data_api_field(value: &str, type_oid: i32) -> DataApiResultField {
                 };
             }
         }
-        PG_TYPE_FLOAT8_OID => {
+        PG_TYPE_FLOAT4_OID | PG_TYPE_FLOAT8_OID => {
             if let Ok(parsed) = parse_go_float(value) {
                 return DataApiResultField {
                     double_value: Some(parsed),
@@ -451,7 +451,10 @@ fn parse_go_float(value: &str) -> Result<f64, ()> {
 /// Mirrors `columnMetadataFromPGField`.
 pub fn column_metadata_from_pg_field(field: &PgField, _ordinal: usize) -> ColumnMetadata {
     let (type_name, precision, signed) = match field.type_oid {
+        PG_TYPE_INT2_OID => ("int2", 5, true),
         PG_TYPE_INT4_OID => ("int4", 10, true),
+        PG_TYPE_INT8_OID => ("int8", 19, true),
+        PG_TYPE_FLOAT4_OID => ("float4", 8, true),
         PG_TYPE_FLOAT8_OID => ("float8", 17, true),
         PG_TYPE_BOOL_OID => ("bool", 1, false),
         _ => ("varchar", 256, false),
