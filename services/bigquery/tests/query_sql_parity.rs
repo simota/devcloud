@@ -132,7 +132,7 @@ fn run_query(server: &Server, query: &str) -> Result<QueryJobRecord, String> {
             use_legacy_sql: Some(false),
             ..Default::default()
         },
-        0,
+        None,
         false,
         false,
         false,

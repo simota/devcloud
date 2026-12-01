@@ -938,7 +938,39 @@ fn split_select_alias(item: &str) -> Result<(&str, Option<String>), String> {
         validate_resource_id(&alias, "field")?;
         return Ok((expr_part, Some(alias)));
     }
+    // BigQuery also accepts an alias without `AS` (`COUNT(*) c`), which
+    // google-cloud-bigquery users write routinely.
+    if let Some((expr_part, alias)) = split_implicit_alias(item) {
+        validate_resource_id(&alias, "field")?;
+        return Ok((expr_part, Some(alias)));
+    }
     Ok((item, None))
+}
+
+/// `expr alias` where `expr` ends in `)` or is a plain column and `alias` is a
+/// plain identifier that is not an operator/literal keyword.
+fn split_implicit_alias(item: &str) -> Option<(&str, String)> {
+    const RESERVED: [&str; 14] = [
+        "NULL", "TRUE", "FALSE", "END", "AND", "OR", "NOT", "IS", "IN", "LIKE", "BETWEEN", "ASC",
+        "DESC", "DISTINCT",
+    ];
+    let item = item.trim_end();
+    let split = item.rfind(|c: char| c.is_whitespace())?;
+    let expr_part = item[..split].trim();
+    let alias_raw = item[split..].trim();
+    if expr_part.is_empty() || !is_simple_column_ident(alias_raw) {
+        return None;
+    }
+    let alias = alias_raw.trim_matches('`');
+    if RESERVED.iter().any(|word| alias.eq_ignore_ascii_case(word)) {
+        return None;
+    }
+    let expr_is_call = expr_part.ends_with(')');
+    let expr_is_column = is_simple_column_ident(expr_part)
+        && !RESERVED
+            .iter()
+            .any(|word| expr_part.eq_ignore_ascii_case(word));
+    (expr_is_call || expr_is_column).then(|| (expr_part, alias.to_string()))
 }
 
 fn is_simple_column_ident(text: &str) -> bool {

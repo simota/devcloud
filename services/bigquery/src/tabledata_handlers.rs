@@ -21,7 +21,9 @@ use crate::timestamp::{
     civil_from_days, encode_query_response_timestamps, encode_timestamp_cells,
     int64_timestamp_requested,
 };
-use crate::validation::{decode_body, max_results_from_request, row_offset_from_request, Query};
+use crate::validation::{
+    decode_body, explicit_max_results_from_request, row_offset_from_request, Query,
+};
 
 impl Server {
     /// `POST .../tables/{t}/insertAll` (legacy `insertRows`).
@@ -143,8 +145,9 @@ impl Server {
             Ok(offset) => offset,
             Err(message) => return ApiResponse::error(400, "invalid", &message),
         };
-        let max_results = match max_results_from_request(query) {
-            Ok(max_results) => max_results,
+        let max_results = match explicit_max_results_from_request(query) {
+            Ok(Some(value)) => value.min(10_000),
+            Ok(None) => 100,
             Err(message) => return ApiResponse::error(400, "invalid", &message),
         };
         let total = rows.len() as i64;

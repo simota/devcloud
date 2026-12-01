@@ -635,7 +635,7 @@ pub struct QueryRequest {
     #[serde(default)]
     pub location: String,
     #[serde(rename = "maxResults", default)]
-    pub max_results: i64,
+    pub max_results: Option<i64>,
     #[serde(rename = "dryRun", default)]
     pub dry_run: bool,
     #[serde(rename = "queryParameters", default)]
@@ -699,11 +699,10 @@ pub struct IamBinding {
     pub condition: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct JobConfiguration {
-    #[serde(rename = "dryRun", default, skip_serializing_if = "is_false")]
+    #[serde(rename = "dryRun", default)]
     pub dry_run: bool,
-    /// Struct-typed `omitempty` fields: always serialized.
     #[serde(default)]
     pub query: QueryJobConfiguration,
     #[serde(default)]
@@ -712,6 +711,56 @@ pub struct JobConfiguration {
     pub load: LoadJobConfiguration,
     #[serde(default)]
     pub extract: ExtractJobConfiguration,
+}
+
+impl JobConfiguration {
+    fn has_query(&self) -> bool {
+        !self.query.query.is_empty()
+    }
+
+    fn has_copy(&self) -> bool {
+        !self.copy.destination_table.table_id.is_empty()
+            || !self.copy.source_table.table_id.is_empty()
+            || !self.copy.source_tables.is_empty()
+    }
+
+    fn has_load(&self) -> bool {
+        !self.load.destination_table.table_id.is_empty() || !self.load.source_uris.is_empty()
+    }
+
+    fn has_extract(&self) -> bool {
+        !self.extract.source_table.table_id.is_empty() || !self.extract.destination_uris.is_empty()
+    }
+}
+
+/// Only the sub-object of the job's own type is emitted (clients such as
+/// google-cloud-bigquery pick the job class from which key is present). Job
+/// files written before this change carry all four keys; they still
+/// deserialize, and the unused ones are empty so they are dropped here.
+impl Serialize for JobConfiguration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Out<'a> {
+            #[serde(rename = "dryRun", skip_serializing_if = "is_false")]
+            dry_run: &'a bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            query: Option<&'a QueryJobConfiguration>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            copy: Option<&'a CopyJobConfiguration>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            load: Option<&'a LoadJobConfiguration>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            extract: Option<&'a ExtractJobConfiguration>,
+        }
+        Out {
+            dry_run: &self.dry_run,
+            query: self.has_query().then_some(&self.query),
+            copy: self.has_copy().then_some(&self.copy),
+            load: self.has_load().then_some(&self.load),
+            extract: self.has_extract().then_some(&self.extract),
+        }
+        .serialize(serializer)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
