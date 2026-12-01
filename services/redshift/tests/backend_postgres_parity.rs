@@ -181,6 +181,49 @@ fn respond_to_query(
         return ready(out);
     }
 
+    if normalized.contains("analysis.active_user") {
+        // UNLOAD's inner SELECT after Redshift→PostgreSQL translation.
+        let expected = [
+            "access_time at time zone 'asia/tokyo' at time zone 'utc' as access_time",
+            "date '2026-12-01' as load_date",
+            "access_time >= timestamp '2026-09-02 23:59:59'",
+            "sender_id is null",
+        ];
+        if let Some(missing) = expected.iter().find(|part| !normalized.contains(*part)) {
+            write_error(out, "42601", &format!("missing {missing:?} in {query}"))?;
+            return ready(out);
+        }
+        write_row_description(
+            out,
+            &[
+                field("registration_id", 1043, -1),
+                field("sender_id", 1043, -1),
+                field("access_time", 1114, 8),
+                field("create_date", 1082, 4),
+                field("load_date", 1082, 4),
+            ],
+        )?;
+        let rows: &[[Option<&str>; 5]] = if normalized.contains("1 = 0") {
+            &[]
+        } else {
+            &[
+                [
+                    Some("r1"),
+                    Some("s1"),
+                    Some("2026-09-02 23:59:59.123456"),
+                    Some("2026-01-02"),
+                    Some("2026-12-01"),
+                ],
+                [None, None, None, None, Some("2026-12-01")],
+            ]
+        };
+        for row in rows {
+            write_data_row_nullable(out, row)?;
+        }
+        write_command_complete(out, &format!("SELECT {}", rows.len()))?;
+        return ready(out);
+    }
+
     if trimmed.starts_with("insert") {
         write_command_complete(out, "INSERT 0 1")?;
         return ready(out);
@@ -864,6 +907,169 @@ fn postgres_backend_unload_to_local_s3_formats_and_options() {
         .expect("get json")
         .expect("json object exists");
     assert_eq!(String::from_utf8(json_data).unwrap(), "{\"answer\":42}\n");
+
+    drop(session);
+    let _ = server.backend().close();
+    let _ = std::fs::remove_dir_all(&s3_dir);
+}
+
+#[test]
+fn postgres_backend_unload_parquet_manifest_verbose() {
+    use devcloud_redshift::{RedshiftToPostgres, Server as RedshiftServer};
+    use devcloud_s3::store::FileBucketStore;
+    use parquet::basic::{LogicalType, TimeUnit, Type as PhysicalType};
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::record::Field as PqField;
+
+    let fake_pg = start_fake_server(false);
+    let backend = Backend::open(Config {
+        dsn: fake_pg.dsn.clone(),
+        ..Config::default()
+    })
+    .expect("open backend");
+    let s3_dir = temp_s3_dir("parquet");
+    let store = Arc::new(FileBucketStore::new(s3_dir.clone()));
+    store.create_bucket("bucket").expect("create bucket");
+    let server = RedshiftServer::new(devcloud_redshift::Config {
+        object_store: Some(Arc::clone(&store)),
+        sql_backend: Some(Arc::new(backend)),
+        translator: Some(Arc::new(RedshiftToPostgres)),
+        ..devcloud_redshift::Config::default()
+    });
+
+    let select = "SELECT registration_id, sender_id, CONVERT_TIMEZONE(''Asia/Tokyo'', ''UTC'', access_time) AS access_time, create_date, DATE ''2026-12-01'' AS load_date FROM analysis.active_user WHERE (access_time >= TIMESTAMP ''2026-09-02 23:59:59'' OR sender_id IS NULL)";
+    let unload = |where_suffix: &str, run: &str| {
+        format!(
+            "UNLOAD ('{select}{where_suffix}')\nTO 's3://bucket/table/dt=2026-12-01/run={run}/part_'\nIAM_ROLE 'arn:aws:iam::123456789012:role/x'\nFORMAT AS PARQUET\nMANIFEST VERBOSE;"
+        )
+    };
+    let mut session = server.backend().session().expect("open session");
+    server
+        .execute_sql_in(&mut session, &unload("", "r1"))
+        .expect("UNLOAD PARQUET");
+
+    let data_key = "table/dt=2026-12-01/run=r1/part_0000_part_00.parquet";
+    let (_, data) = store
+        .get_object("bucket", data_key)
+        .expect("get parquet")
+        .expect("parquet object exists");
+    let path = s3_dir.join("copy.parquet");
+    std::fs::write(&path, &data).expect("copy parquet");
+    let reader =
+        SerializedFileReader::new(std::fs::File::open(&path).expect("open")).expect("parquet");
+    let shape: Vec<(String, PhysicalType, Option<LogicalType>)> = reader
+        .metadata()
+        .file_metadata()
+        .schema_descr()
+        .columns()
+        .iter()
+        .map(|c| {
+            (
+                c.name().to_string(),
+                c.physical_type(),
+                c.logical_type_ref().cloned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        vec![
+            (
+                "registration_id".to_string(),
+                PhysicalType::BYTE_ARRAY,
+                Some(LogicalType::String)
+            ),
+            (
+                "sender_id".to_string(),
+                PhysicalType::BYTE_ARRAY,
+                Some(LogicalType::String)
+            ),
+            (
+                "access_time".to_string(),
+                PhysicalType::INT64,
+                Some(LogicalType::timestamp(false, TimeUnit::MICROS))
+            ),
+            (
+                "create_date".to_string(),
+                PhysicalType::INT32,
+                Some(LogicalType::Date)
+            ),
+            (
+                "load_date".to_string(),
+                PhysicalType::INT32,
+                Some(LogicalType::Date)
+            ),
+        ]
+    );
+    let values: Vec<Vec<PqField>> = reader
+        .get_row_iter(None)
+        .expect("rows")
+        .map(|row| {
+            row.expect("row")
+                .into_columns()
+                .into_iter()
+                .map(|(_, v)| v)
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            vec![
+                PqField::Str("r1".to_string()),
+                PqField::Str("s1".to_string()),
+                PqField::TimestampMicros(1_788_393_599_123_456),
+                PqField::Date(20_455),
+                PqField::Date(20_788),
+            ],
+            vec![
+                PqField::Null,
+                PqField::Null,
+                PqField::Null,
+                PqField::Null,
+                PqField::Date(20_788),
+            ],
+        ]
+    );
+
+    let (_, manifest) = store
+        .get_object("bucket", "table/dt=2026-12-01/run=r1/part_manifest")
+        .expect("get manifest")
+        .expect("manifest exists");
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).expect("manifest JSON");
+    assert_eq!(
+        manifest["entries"],
+        serde_json::json!([{
+            "url": format!("s3://bucket/{data_key}"),
+            "meta": {"content_length": data.len(), "record_count": 2},
+        }])
+    );
+    assert_eq!(
+        manifest["schema"]["elements"][2],
+        serde_json::json!({"name": "access_time", "type": {"base": "timestamp without time zone"}})
+    );
+
+    // Zero rows: no data file, manifest with no entries but the schema.
+    server
+        .execute_sql_in(&mut session, &unload(" AND 1 = 0", "r2"))
+        .expect("UNLOAD zero rows");
+    assert!(store
+        .get_object(
+            "bucket",
+            "table/dt=2026-12-01/run=r2/part_0000_part_00.parquet"
+        )
+        .unwrap()
+        .is_none());
+    let (_, empty) = store
+        .get_object("bucket", "table/dt=2026-12-01/run=r2/part_manifest")
+        .expect("get manifest")
+        .expect("zero-row manifest exists");
+    let empty: serde_json::Value = serde_json::from_slice(&empty).expect("manifest JSON");
+    assert_eq!(empty["entries"], serde_json::json!([]));
+    assert_eq!(
+        empty["schema"]["elements"].as_array().map(Vec::len),
+        Some(5)
+    );
 
     drop(session);
     let _ = server.backend().close();

@@ -8,10 +8,10 @@
 //!
 //! For UNLOAD, devcloud translates the inner query through the server's
 //! `RedshiftTranslator`, runs it on the client's backend session (or the
-//! backend connection), formats the result rows as delimited text, CSV, or
-//! JSON Lines (optionally GZIP-compressed, with `HEADER`, `DELIMITER`,
-//! `NULL AS`, and `ALLOWOVERWRITE` / `CLEANPATH`), and writes the output to the
-//! local S3 store.
+//! backend connection), formats the result rows as delimited text, CSV, JSON
+//! Lines (optionally GZIP-compressed, with `HEADER`, `DELIMITER`, `NULL AS`,
+//! and `ALLOWOVERWRITE` / `CLEANPATH`), or Parquet, writes the output to the
+//! local S3 store, and adds a `MANIFEST [VERBOSE]` when asked.
 
 use std::io::{Read, Write};
 
@@ -24,6 +24,10 @@ use crate::errors::SqlError;
 use crate::server::{default_str, Server};
 use crate::sql_parse::{matching_paren, parse_leading_sql_string_literal};
 use crate::translator::Session as TranslatorSession;
+use crate::unload_format::{
+    manifest_body, parquet_file, ManifestMode, UnloadColumn, UnloadFile, UnloadType,
+    MANIFEST_SUFFIX,
+};
 
 /// Rows per generated INSERT.
 const INSERT_BATCH_ROWS: usize = 500;
@@ -585,21 +589,23 @@ fn gzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnloadFormat {
+pub(crate) enum UnloadFormat {
     Text,
     Csv,
     Json,
+    Parquet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct UnloadOptions {
-    format: UnloadFormat,
+pub(crate) struct UnloadOptions {
+    pub(crate) format: UnloadFormat,
     delimiter: Option<char>,
     gzip: bool,
     header: bool,
     null_as: Option<String>,
     allow_overwrite: bool,
     clean_path: bool,
+    pub(crate) manifest: Option<ManifestMode>,
 }
 
 impl Default for UnloadOptions {
@@ -612,6 +618,7 @@ impl Default for UnloadOptions {
             null_as: None,
             allow_overwrite: false,
             clean_path: false,
+            manifest: None,
         }
     }
 }
@@ -630,17 +637,7 @@ impl Server {
         statement: &str,
     ) -> Result<QueryResult, SqlError> {
         let unload = parse_unload(statement)?;
-        if unload.options.format == UnloadFormat::Json {
-            if unload.options.header {
-                return Err(SqlError::new("UNLOAD HEADER is not supported with JSON"));
-            }
-            if unload.options.delimiter.is_some() {
-                return Err(SqlError::new("UNLOAD DELIMITER is not supported with JSON"));
-            }
-            if unload.options.null_as.is_some() {
-                return Err(SqlError::new("UNLOAD NULL AS is not supported with JSON"));
-            }
-        }
+        validate_unload_options(&unload.options)?;
         let Some(store) = &self.shared.config.object_store else {
             return Err(SqlError::new(
                 "UNLOAD to s3 URI requires local S3 service to be enabled",
@@ -678,12 +675,41 @@ impl Server {
             None => self.backend().exec_nullable(backend_sql)?,
         };
 
-        let formatted = format_unload_output(&fields, &rows, &unload.options);
-        let body = if unload.options.gzip {
-            gzip(formatted.as_bytes())
-                .map_err(|err| SqlError::new(format!("UNLOAD gzip: {err}")))?
+        let columns: Vec<UnloadColumn> = fields
+            .iter()
+            .map(|f| UnloadColumn {
+                name: f.name.clone(),
+                kind: UnloadType::from_pg_oid(f.type_oid),
+            })
+            .collect();
+        let files: Vec<UnloadFile> = if unload.options.format == UnloadFormat::Parquet {
+            parquet_file(&columns, &rows)?.into_iter().collect()
         } else {
-            formatted.into_bytes()
+            let formatted = format_unload_output(&fields, &rows, &unload.options);
+            let body = if unload.options.gzip {
+                gzip(formatted.as_bytes())
+                    .map_err(|err| SqlError::new(format!("UNLOAD gzip: {err}")))?
+            } else {
+                formatted.into_bytes()
+            };
+            let suffix = match (unload.options.format, unload.options.gzip) {
+                (UnloadFormat::Json, true) => "000.json.gz",
+                (UnloadFormat::Json, false) => "000.json",
+                (_, true) => "000.gz",
+                (_, false) => "000",
+            };
+            let content_type = match (unload.options.format, unload.options.gzip) {
+                (_, true) => "application/gzip",
+                (UnloadFormat::Json, false) => "application/json",
+                (UnloadFormat::Csv, false) => "text/csv",
+                (_, false) => "text/plain",
+            };
+            vec![UnloadFile {
+                suffix: suffix.to_string(),
+                body,
+                content_type,
+                record_count: rows.len(),
+            }]
         };
 
         if unload.options.clean_path {
@@ -694,28 +720,32 @@ impl Server {
             }
         }
 
-        let suffix = match (unload.options.format, unload.options.gzip) {
-            (UnloadFormat::Json, true) => "000.json.gz",
-            (UnloadFormat::Json, false) => "000.json",
-            (_, true) => "000.gz",
-            (_, false) => "000",
+        let put = |suffix: &str, body: Vec<u8>, content_type: &str| {
+            store
+                .put_object(PutObjectInput {
+                    bucket: bucket.clone(),
+                    key: format!("{prefix}{suffix}"),
+                    body,
+                    content_type: content_type.to_string(),
+                    ..Default::default()
+                })
+                .map(|_| ())
+                .map_err(|err| SqlError::new(format!("UNLOAD write S3 object: {err:?}")))
         };
-        let content_type = match (unload.options.format, unload.options.gzip) {
-            (_, true) => "application/gzip",
-            (UnloadFormat::Json, false) => "application/json",
-            (UnloadFormat::Csv, false) => "text/csv",
-            (UnloadFormat::Text, false) => "text/plain",
-        };
-        let key = format!("{prefix}{suffix}");
-        store
-            .put_object(PutObjectInput {
-                bucket,
-                key,
-                body,
-                content_type: content_type.to_string(),
-                ..Default::default()
-            })
-            .map_err(|err| SqlError::new(format!("UNLOAD write S3 object: {err:?}")))?;
+        for file in &files {
+            put(&file.suffix, file.body.clone(), file.content_type)?;
+        }
+        if let Some(mode) = unload.options.manifest {
+            let urls: Vec<String> = files
+                .iter()
+                .map(|f| format!("s3://{bucket}/{prefix}{}", f.suffix))
+                .collect();
+            put(
+                MANIFEST_SUFFIX,
+                manifest_body(mode, &urls, &files, &columns),
+                "application/json",
+            )?;
+        }
 
         Ok(QueryResult::tag_only("UNLOAD"))
     }
@@ -782,7 +812,33 @@ fn parse_unload_s3_uri(uri: &str) -> Result<(String, String), SqlError> {
     }
 }
 
-fn parse_unload_options(text: &str) -> Result<UnloadOptions, SqlError> {
+/// Rejects option combinations Redshift rejects for the chosen format.
+pub(crate) fn validate_unload_options(options: &UnloadOptions) -> Result<(), SqlError> {
+    let name = match options.format {
+        UnloadFormat::Json => "JSON",
+        UnloadFormat::Parquet => "PARQUET",
+        UnloadFormat::Text | UnloadFormat::Csv => return Ok(()),
+    };
+    let unsupported = if options.header {
+        Some("HEADER")
+    } else if options.delimiter.is_some() {
+        Some("DELIMITER")
+    } else if options.null_as.is_some() {
+        Some("NULL AS")
+    } else if options.gzip && options.format == UnloadFormat::Parquet {
+        Some("GZIP")
+    } else {
+        None
+    };
+    match unsupported {
+        Some(option) => Err(SqlError::new(format!(
+            "UNLOAD {option} is not supported with {name}"
+        ))),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn parse_unload_options(text: &str) -> Result<UnloadOptions, SqlError> {
     let tokens = tokenize_sql_options(text)?;
     let mut options = UnloadOptions::default();
     let mut i = 0;
@@ -816,6 +872,7 @@ fn parse_unload_options(text: &str) -> Result<UnloadOptions, SqlError> {
                 match fmt.to_ascii_lowercase().as_str() {
                     "csv" => options.format = UnloadFormat::Csv,
                     "json" => options.format = UnloadFormat::Json,
+                    "parquet" => options.format = UnloadFormat::Parquet,
                     other => {
                         return Err(SqlError::new(format!(
                             "UNLOAD FORMAT {} is not supported by devcloud",
@@ -826,6 +883,30 @@ fn parse_unload_options(text: &str) -> Result<UnloadOptions, SqlError> {
             }
             "csv" => options.format = UnloadFormat::Csv,
             "json" => options.format = UnloadFormat::Json,
+            "parquet" => options.format = UnloadFormat::Parquet,
+            "manifest" => {
+                if tokens
+                    .get(i + 1)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("verbose"))
+                {
+                    i += 1;
+                    options.manifest = Some(ManifestMode::Verbose);
+                } else {
+                    options.manifest = Some(ManifestMode::Plain);
+                }
+            }
+            "maxfilesize" => {
+                value(&mut i, "MAXFILESIZE")?;
+                if tokens
+                    .get(i + 1)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("mb") || t.eq_ignore_ascii_case("gb"))
+                {
+                    i += 1;
+                }
+            }
+            "extension" => {
+                value(&mut i, "EXTENSION")?;
+            }
             "delimiter" => {
                 options.delimiter = Some(parse_csv_delimiter(&value(&mut i, "DELIMITER")?)?)
             }
@@ -876,6 +957,9 @@ fn format_unload_output(
         UnloadFormat::Csv => format_unload_csv(fields, rows, options),
         UnloadFormat::Text => format_unload_text(fields, rows, options),
         UnloadFormat::Json => format_unload_json(fields, rows),
+        UnloadFormat::Parquet => {
+            unreachable!("Parquet output is binary: unload_format::parquet_file")
+        }
     }
 }
 
@@ -1225,14 +1309,18 @@ mod tests {
         let u = parse_unload("UNLOAD ('select 1') TO 's3://b/out/' FORMAT AS JSON").unwrap();
         assert_eq!(u.options.format, UnloadFormat::Json);
 
-        for bad in [
-            "MANIFEST",
-            "BZIP2",
-            "FORMAT AS PARQUET",
-            "PARTITION BY (dt)",
-            "MAXFILESIZE 100 MB",
-            "ENCRYPTED",
-        ] {
+        let u = parse_unload(
+            "UNLOAD ('select 1') TO 's3://b/out/' IAM_ROLE 'arn:aws:iam::1:role/x' ALLOWOVERWRITE PARALLEL OFF MAXFILESIZE AS 6.2 GB EXTENSION 'parquet' FORMAT AS PARQUET MANIFEST VERBOSE",
+        )
+        .unwrap();
+        assert_eq!(u.options.format, UnloadFormat::Parquet);
+        assert_eq!(u.options.manifest, Some(ManifestMode::Verbose));
+        assert!(u.options.allow_overwrite);
+        let options = parse_unload_options("MANIFEST PARQUET MAXFILESIZE 100").unwrap();
+        assert_eq!(options.manifest, Some(ManifestMode::Plain));
+        assert_eq!(options.format, UnloadFormat::Parquet);
+
+        for bad in ["BZIP2", "PARTITION BY (dt)", "ENCRYPTED", "FORMAT AS ORC"] {
             assert!(parse_unload_options(bad).is_err(), "{bad}");
         }
         assert!(parse_unload("UNLOAD 'select 1' TO 's3://b/k'").is_err());

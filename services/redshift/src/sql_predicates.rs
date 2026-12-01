@@ -10,8 +10,11 @@ use crate::errors::SqlError;
 use crate::model::Table;
 use crate::pg_types::{pg_type_oid, pg_type_size, PgField};
 use crate::sql_parse::{
-    clean_column_identifier, clean_identifier, parse_literal, split_comma_separated,
+    clean_column_identifier, clean_identifier, matching_paren, parse_leading_sql_string_literal,
+    parse_literal, parse_select_alias, split_comma_separated, split_top_level_clause,
+    split_typed_literal,
 };
+use crate::sql_time::{fixed_timezone_offset, format_timestamp, parse_date_days, parse_timestamp};
 
 #[derive(Debug, Clone)]
 pub struct ColumnAssignment {
@@ -228,6 +231,297 @@ pub fn selected_columns(
     Ok((indexes, fields))
 }
 
+/// Whether a memory-engine cell is SQL NULL. The engine has no NULL value: it
+/// stores NULL as an empty string (COPY, omitted columns) or as the unquoted
+/// literal text `NULL` (`INSERT ... VALUES (NULL)`).
+pub fn is_memory_null(value: &str) -> bool {
+    value.is_empty() || value.eq_ignore_ascii_case("null")
+}
+
+/// A memory-engine SELECT WHERE clause: comparisons and `IS [NOT] NULL`
+/// combined with `AND` / `OR` and parentheses.
+#[derive(Debug, Clone)]
+pub enum WhereExpr {
+    Compare(WherePredicate),
+    IsNull { index: usize, negated: bool },
+    And(Box<WhereExpr>, Box<WhereExpr>),
+    Or(Box<WhereExpr>, Box<WhereExpr>),
+}
+
+impl WhereExpr {
+    pub fn matches(&self, row: &[String]) -> bool {
+        match self {
+            WhereExpr::Compare(predicate) => {
+                let null_cell = predicate
+                    .index
+                    .and_then(|index| row.get(index))
+                    .is_some_and(|cell| is_memory_null(cell));
+                if null_cell && !predicate.value.is_empty() {
+                    return false;
+                }
+                predicate.matches(row)
+            }
+            WhereExpr::IsNull { index, negated } => {
+                row.get(*index).is_some_and(|cell| is_memory_null(cell)) != *negated
+            }
+            WhereExpr::And(left, right) => left.matches(row) && right.matches(row),
+            WhereExpr::Or(left, right) => left.matches(row) || right.matches(row),
+        }
+    }
+}
+
+/// Parses a WHERE clause into a [`WhereExpr`]; each leaf comparison is a
+/// [`parse_where_predicate`] comparison.
+pub fn parse_where_expr(table: &Table, where_part: &str) -> Result<WhereExpr, SqlError> {
+    let mut part = where_part.trim();
+    while part.starts_with('(') && matching_paren(part, 0) == Some(part.len() - 1) {
+        part = part[1..part.len() - 1].trim();
+    }
+    for (separator, combine) in [
+        (
+            " or ",
+            WhereExpr::Or as fn(Box<WhereExpr>, Box<WhereExpr>) -> WhereExpr,
+        ),
+        (" and ", WhereExpr::And),
+    ] {
+        let (left, right) = split_top_level_clause(part, separator);
+        if !right.is_empty() {
+            return Ok(combine(
+                Box::new(parse_where_expr(table, &left)?),
+                Box::new(parse_where_expr(table, &right)?),
+            ));
+        }
+    }
+    let lower = part.to_ascii_lowercase();
+    for (suffix, negated) in [(" is not null", true), (" is null", false)] {
+        if lower.ends_with(suffix) {
+            let name = clean_column_identifier(&part[..part.len() - suffix.len()]);
+            let index = column_index(table, &name)
+                .ok_or_else(|| SqlError::new(format!("column {name} does not exist")))?;
+            return Ok(WhereExpr::IsNull { index, negated });
+        }
+    }
+    Ok(WhereExpr::Compare(parse_where_predicate(table, part)?))
+}
+
+/// One memory-engine SELECT list expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Projection {
+    Column(usize),
+    /// `CONVERT_TIMEZONE([source,] target, column)` between fixed-offset zones.
+    ConvertTimezone {
+        index: usize,
+        shift_secs: i64,
+    },
+    Literal(String),
+}
+
+impl Projection {
+    /// The source column a plain column reference reads.
+    pub fn source_index(&self) -> Option<usize> {
+        match self {
+            Projection::Column(index) => Some(*index),
+            _ => None,
+        }
+    }
+
+    pub fn evaluate(&self, row: &[String]) -> Result<String, SqlError> {
+        match self {
+            Projection::Column(index) => Ok(row[*index].clone()),
+            Projection::Literal(value) => Ok(value.clone()),
+            Projection::ConvertTimezone { index, shift_secs } => {
+                let value = &row[*index];
+                if is_memory_null(value) {
+                    return Ok(value.clone());
+                }
+                let parsed = parse_timestamp(value).ok_or_else(|| {
+                    SqlError::new(format!(
+                        "CONVERT_TIMEZONE: invalid input syntax for type timestamp: {value:?}"
+                    ))
+                })?;
+                Ok(format_timestamp(
+                    parsed.local_micros + shift_secs * 1_000_000,
+                ))
+            }
+        }
+    }
+}
+
+/// A resolved SELECT list: what to evaluate per row, the result fields, and
+/// each result column's declared SQL type.
+#[derive(Debug, Clone)]
+pub struct ProjectionPlan {
+    pub items: Vec<Projection>,
+    pub fields: Vec<PgField>,
+    pub data_types: Vec<String>,
+}
+
+/// Resolves a SELECT list of columns (optionally aliased), `*`, literals,
+/// typed literals (`DATE '...'`, `TIMESTAMP '...'`), and `CONVERT_TIMEZONE`.
+pub fn resolve_projection(table: &Table, column_part: &str) -> Result<ProjectionPlan, SqlError> {
+    let mut plan = ProjectionPlan {
+        items: Vec::new(),
+        fields: Vec::new(),
+        data_types: Vec::new(),
+    };
+    let mut push = |item: Projection, name: String, data_type: String| {
+        plan.fields.push(PgField {
+            name,
+            type_oid: pg_type_oid(&data_type),
+            type_size: pg_type_size(&data_type),
+        });
+        plan.items.push(item);
+        plan.data_types.push(data_type);
+    };
+    if column_part.trim() == "*" {
+        for (index, column) in table.columns.iter().enumerate() {
+            push(
+                Projection::Column(index),
+                column.name.clone(),
+                column.data_type.clone(),
+            );
+        }
+        return Ok(plan);
+    }
+    for item in split_comma_separated(column_part) {
+        let end = expression_end(&item);
+        let expression = item[..end].trim();
+        let rest = item[end..].trim();
+        let alias = if rest.is_empty() {
+            None
+        } else {
+            let alias = parse_select_alias(rest);
+            if alias.is_empty() {
+                return Err(SqlError::new(format!(
+                    "unsupported SELECT expression syntax: {item}"
+                )));
+            }
+            Some(alias)
+        };
+        let (projection, default_name, data_type) = resolve_expression(table, expression)?;
+        push(projection, alias.unwrap_or(default_name), data_type);
+    }
+    Ok(plan)
+}
+
+/// Byte offset where a SELECT list item's expression ends (its alias, if any,
+/// follows).
+fn expression_end(item: &str) -> usize {
+    let literal_end = |start: usize| {
+        parse_leading_sql_string_literal(&item[start..])
+            .map_or(item.len(), |(_, rest)| item.len() - rest.len())
+    };
+    if item.starts_with('\'') {
+        return literal_end(0);
+    }
+    let bytes = item.as_bytes();
+    let mut in_quote = false;
+    let mut word_end = 0;
+    while word_end < bytes.len() {
+        let b = bytes[word_end];
+        if b == b'"' {
+            in_quote = !in_quote;
+        } else if !in_quote && (b.is_ascii_whitespace() || b == b'(') {
+            break;
+        }
+        word_end += 1;
+    }
+    let rest = item[word_end..].trim_start();
+    let rest_at = item.len() - rest.len();
+    if rest.starts_with('(') {
+        return matching_paren(item, rest_at).map_or(item.len(), |close| close + 1);
+    }
+    if split_typed_literal(item).is_some() {
+        return literal_end(rest_at);
+    }
+    word_end
+}
+
+/// (projection, default result-column name, declared SQL type).
+fn resolve_expression(
+    table: &Table,
+    expression: &str,
+) -> Result<(Projection, String, String), SqlError> {
+    if expression.starts_with('\'') {
+        return Ok((
+            Projection::Literal(parse_literal(expression)?),
+            "?column?".to_string(),
+            "varchar".to_string(),
+        ));
+    }
+    if let Some((keyword, literal)) = split_typed_literal(expression) {
+        let value = parse_literal(literal)?;
+        let valid = match keyword.as_str() {
+            "date" => parse_date_days(&value).is_some(),
+            _ => parse_timestamp(&value).is_some(),
+        };
+        if !valid {
+            return Err(SqlError::new(format!(
+                "invalid input syntax for type {keyword}: {value:?}"
+            )));
+        }
+        return Ok((Projection::Literal(value), keyword.clone(), keyword));
+    }
+    if let Some(open) = expression.find('(') {
+        let function = expression[..open].trim();
+        if !function.eq_ignore_ascii_case("convert_timezone") || !expression.ends_with(')') {
+            return Err(SqlError::new(format!(
+                "unsupported SELECT expression: {expression}"
+            )));
+        }
+        let args = split_comma_separated(&expression[open + 1..expression.len() - 1]);
+        let (source, target, column) = match args.as_slice() {
+            [source, target, column] => (parse_literal(source)?, parse_literal(target)?, column),
+            [target, column] => ("UTC".to_string(), parse_literal(target)?, column),
+            _ => return Err(SqlError::new("CONVERT_TIMEZONE requires 2 or 3 arguments")),
+        };
+        let offset = |zone: &str| {
+            fixed_timezone_offset(zone).ok_or_else(|| {
+                SqlError::new(format!(
+                    "CONVERT_TIMEZONE time zone {zone:?} is not supported by the memory engine (fixed-offset zones only; use the PostgreSQL backend)"
+                ))
+            })
+        };
+        let shift_secs = offset(&target)? - offset(&source)?;
+        let name = clean_column_identifier(column);
+        let index = column_index(table, &name)
+            .ok_or_else(|| SqlError::new(format!("column {name} does not exist")))?;
+        return Ok((
+            Projection::ConvertTimezone { index, shift_secs },
+            "convert_timezone".to_string(),
+            "timestamp".to_string(),
+        ));
+    }
+    if expression.eq_ignore_ascii_case("null") {
+        return Ok((
+            Projection::Literal(String::new()),
+            "?column?".to_string(),
+            "varchar".to_string(),
+        ));
+    }
+    if expression.parse::<f64>().is_ok() {
+        let data_type = if expression.parse::<i64>().is_ok() {
+            "integer"
+        } else {
+            "double precision"
+        };
+        return Ok((
+            Projection::Literal(expression.to_string()),
+            "?column?".to_string(),
+            data_type.to_string(),
+        ));
+    }
+    let name = clean_column_identifier(expression);
+    let index = column_index(table, &name)
+        .ok_or_else(|| SqlError::new(format!("column {name} does not exist")))?;
+    let column = &table.columns[index];
+    Ok((
+        Projection::Column(index),
+        column.name.clone(),
+        column.data_type.clone(),
+    ))
+}
+
 /// Mirrors `parseWherePredicate`.
 pub fn parse_where_predicate(table: &Table, where_part: &str) -> Result<WherePredicate, SqlError> {
     if where_part.is_empty() {
@@ -238,7 +532,8 @@ pub fn parse_where_predicate(table: &Table, where_part: &str) -> Result<WherePre
     let name = clean_column_identifier(&left);
     let index = column_index(table, &name)
         .ok_or_else(|| SqlError::new(format!("column {name} does not exist")))?;
-    let value = parse_literal(&right)?;
+    let right = split_typed_literal(&right).map_or(right.as_str(), |(_, literal)| literal);
+    let value = parse_literal(right)?;
     Ok(WherePredicate {
         index: Some(index),
         op,
@@ -710,6 +1005,68 @@ mod tests {
     fn selected_columns_unknown_is_err() {
         let table = make_table(&["id"]);
         assert!(selected_columns(&table, "missing").is_err());
+    }
+
+    // ---- parse_where_expr / resolve_projection ----
+
+    fn row(values: &[&str]) -> Vec<String> {
+        values.iter().map(|v| v.to_string()).collect()
+    }
+
+    #[test]
+    fn where_expr_combines_or_and_is_null_with_typed_literals() {
+        let table = make_table(&["ts", "sender"]);
+        let expr = parse_where_expr(
+            &table,
+            "(ts >= TIMESTAMP '2026-09-02 23:59:59' OR sender IS NULL) AND sender IS NOT NULL",
+        )
+        .unwrap();
+        assert!(expr.matches(&row(&["2026-09-03 00:00:00", "s"])));
+        assert!(!expr.matches(&row(&["2026-09-01 00:00:00", "s"])));
+        assert!(!expr.matches(&row(&["2026-09-03 00:00:00", "NULL"])));
+
+        let or_null =
+            parse_where_expr(&table, "ts >= DATE '2026-09-02' or sender is null").unwrap();
+        assert!(or_null.matches(&row(&["", ""])));
+        assert!(
+            !or_null.matches(&row(&["NULL", "s"])),
+            "NULL never compares true"
+        );
+        assert!(parse_where_expr(&table, "missing is null").is_err());
+    }
+
+    #[test]
+    fn projection_resolves_aliases_literals_and_convert_timezone() {
+        let mut table = make_table(&["id", "ts"]);
+        table.columns[1].data_type = "timestamp".to_string();
+        let plan = resolve_projection(
+            &table,
+            "id AS user_id, CONVERT_TIMEZONE('Asia/Tokyo', 'UTC', ts) AS ts, DATE '2026-12-01' AS d, 'x' label",
+        )
+        .unwrap();
+        let names: Vec<&str> = plan.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["user_id", "ts", "d", "label"]);
+        assert_eq!(
+            plan.data_types,
+            vec!["text", "timestamp", "date", "varchar"]
+        );
+        let source = row(&["7", "2026-09-03 08:59:59.123456"]);
+        let values: Vec<String> = plan
+            .items
+            .iter()
+            .map(|item| item.evaluate(&source).unwrap())
+            .collect();
+        assert_eq!(
+            values,
+            vec!["7", "2026-09-02 23:59:59.123456", "2026-12-01", "x"]
+        );
+        assert_eq!(plan.items[1].evaluate(&row(&["1", ""])).unwrap(), "");
+
+        let err =
+            resolve_projection(&table, "convert_timezone('America/New_York', ts)").unwrap_err();
+        assert!(err.to_string().contains("fixed-offset"), "{err}");
+        assert!(resolve_projection(&table, "upper(id)").is_err());
+        assert!(resolve_projection(&table, "DATE '2026-02-30'").is_err());
     }
 
     // ---- build_insert_row ----
