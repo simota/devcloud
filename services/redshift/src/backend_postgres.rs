@@ -20,7 +20,6 @@
 
 use std::future::Future;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -34,13 +33,11 @@ use crate::errors::SqlError;
 
 const CATALOG_QUERY: &str = "\nselect c.table_schema, c.table_name, t.table_type, c.column_name, c.data_type\nfrom information_schema.columns c\njoin information_schema.tables t\n  on t.table_schema = c.table_schema and t.table_name = c.table_name\nwhere c.table_schema not in ('pg_catalog', 'information_schema')\norder by c.table_schema, c.table_name, c.ordinal_position";
 
-/// Mirrors `postgres.Config` (the `DriverName` field is legacy-`database/sql`
-/// specific and has no analog in the wire client; the daemon never sets it for
-/// the live path).
+/// Connection settings for the PostgreSQL backend. Statements run without a
+/// client-side timeout.
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     pub dsn: String,
-    pub query_timeout: Option<Duration>,
 }
 
 /// Parsed DSN connection target (host/port/credentials/database).
@@ -90,8 +87,6 @@ pub struct Backend {
     runtime: SafeRuntime,
     conn: Mutex<Option<PgConn>>,
     info: ConnInfo,
-    #[allow(dead_code)]
-    query_timeout: Option<Duration>,
 }
 
 impl Backend {
@@ -116,7 +111,6 @@ impl Backend {
             runtime: SafeRuntime::new(runtime),
             conn: Mutex::new(Some(conn)),
             info,
-            query_timeout: cfg.query_timeout,
         })
     }
 

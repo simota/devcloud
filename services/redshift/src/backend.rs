@@ -171,10 +171,7 @@ pub fn select_sql_backend(
 > {
     match kind.to_lowercase().as_str() {
         "postgres" | "postgresql" => {
-            let pg = PostgresBackend::open(backend_postgres::Config {
-                dsn,
-                ..backend_postgres::Config::default()
-            })?;
+            let pg = PostgresBackend::open(backend_postgres::Config { dsn })?;
             Ok((Some(Arc::new(pg)), Some(Arc::new(RedshiftToPostgres))))
         }
         _ => Ok((None, None)),
