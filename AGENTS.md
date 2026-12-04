@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-`orchestrator` contains the main CLI and in-process supervisor (`init`, `up`, `reset`, `dashboard`). Runtime service crates live under `services/*`, including the local dashboard and every provider-compatible service. The React dashboard source lives in `web/dashboard/`, and its built assets are embedded from `services/dashboard/assets/react`. Product and UI designs are in `docs/`. Design mocks live in `mock/mail` and `mock/s3`; these are reference artifacts, not production runtime code. Automation and acceptance gates live in `scripts/`, including `mail-autoloop` and `s3-autoloop`.
+`orchestrator` contains the main CLI and in-process supervisor (`init`, `up`, `reset`, `dashboard`). Runtime service crates live under `services/*`, including the local dashboard and every provider-compatible service. The React dashboard source lives in `web/dashboard/`, and its built assets are embedded from `services/dashboard/assets/react`. Product and UI designs are in `docs/`; the `design-*.md` and `spec-v0.md` files are design-time records, so `README.md` and the code win where they differ (see `docs/ROADMAP.md`). Design mocks live in `mock/mail` and `mock/s3`; these are reference artifacts, not production runtime code. Automation and acceptance gates live in `scripts/`, including `mail-autoloop` and `s3-autoloop`.
 
 ## Build, Test, and Development Commands
 
@@ -19,6 +19,8 @@ For mocks, run commands inside the mock directory, for example `cd mock/s3 && np
 ## Coding Style & Naming Conventions
 
 Use idiomatic Rust with `cargo fmt` formatting and standard-library-first implementations where practical. Keep crate/module names short and lowercase (`mail`, `dashboard`, `s3`). Tests should sit beside the module or under the crate's `tests/` directory and use clear behavior names. Keep runtime data under `.devcloud/` and avoid adding production dependencies unless justified.
+
+"Legacy" in code comments: unless it names a provider feature (BigQuery Legacy SQL / `useLegacySql`, GCS legacy bucket and object ACL roles), "legacy" means devcloud's former Go implementation (its daemon, dashboard, handlers, tests, and golden oracles, including the on-disk formats it wrote). That code is not in this repository: such references record where a behavior came from, while the contract is what the Rust tests pin. Describe the behavior itself in new comments instead of citing the Go code.
 
 ## Testing Guidelines
 

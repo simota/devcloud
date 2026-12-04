@@ -1,4 +1,6 @@
-# Generated autoloop runtime state and transcripts.
+# Generated autoloop runtime state and transcripts. Same list as the matching
+# section of .gitignore, so searches that skip VCS ignore files
+# (e.g. `rg --no-ignore-vcs`) still exclude them; change both together.
 scripts/**/.run-loop.lock
 scripts/**/.circuit-state
 scripts/**/runner.jsonl

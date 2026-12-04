@@ -13,7 +13,10 @@ BIN_DIR        ?= bin
 BIN            ?= $(BIN_DIR)/devcloud
 ORCH_PKG       ?= devcloud-orchestrator
 DASHBOARD_DIR  ?= web/dashboard
-SERVICES       ?= mail s3 gcs dynamodb bigquery sqs pubsub redshift
+# Every scripts/<name>-e2e.sh smoke script, so new scripts need no Makefile edit.
+E2E_SERVICES   ?= $(sort $(patsubst scripts/%-e2e.sh,%,$(wildcard scripts/*-e2e.sh)))
+# Services whose scripts/<svc>-autoloop/verify.sh is the final acceptance gate.
+VERIFY_SERVICES ?= mail s3 gcs dynamodb bigquery sqs pubsub redis redshift applicationautoscaling lambda cloudrun
 VERIFY_STAGE   ?= full
 
 .PHONY: help
@@ -21,14 +24,14 @@ VERIFY_STAGE   ?= full
 help: ## Show this help.
 	@awk 'BEGIN {FS = ":.*?## "; printf "Usage: make \033[36m<target>\033[0m\n\nTargets:\n"} \
 	     /^[a-zA-Z0-9_.-]+:.*?## / {printf "  \033[36m%-26s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
-	@printf "\nPer-service targets (expand %% with: $(SERVICES)):\n"
-	@printf "  \033[36m%-26s\033[0m %s\n" "e2e-<svc>"    "Run scripts/<svc>-e2e.sh"
-	@printf "  \033[36m%-26s\033[0m %s\n" "verify-<svc>" "Run scripts/<svc>-autoloop/verify.sh (VERIFY_STAGE=$(VERIFY_STAGE))"
+	@printf "\nPer-service targets:\n"
+	@printf "  \033[36m%-26s\033[0m %s\n" "e2e-<svc>"    "Run scripts/<svc>-e2e.sh (<svc>: $(E2E_SERVICES))"
+	@printf "  \033[36m%-26s\033[0m %s\n" "verify-<svc>" "Run scripts/<svc>-autoloop/verify.sh at VERIFY_STAGE=$(VERIFY_STAGE) (<svc>: $(VERIFY_SERVICES))"
 
 # ---- Rust: build & run -------------------------------------------------------
 .PHONY: build run init up dashboard reset fmt check test
 
-build: ## Build the devcloud CLI binary into $(BIN).
+build: ## Build the devcloud CLI and copy it to bin/devcloud.
 	@mkdir -p $(BIN_DIR)
 	$(CARGO) build -p $(ORCH_PKG)
 	cp target/debug/devcloud $(BIN)
@@ -42,10 +45,10 @@ init: ## Initialize configured storage and create the default config on a new wo
 up: ## Start all enabled services + dashboard (Ctrl-C to stop).
 	$(CARGO) run -p $(ORCH_PKG) -- up
 
-dashboard: ## Start only the dashboard server.
+dashboard: ## Print the configured dashboard URL (does not start anything).
 	$(CARGO) run -p $(ORCH_PKG) -- dashboard
 
-reset: ## Clear and recreate the configured storage directories.
+reset: ## Clear and recreate the configured storage directories (stop devcloud first).
 	$(CARGO) run -p $(ORCH_PKG) -- reset
 
 fmt: ## Format the Rust workspace.
@@ -74,24 +77,22 @@ dashboard-typecheck: ## TypeScript check only.
 
 # ---- E2E smoke ---------------------------------------------------------------
 # `make e2e-s3` etc. — boot devcloud up, exercise the service, tear down.
-.PHONY: $(addprefix e2e-,$(SERVICES)) e2e-all
+.PHONY: $(addprefix e2e-,$(E2E_SERVICES)) e2e-all
 
-$(addprefix e2e-,$(SERVICES)): e2e-%: ## Run the E2E smoke script for service %.
+$(addprefix e2e-,$(E2E_SERVICES)): e2e-%:
 	bash scripts/$*-e2e.sh
 
 e2e-all: ## Run every per-service E2E smoke script sequentially.
-	@for svc in $(SERVICES); do \
+	@for svc in $(E2E_SERVICES); do \
 		echo "==> e2e: $$svc"; \
 		bash scripts/$$svc-e2e.sh || exit $$?; \
 	done
 
 # ---- Acceptance gates (per-service autoloops) --------------------------------
 # `make verify-s3` runs scripts/s3-autoloop/verify.sh at VERIFY_STAGE=$(VERIFY_STAGE).
-# Pub/Sub and Redshift only ship verify scripts under their primary autoloop folder.
-VERIFY_SERVICES ?= mail s3 gcs dynamodb bigquery sqs pubsub
 .PHONY: $(addprefix verify-,$(VERIFY_SERVICES)) verify-all
 
-$(addprefix verify-,$(VERIFY_SERVICES)): verify-%: ## Run the autoloop verify gate for service %.
+$(addprefix verify-,$(VERIFY_SERVICES)): verify-%:
 	VERIFY_STAGE=$(VERIFY_STAGE) bash scripts/$*-autoloop/verify.sh
 
 verify-all: ## Run every per-service acceptance gate sequentially.
@@ -101,13 +102,12 @@ verify-all: ## Run every per-service acceptance gate sequentially.
 	done
 
 # ---- Housekeeping ------------------------------------------------------------
-.PHONY: clean clean-data clean-dashboard
+.PHONY: clean clean-dashboard
 
-clean: clean-data ## Remove build artifacts and runtime data.
+clean: ## Remove the copied CLI binary (bin/). Use `make reset` to clear runtime data.
 	rm -rf $(BIN_DIR)
 
-clean-data: ## Remove .devcloud/data (runtime storage).
-	rm -rf .devcloud/data
-
-clean-dashboard: ## Remove dashboard node_modules and built bundle.
-	rm -rf $(DASHBOARD_DIR)/node_modules services/dashboard/assets/react
+# The built bundle under services/dashboard/assets/react is committed and embedded
+# at compile time, so it is not removed here; `make dashboard-build` regenerates it.
+clean-dashboard: ## Remove web/dashboard/node_modules.
+	rm -rf $(DASHBOARD_DIR)/node_modules
