@@ -87,8 +87,6 @@ start_devcloud() {
   TMP_DIR="$(mktemp -d)"
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: gcs-e2e
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   mailHttpPort: ${MAIL_HTTP_VERIFY_PORT}

@@ -65,8 +65,6 @@ trap cleanup EXIT
 
 mkdir -p "${TMP_DIR}/.devcloud"
 cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: redshift-translator-e2e
-
 server:
   smtpPort: ${SMTP_PORT}
   mailHttpPort: ${MAIL_HTTP_PORT}
@@ -159,7 +157,6 @@ services:
       kind: postgres
       mode: managed
       externalDsn: ""
-      managed: true
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
 services:
   lambda:

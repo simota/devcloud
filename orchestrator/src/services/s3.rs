@@ -1,8 +1,7 @@
 //! S3 service, run in-process as a supervisor task.
 //!
 //! Constructs the same `devcloud_s3` server the standalone `devcloud-s3`
-//! binary did, but in-process — replacing env-var plumbing with direct Config
-//! field access.
+//! binary builds, configured from `Config` instead of environment variables.
 
 use std::future::Future;
 use std::path::Path;
@@ -15,8 +14,8 @@ use crate::config::Config;
 
 /// Runs the S3 HTTP server until it errors or `shutdown` resolves.
 ///
-/// Storage layout: bucket data under `<storage>/s3/buckets`, matching the legacy
-/// daemon's `internal/services/s3` on-disk format.
+/// Storage layout: bucket data under `<storage>/s3/buckets`, the root GCS,
+/// BigQuery, and Redshift also use for object URIs.
 pub async fn run(cfg: &Config, shutdown: impl Future<Output = ()>) -> Result<(), String> {
     let addr = format!("127.0.0.1:{}", cfg.server.s3_port);
     let storage = Path::new(&cfg.storage.path).join("s3/buckets");

@@ -1,19 +1,17 @@
-//! Configuration layer for the native Rust orchestrator.
+//! `.devcloud/config.yaml`: the `Config` model, its defaults, the loader, the
+//! writer `devcloud init` uses, and `up`'s service selection.
 //!
-//! Faithful port of legacy `internal/app/config.rs` (plus the config helpers that
-//! live in `internal/app/daemon.rs` and `internal/app/services.rs`). The goal is
-//! byte-for-byte behavioral parity with the legacy daemon's config layer:
-//!
-//! - `default_config()`        ↔ legacy `DefaultConfig()`
-//! - `load_config()`          ↔ legacy `LoadConfig()` (hand-rolled YAML-ish parser)
-//! - `apply_config_value()`   ↔ legacy `applyConfigValue()` (per-key dispatch)
-//! - `default_config_yaml()`  ↔ legacy `defaultConfigYAML()` (BYTE-IDENTICAL output)
-//! - `service_names()`        ↔ legacy `ServiceNames()`
-//! - `apply_service_selection()` ↔ legacy `ApplyServiceSelection()`
-//!
-//! The legacy code uses a custom YAML-ish parser, NOT a general YAML library; this
-//! module replicates ITS exact semantics (indent = leading-spaces/2, section
-//! stack, `key: value` cut on first colon, unknown keys silently ignored).
+//! - `default_config()` — values used for every key the file does not set.
+//! - `load_config()` — a small YAML subset, not a general YAML parser: indent is
+//!   leading spaces / 2, a key with no value opens a section, `key: value` is cut
+//!   at the first colon, one pair of surrounding double quotes is removed from
+//!   every value, and keys this module does not know are ignored. A
+//!   malformed line or an unparsable/out-of-range value is an error.
+//! - `apply_config_value()` — the per-key table: the accepted spellings, value
+//!   types, and range checks of every supported key.
+//! - `default_config_yaml()` — the file `init` writes on a new workspace; the
+//!   README "Configuration" sample is checked against it.
+//! - `service_names()` / `apply_service_selection()` — `devcloud up <service>`.
 
 use std::collections::HashMap;
 use std::fs;
@@ -21,12 +19,11 @@ use std::io::{self, BufRead};
 use std::path::{Component, Path, PathBuf};
 
 // ---------------------------------------------------------------------------
-// Config struct types (legacy config.rs lines ~12-274)
+// Config struct types
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    pub project: String,
     pub server: ServerConfig,
     pub auth: AuthConfig,
     pub storage: StorageConfig,
@@ -163,7 +160,7 @@ pub struct AppAutoScalingAuthConfig {
     pub account_id: String,
 }
 
-/// SigV4 auth settings for the AWS services added after the legacy port (SSM, STS).
+/// SigV4 auth settings shared by SSM and STS.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AwsAuthConfig {
     pub mode: String,
@@ -232,10 +229,6 @@ pub struct MailTlsConfig {
 pub struct S3ServiceConfig {
     pub enabled: bool,
     pub region: String,
-    pub path_style: bool,
-    pub virtual_host_style: bool,
-    pub max_object_bytes: i64,
-    pub multipart: S3MultipartConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -249,21 +242,8 @@ pub struct GcsServiceConfig {
 pub struct DynamoDbServiceConfig {
     pub enabled: bool,
     pub region: String,
-    pub billing_mode: String,
     pub max_item_bytes: i64,
     pub max_tables: i32,
-    pub streams: DynamoDbStreamsConfig,
-    pub ttl: DynamoDbTtlConfig,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DynamoDbStreamsConfig {
-    pub enabled: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DynamoDbTtlConfig {
-    pub scheduler_interval_seconds: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -279,7 +259,6 @@ pub struct BigQueryServiceConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BigQueryQueryConfig {
     pub max_result_rows: i32,
-    pub max_execution_seconds: i32,
     pub default_use_legacy_sql: bool,
 }
 
@@ -294,8 +273,6 @@ pub struct RedshiftServiceConfig {
     pub number_of_nodes: i32,
     pub max_statement_bytes: i64,
     pub backend: RedshiftBackendConfig,
-    pub data_api: RedshiftDataApiConfig,
-    pub sql: RedshiftSqlConfig,
     pub copy_unload: RedshiftCopyUnloadConfig,
     pub tls: RedshiftTlsConfig,
 }
@@ -314,28 +291,10 @@ pub struct RedshiftBackendConfig {
     pub kind: String,
     pub mode: String,
     pub external_dsn: String,
-    pub managed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct RedshiftDataApiConfig {
-    pub enabled: bool,
-    pub max_result_bytes: i64,
-    pub max_result_rows: i32,
-    pub statement_retention_seconds: i32,
-    pub session_retention_seconds: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct RedshiftSqlConfig {
-    pub enable_extended_protocol: bool,
-    pub max_result_rows: i32,
-    pub default_search_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RedshiftCopyUnloadConfig {
-    pub enable_local_s3: bool,
     pub max_input_row_bytes: i64,
 }
 
@@ -363,7 +322,6 @@ pub struct SqsServiceConfig {
     pub default_delay_seconds: i32,
     pub default_message_retention_seconds: i32,
     pub default_receive_wait_time_seconds: i32,
-    pub scheduler_interval_seconds: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -422,24 +380,16 @@ pub struct PubSubServiceConfig {
     pub message_retention_seconds: i32,
     pub max_ack_deadline_seconds: i32,
     pub max_pull_messages: i32,
-    pub pull_wait_timeout_seconds: i32,
     pub enable_rest: bool,
     pub enable_streaming_pull: bool,
-    pub enable_push: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct S3MultipartConfig {
-    pub min_part_bytes: i64,
 }
 
 // ---------------------------------------------------------------------------
-// DefaultConfig (legacy config.rs lines ~275-465)
+// Defaults
 // ---------------------------------------------------------------------------
 
 pub fn default_config() -> Config {
     Config {
-        project: "dev".to_string(),
         server: ServerConfig {
             smtp_port: 11025,
             smtps_port: 0,
@@ -563,12 +513,6 @@ pub fn default_config() -> Config {
             s3: S3ServiceConfig {
                 enabled: true,
                 region: "us-east-1".to_string(),
-                path_style: true,
-                virtual_host_style: false,
-                max_object_bytes: 5 * 1024 * 1024 * 1024,
-                multipart: S3MultipartConfig {
-                    min_part_bytes: 5 * 1024 * 1024,
-                },
             },
             gcs: GcsServiceConfig {
                 enabled: true,
@@ -578,13 +522,8 @@ pub fn default_config() -> Config {
             dynamodb: DynamoDbServiceConfig {
                 enabled: true,
                 region: "us-east-1".to_string(),
-                billing_mode: "PAY_PER_REQUEST".to_string(),
                 max_item_bytes: 400000,
                 max_tables: 256,
-                streams: DynamoDbStreamsConfig { enabled: false },
-                ttl: DynamoDbTtlConfig {
-                    scheduler_interval_seconds: 60,
-                },
             },
             bigquery: BigQueryServiceConfig {
                 enabled: true,
@@ -594,7 +533,6 @@ pub fn default_config() -> Config {
                 max_request_bytes: 10 * 1024 * 1024,
                 query: BigQueryQueryConfig {
                     max_result_rows: 10000,
-                    max_execution_seconds: 30,
                     default_use_legacy_sql: false,
                 },
             },
@@ -611,22 +549,8 @@ pub fn default_config() -> Config {
                     kind: "postgres".to_string(),
                     mode: "managed".to_string(),
                     external_dsn: String::new(),
-                    managed: true,
-                },
-                data_api: RedshiftDataApiConfig {
-                    enabled: true,
-                    max_result_bytes: 500 * 1024 * 1024,
-                    max_result_rows: 10000,
-                    statement_retention_seconds: 86400,
-                    session_retention_seconds: 86400,
-                },
-                sql: RedshiftSqlConfig {
-                    enable_extended_protocol: false,
-                    max_result_rows: 10000,
-                    default_search_path: "public".to_string(),
                 },
                 copy_unload: RedshiftCopyUnloadConfig {
-                    enable_local_s3: true,
                     max_input_row_bytes: 4 * 1024 * 1024,
                 },
                 tls: RedshiftTlsConfig::default(),
@@ -652,7 +576,6 @@ pub fn default_config() -> Config {
                 default_delay_seconds: 0,
                 default_message_retention_seconds: 345600,
                 default_receive_wait_time_seconds: 0,
-                scheduler_interval_seconds: 1,
             },
             pubsub: PubSubServiceConfig {
                 enabled: true,
@@ -663,10 +586,8 @@ pub fn default_config() -> Config {
                 message_retention_seconds: 604800,
                 max_ack_deadline_seconds: 600,
                 max_pull_messages: 1000,
-                pull_wait_timeout_seconds: 1,
                 enable_rest: true,
                 enable_streaming_pull: true,
-                enable_push: false,
             },
             app_auto_scaling: AppAutoScalingServiceConfig {
                 enabled: true,
@@ -702,22 +623,25 @@ impl Default for Config {
 }
 
 // ---------------------------------------------------------------------------
-// LoadConfig (legacy config.rs lines ~466-512) — hand-rolled YAML-ish parser
+// Loader
 // ---------------------------------------------------------------------------
 
-/// Replicates legacy `LoadConfig`. Missing file → default config (NOT an error).
+/// Loads `path` over `default_config()`. A missing file yields the defaults.
 /// Any malformed line / unparsable value → Err.
 pub fn load_config(path: &str) -> io::Result<Config> {
-    let mut cfg = default_config();
-    let file = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(cfg),
-        Err(err) => return Err(io::Error::new(err.kind(), format!("open config: {err}"))),
-    };
+    match fs::File::open(path) {
+        Ok(file) => parse_config(io::BufReader::new(file)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(default_config()),
+        Err(err) => Err(io::Error::new(err.kind(), format!("open config: {err}"))),
+    }
+}
 
+/// Parses config text over `default_config()` (see the module docs for the
+/// accepted subset).
+fn parse_config(reader: impl BufRead) -> io::Result<Config> {
+    let mut cfg = default_config();
     // section is the current key path stack (one entry per indent level).
     let mut section: Vec<String> = Vec::new();
-    let reader = io::BufReader::new(file);
     for line_result in reader.lines() {
         let raw = match line_result {
             Ok(l) => l,
@@ -728,9 +652,7 @@ pub fn load_config(path: &str) -> io::Result<Config> {
             continue;
         }
 
-        // legacy: indent := leadingSpaces(raw) / 2
         let indent = leading_spaces(&raw) / 2;
-        // legacy: key, value, ok := strings.Cut(line, ":")
         let (key, value, ok) = cut(line, ':');
         if !ok {
             return Err(io::Error::new(
@@ -742,20 +664,18 @@ pub fn load_config(path: &str) -> io::Result<Config> {
         let value = value.trim().to_string();
 
         if value.is_empty() {
-            // Section header. legacy: if indent > len(section) → error.
+            // Section header; it may open at most one level deeper.
             if indent > section.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("parse config line {:?}: unexpected indentation", raw),
                 ));
             }
-            // legacy: section = append(section[:indent], key)
             section.truncate(indent);
             section.push(key);
             continue;
         }
 
-        // legacy: path := section[:min(indent, len(section))] + key
         let take = indent.min(section.len());
         let mut path_keys: Vec<String> = section[..take].to_vec();
         path_keys.push(key);
@@ -764,13 +684,12 @@ pub fn load_config(path: &str) -> io::Result<Config> {
     Ok(cfg)
 }
 
-/// legacy `leadingSpaces`: count of leading ' ' (space) characters, byte-wise.
-/// legacy iterates runes but only checks for ' ', so byte iteration is equivalent.
+/// Count of leading ' ' characters (tabs do not indent).
 fn leading_spaces(value: &str) -> usize {
     value.bytes().take_while(|&b| b == b' ').count()
 }
 
-/// legacy `strings.Cut(s, sep)`: split on first occurrence of `sep`.
+/// Split on the first occurrence of `sep`.
 /// Returns (before, after, found). When not found, before = s, after = "".
 fn cut(s: &str, sep: char) -> (&str, &str, bool) {
     match s.find(sep) {
@@ -780,7 +699,7 @@ fn cut(s: &str, sep: char) -> (&str, &str, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// applyConfigValue (legacy config.rs lines ~818-1464) — per-key dispatch
+// Per-key dispatch
 // ---------------------------------------------------------------------------
 
 /// Parse directly into the destination integer type so bounds are checked before
@@ -795,7 +714,7 @@ fn parse_int<T: std::str::FromStr>(field: &str, value: &str) -> io::Result<T> {
     })
 }
 
-/// Replicate legacy strconv.ParseBool: accepts 1,t,T,TRUE,true,True and
+/// Accepts 1,t,T,TRUE,true,True and
 /// 0,f,F,FALSE,false,False. Anything else is an error.
 fn parse_bool(field: &str, value: &str) -> io::Result<bool> {
     match value {
@@ -822,15 +741,21 @@ fn err_non_negative(field: &str) -> io::Error {
     )
 }
 
-/// legacy `strings.Trim(value, "\"")`: strip leading/trailing double-quote chars.
-fn trim_quotes(value: &str) -> String {
-    value.trim_matches('"').to_string()
+/// The value with surrounding whitespace and one pair of surrounding double
+/// quotes removed, so `password: ""` is empty and `region: "us-east-1"` is
+/// `us-east-1` for every key.
+fn unquote(value: &str) -> &str {
+    let value = value.trim();
+    value
+        .strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(value)
 }
 
 pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io::Result<()> {
+    let value = unquote(value);
     let key = path.join(".");
     match key.as_str() {
-        "project" => cfg.project = value.to_string(),
         "server.smtpPort" => cfg.server.smtp_port = parse_int("server.smtpPort", value)?,
         "server.smtpsPort" => cfg.server.smtps_port = parse_int("server.smtpsPort", value)?,
         "server.imapPort" => cfg.server.imap_port = parse_int("server.imapPort", value)?,
@@ -894,32 +819,32 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
         "auth.gcs.mode" => cfg.auth.gcs.mode = value.to_string(),
         "auth.gcs.project" => cfg.auth.gcs.project = value.to_string(),
         "auth.gcs.bearerToken" => cfg.auth.gcs.bearer_token = value.to_string(),
-        "auth.gcs.principals" => cfg.auth.gcs.principals = trim_quotes(value),
+        "auth.gcs.principals" => cfg.auth.gcs.principals = value.to_string(),
         "auth.dynamodb.mode" => cfg.auth.dynamodb.mode = value.to_string(),
         "auth.dynamodb.accessKeyId" => cfg.auth.dynamodb.access_key_id = value.to_string(),
         "auth.dynamodb.secretAccessKey" => cfg.auth.dynamodb.secret_access_key = value.to_string(),
         "auth.bigquery.mode" => cfg.auth.bigquery.mode = value.to_string(),
         "auth.bigquery.project" => cfg.auth.bigquery.project = value.to_string(),
         "auth.bigquery.bearerToken" => cfg.auth.bigquery.bearer_token = value.to_string(),
-        "auth.bigquery.principals" => cfg.auth.bigquery.principals = trim_quotes(value),
+        "auth.bigquery.principals" => cfg.auth.bigquery.principals = value.to_string(),
         "auth.redshift.mode" => cfg.auth.redshift.mode = value.to_string(),
         "auth.redshift.user" => cfg.auth.redshift.user = value.to_string(),
         "auth.redshift.password" => cfg.auth.redshift.password = value.to_string(),
         "auth.redshift.accessKeyId" => cfg.auth.redshift.access_key_id = value.to_string(),
         "auth.redshift.secretAccessKey" => cfg.auth.redshift.secret_access_key = value.to_string(),
-        "auth.redshift.accountId" => cfg.auth.redshift.account_id = trim_quotes(value),
+        "auth.redshift.accountId" => cfg.auth.redshift.account_id = value.to_string(),
         "auth.redis.mode" => cfg.auth.redis.mode = value.to_string(),
         "auth.redis.password" => cfg.auth.redis.password = value.to_string(),
         "auth.sqs.mode" => cfg.auth.sqs.mode = value.to_string(),
         "auth.sqs.accessKeyId" => cfg.auth.sqs.access_key_id = value.to_string(),
         "auth.sqs.secretAccessKey" => cfg.auth.sqs.secret_access_key = value.to_string(),
-        "auth.sqs.accountId" => cfg.auth.sqs.account_id = trim_quotes(value),
+        "auth.sqs.accountId" => cfg.auth.sqs.account_id = value.to_string(),
         "auth.pubsub.mode" => cfg.auth.pubsub.mode = value.to_string(),
         "auth.pubsub.projectID" | "auth.pubsub.projectId" => {
             cfg.auth.pubsub.project_id = value.to_string()
         }
         "auth.pubsub.bearerToken" => cfg.auth.pubsub.bearer_token = value.to_string(),
-        "auth.pubsub.principals" => cfg.auth.pubsub.principals = trim_quotes(value),
+        "auth.pubsub.principals" => cfg.auth.pubsub.principals = value.to_string(),
         "auth.appAutoScaling.mode" => cfg.auth.app_auto_scaling.mode = value.to_string(),
         "auth.appAutoScaling.accessKeyId" => {
             cfg.auth.app_auto_scaling.access_key_id = value.to_string()
@@ -927,21 +852,19 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
         "auth.appAutoScaling.secretAccessKey" => {
             cfg.auth.app_auto_scaling.secret_access_key = value.to_string()
         }
-        "auth.appAutoScaling.accountId" => {
-            cfg.auth.app_auto_scaling.account_id = trim_quotes(value)
-        }
+        "auth.appAutoScaling.accountId" => cfg.auth.app_auto_scaling.account_id = value.to_string(),
         "auth.ssm.mode" => cfg.auth.ssm.mode = value.to_string(),
         "auth.ssm.accessKeyId" => cfg.auth.ssm.access_key_id = value.to_string(),
         "auth.ssm.secretAccessKey" => cfg.auth.ssm.secret_access_key = value.to_string(),
-        "auth.ssm.accountId" => cfg.auth.ssm.account_id = trim_quotes(value),
+        "auth.ssm.accountId" => cfg.auth.ssm.account_id = value.to_string(),
         "auth.sts.mode" => cfg.auth.sts.mode = value.to_string(),
         "auth.sts.accessKeyId" => cfg.auth.sts.access_key_id = value.to_string(),
         "auth.sts.secretAccessKey" => cfg.auth.sts.secret_access_key = value.to_string(),
-        "auth.sts.accountId" => cfg.auth.sts.account_id = trim_quotes(value),
+        "auth.sts.accountId" => cfg.auth.sts.account_id = value.to_string(),
         "auth.lambda.mode" => cfg.auth.lambda.mode = value.to_string(),
         "auth.lambda.accessKeyId" => cfg.auth.lambda.access_key_id = value.to_string(),
         "auth.lambda.secretAccessKey" => cfg.auth.lambda.secret_access_key = value.to_string(),
-        "auth.lambda.accountId" => cfg.auth.lambda.account_id = trim_quotes(value),
+        "auth.lambda.accountId" => cfg.auth.lambda.account_id = value.to_string(),
         "auth.cloudRun.mode" => cfg.auth.cloud_run.mode = value.to_string(),
         "auth.cloudRun.bearerToken" => cfg.auth.cloud_run.bearer_token = value.to_string(),
         "storage.path" => cfg.storage.path = value.to_string(),
@@ -959,10 +882,10 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
             cfg.services.mail.tls.enabled = parse_bool("services.mail.tls.enabled", value)?
         }
         "services.mail.tls.certFile" => {
-            cfg.services.mail.tls.cert_file = trim_quotes(value);
+            cfg.services.mail.tls.cert_file = value.to_string();
         }
         "services.mail.tls.keyFile" => {
-            cfg.services.mail.tls.key_file = trim_quotes(value);
+            cfg.services.mail.tls.key_file = value.to_string();
         }
         "services.mail.tls.require" => {
             cfg.services.mail.tls.require = parse_bool("services.mail.tls.require", value)?
@@ -971,26 +894,6 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
             cfg.services.s3.enabled = parse_bool("services.s3.enabled", value)?
         }
         "services.s3.region" => cfg.services.s3.region = value.to_string(),
-        "services.s3.pathStyle" => {
-            cfg.services.s3.path_style = parse_bool("services.s3.pathStyle", value)?
-        }
-        "services.s3.virtualHostStyle" => {
-            cfg.services.s3.virtual_host_style = parse_bool("services.s3.virtualHostStyle", value)?
-        }
-        "services.s3.maxObjectBytes" => {
-            let n = parse_int("services.s3.maxObjectBytes", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.s3.maxObjectBytes"));
-            }
-            cfg.services.s3.max_object_bytes = n;
-        }
-        "services.s3.multipart.minPartBytes" => {
-            let n = parse_int("services.s3.multipart.minPartBytes", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.s3.multipart.minPartBytes"));
-            }
-            cfg.services.s3.multipart.min_part_bytes = n;
-        }
         "services.gcs.enabled" => {
             cfg.services.gcs.enabled = parse_bool("services.gcs.enabled", value)?
         }
@@ -1000,7 +903,6 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
             cfg.services.dynamodb.enabled = parse_bool("services.dynamodb.enabled", value)?
         }
         "services.dynamodb.region" => cfg.services.dynamodb.region = value.to_string(),
-        "services.dynamodb.billingMode" => cfg.services.dynamodb.billing_mode = value.to_string(),
         "services.dynamodb.maxItemBytes" => {
             let n = parse_int("services.dynamodb.maxItemBytes", value)?;
             if n <= 0 {
@@ -1014,19 +916,6 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
                 return Err(err_positive("services.dynamodb.maxTables"));
             }
             cfg.services.dynamodb.max_tables = n;
-        }
-        "services.dynamodb.streams.enabled" => {
-            cfg.services.dynamodb.streams.enabled =
-                parse_bool("services.dynamodb.streams.enabled", value)?
-        }
-        "services.dynamodb.ttl.schedulerIntervalSeconds" => {
-            let n = parse_int("services.dynamodb.ttl.schedulerIntervalSeconds", value)?;
-            if n <= 0 {
-                return Err(err_positive(
-                    "services.dynamodb.ttl.schedulerIntervalSeconds",
-                ));
-            }
-            cfg.services.dynamodb.ttl.scheduler_interval_seconds = n;
         }
         "services.bigquery.enabled" => {
             cfg.services.bigquery.enabled = parse_bool("services.bigquery.enabled", value)?
@@ -1053,13 +942,6 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
                 return Err(err_positive("services.bigquery.query.maxResultRows"));
             }
             cfg.services.bigquery.query.max_result_rows = n;
-        }
-        "services.bigquery.query.maxExecutionSeconds" => {
-            let n = parse_int("services.bigquery.query.maxExecutionSeconds", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.bigquery.query.maxExecutionSeconds"));
-            }
-            cfg.services.bigquery.query.max_execution_seconds = n;
         }
         "services.bigquery.query.defaultUseLegacySql" => {
             cfg.services.bigquery.query.default_use_legacy_sql =
@@ -1097,72 +979,10 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
         | "services.redshift.backend.postgresDSN" => {
             cfg.services.redshift.backend.external_dsn = value.to_string()
         }
-        "services.redshift.backend.managed" => {
-            cfg.services.redshift.backend.managed =
-                parse_bool("services.redshift.backend.managed", value)?
-        }
-        "services.redshift.dataApi.enabled" | "services.redshift.dataAPI.enabled" => {
-            cfg.services.redshift.data_api.enabled =
-                parse_bool("services.redshift.dataApi.enabled", value)?
-        }
-        "services.redshift.dataApi.maxResultBytes" | "services.redshift.dataAPI.maxResultBytes" => {
-            let n = parse_int("services.redshift.dataApi.maxResultBytes", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.redshift.dataApi.maxResultBytes"));
-            }
-            cfg.services.redshift.data_api.max_result_bytes = n;
-        }
-        "services.redshift.dataApi.maxResultRows" | "services.redshift.dataAPI.maxResultRows" => {
-            let n = parse_int("services.redshift.dataApi.maxResultRows", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.redshift.dataApi.maxResultRows"));
-            }
-            cfg.services.redshift.data_api.max_result_rows = n;
-        }
-        "services.redshift.dataApi.statementRetentionSeconds"
-        | "services.redshift.dataAPI.statementRetentionSeconds" => {
-            let n = parse_int("services.redshift.dataApi.statementRetentionSeconds", value)?;
-            if n <= 0 {
-                return Err(err_positive(
-                    "services.redshift.dataApi.statementRetentionSeconds",
-                ));
-            }
-            cfg.services.redshift.data_api.statement_retention_seconds = n;
-        }
-        "services.redshift.dataApi.sessionRetentionSeconds"
-        | "services.redshift.dataAPI.sessionRetentionSeconds" => {
-            let n = parse_int("services.redshift.dataApi.sessionRetentionSeconds", value)?;
-            if n <= 0 {
-                return Err(err_positive(
-                    "services.redshift.dataApi.sessionRetentionSeconds",
-                ));
-            }
-            cfg.services.redshift.data_api.session_retention_seconds = n;
-        }
-        "services.redshift.sql.enableExtendedProtocol" => {
-            cfg.services.redshift.sql.enable_extended_protocol =
-                parse_bool("services.redshift.sql.enableExtendedProtocol", value)?
-        }
-        "services.redshift.sql.maxResultRows" => {
-            let n = parse_int("services.redshift.sql.maxResultRows", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.redshift.sql.maxResultRows"));
-            }
-            cfg.services.redshift.sql.max_result_rows = n;
-        }
-        "services.redshift.sql.defaultSearchPath" => {
-            cfg.services.redshift.sql.default_search_path = value.to_string()
-        }
-        "services.redshift.tls.certFile" => {
-            cfg.services.redshift.tls.cert_file = trim_quotes(value)
-        }
-        "services.redshift.tls.keyFile" => cfg.services.redshift.tls.key_file = trim_quotes(value),
+        "services.redshift.tls.certFile" => cfg.services.redshift.tls.cert_file = value.to_string(),
+        "services.redshift.tls.keyFile" => cfg.services.redshift.tls.key_file = value.to_string(),
         "services.redshift.tls.require" => {
             cfg.services.redshift.tls.require = parse_bool("services.redshift.tls.require", value)?
-        }
-        "services.redshift.copyUnload.enableLocalS3" => {
-            cfg.services.redshift.copy_unload.enable_local_s3 =
-                parse_bool("services.redshift.copyUnload.enableLocalS3", value)?
         }
         "services.redshift.copyUnload.maxInputRowBytes" => {
             let n = parse_int("services.redshift.copyUnload.maxInputRowBytes", value)?;
@@ -1182,7 +1002,7 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
             cfg.services.redis.external_url = value.to_string()
         }
         "services.redis.externalTlsCaFile" => {
-            cfg.services.redis.external_tls_ca_file = trim_quotes(value)
+            cfg.services.redis.external_tls_ca_file = value.to_string()
         }
         "services.redis.dataDir" => cfg.services.redis.data_dir = value.to_string(),
         "services.redis.maxMemoryMB" => {
@@ -1253,13 +1073,6 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
             }
             cfg.services.sqs.default_receive_wait_time_seconds = n;
         }
-        "services.sqs.schedulerIntervalSeconds" => {
-            let n = parse_int("services.sqs.schedulerIntervalSeconds", value)?;
-            if n <= 0 {
-                return Err(err_positive("services.sqs.schedulerIntervalSeconds"));
-            }
-            cfg.services.sqs.scheduler_interval_seconds = n;
-        }
         "services.pubsub.enabled" => {
             cfg.services.pubsub.enabled = parse_bool("services.pubsub.enabled", value)?
         }
@@ -1296,22 +1109,12 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
             }
             cfg.services.pubsub.max_pull_messages = n;
         }
-        "services.pubsub.pullWaitTimeoutSeconds" => {
-            let n = parse_int("services.pubsub.pullWaitTimeoutSeconds", value)?;
-            if n < 0 {
-                return Err(err_non_negative("services.pubsub.pullWaitTimeoutSeconds"));
-            }
-            cfg.services.pubsub.pull_wait_timeout_seconds = n;
-        }
         "services.pubsub.enableREST" => {
             cfg.services.pubsub.enable_rest = parse_bool("services.pubsub.enableREST", value)?
         }
         "services.pubsub.enableStreamingPull" => {
             cfg.services.pubsub.enable_streaming_pull =
                 parse_bool("services.pubsub.enableStreamingPull", value)?
-        }
-        "services.pubsub.enablePush" => {
-            cfg.services.pubsub.enable_push = parse_bool("services.pubsub.enablePush", value)?
         }
         "services.appAutoScaling.enabled" => {
             cfg.services.app_auto_scaling.enabled =
@@ -1363,18 +1166,19 @@ pub fn apply_config_value(cfg: &mut Config, path: &[String], value: &str) -> io:
         "services.cloudRun.docker" => {
             cfg.services.cloud_run.docker = parse_bool("services.cloudRun.docker", value)?
         }
-        // legacy default: unknown key → silently ignored (return nil).
+        // Unknown keys are ignored so older or newer config files still load.
         _ => {}
     }
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
-// Config helpers (ported from internal/app/daemon.rs)
+// Effective settings derived from Config. The service tasks and the YAML
+// writer both call these, so each rule has one definition.
 // ---------------------------------------------------------------------------
 
-/// legacy `defaultString(value, fallback)`.
-fn default_string(value: &str, fallback: &str) -> String {
+/// `value`, or `fallback` when `value` is empty.
+pub(crate) fn default_string(value: &str, fallback: &str) -> String {
     if value.is_empty() {
         fallback.to_string()
     } else {
@@ -1382,13 +1186,14 @@ fn default_string(value: &str, fallback: &str) -> String {
     }
 }
 
-/// legacy `redshiftBackendKind`: strings.ToLower(defaultString(Kind, "postgres")).
-fn redshift_backend_kind(b: &RedshiftBackendConfig) -> String {
+/// Lowercased `backend.kind`, defaulting to `postgres`.
+pub(crate) fn redshift_backend_kind(b: &RedshiftBackendConfig) -> String {
     default_string(&b.kind, "postgres").to_lowercase()
 }
 
-/// legacy `redshiftBackendMode`.
-fn redshift_backend_mode(b: &RedshiftBackendConfig) -> String {
+/// Lowercased `backend.mode` when set; otherwise `external` when a DSN is set,
+/// `memory` for the memory kind, and `managed` for PostgreSQL.
+pub(crate) fn redshift_backend_mode(b: &RedshiftBackendConfig) -> String {
     let mode = b.mode.trim().to_lowercase();
     if !mode.is_empty() {
         return mode;
@@ -1402,8 +1207,9 @@ fn redshift_backend_mode(b: &RedshiftBackendConfig) -> String {
     "managed".to_string()
 }
 
-/// legacy `redisMode`.
-fn redis_mode(r: &RedisServiceConfig) -> String {
+/// Lowercased `mode` when set; otherwise `external` when an external URL is
+/// set, else `managed`.
+pub(crate) fn redis_mode(r: &RedisServiceConfig) -> String {
     let mode = r.mode.trim().to_lowercase();
     if !mode.is_empty() {
         return mode;
@@ -1476,10 +1282,21 @@ pub(crate) fn pubsub_message_data_dir(cfg: &Config) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// defaultConfigYAML (legacy config.rs lines ~638-807) — BYTE-IDENTICAL OUTPUT
+// Writer
 // ---------------------------------------------------------------------------
 
-/// Format a legacy-`%t` bool: "true" / "false".
+/// A string value as written to the file: empty strings become `""` so they
+/// are not read back as section headers. (`accountId` lines quote their value
+/// in the template instead.)
+fn yaml_str(value: &str) -> &str {
+    if value.is_empty() {
+        "\"\""
+    } else {
+        value
+    }
+}
+
+/// "true" / "false".
 fn fmt_bool(b: bool) -> &'static str {
     if b {
         "true"
@@ -1550,9 +1367,9 @@ fn lambda_optional_lines(l: &LambdaServiceConfig) -> String {
     .collect()
 }
 
-/// Replicate legacy `defaultConfigYAML(cfg)`. The output MUST be byte-identical to
-/// the legacy version — same comments (none), spacing, ordering, formatting. This
-/// string is written verbatim to `.devcloud/config.yaml` by `init`.
+/// The file `init` writes verbatim to `.devcloud/config.yaml` on a new
+/// workspace. It must load back through `load_config` to the same settings
+/// (tested), and README "Configuration" shows it for `default_config()`.
 pub fn default_config_yaml(cfg: &Config) -> String {
     let s = &cfg.server;
     let a = &cfg.auth;
@@ -1560,11 +1377,8 @@ pub fn default_config_yaml(cfg: &Config) -> String {
     let rs = &sv.redshift;
     let redis = &sv.redis;
 
-    // Mirrors the legacy Sprintf argument list exactly.
     format!(
         concat!(
-            "project: {project}\n",
-            "\n",
             "server:\n",
             "  smtpPort: {smtp_port}\n",
             "  imapPort: {imap_port}\n",
@@ -1667,11 +1481,6 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "  s3:\n",
             "    enabled: {s3_enabled}\n",
             "    region: {s3_region}\n",
-            "    pathStyle: {s3_path_style}\n",
-            "    virtualHostStyle: {s3_virtual_host_style}\n",
-            "    maxObjectBytes: {s3_max_object_bytes}\n",
-            "    multipart:\n",
-            "      minPartBytes: {s3_min_part_bytes}\n",
             "  gcs:\n",
             "    enabled: {gcs_enabled}\n",
             "    project: {gcs_project}\n",
@@ -1679,13 +1488,8 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "  dynamodb:\n",
             "    enabled: {ddb_enabled}\n",
             "    region: {ddb_region}\n",
-            "    billingMode: {ddb_billing_mode}\n",
             "    maxItemBytes: {ddb_max_item_bytes}\n",
             "    maxTables: {ddb_max_tables}\n",
-            "    streams:\n",
-            "      enabled: {ddb_streams_enabled}\n",
-            "    ttl:\n",
-            "      schedulerIntervalSeconds: {ddb_ttl_scheduler}\n",
             "  bigquery:\n",
             "    enabled: {bq_enabled}\n",
             "    project: {bq_project}\n",
@@ -1694,7 +1498,6 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "    maxRequestBytes: {bq_max_request_bytes}\n",
             "    query:\n",
             "      maxResultRows: {bq_query_max_result_rows}\n",
-            "      maxExecutionSeconds: {bq_query_max_execution_seconds}\n",
             "      defaultUseLegacySql: {bq_query_default_use_legacy_sql}\n",
             "  redshift:\n",
             "    enabled: {rs_enabled}\n",
@@ -1709,19 +1512,7 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "      kind: {rs_backend_kind}\n",
             "      mode: {rs_backend_mode}\n",
             "      externalDsn: {rs_backend_external_dsn}\n",
-            "      managed: {rs_backend_managed}\n",
-            "    dataApi:\n",
-            "      enabled: {rs_dataapi_enabled}\n",
-            "      maxResultBytes: {rs_dataapi_max_result_bytes}\n",
-            "      maxResultRows: {rs_dataapi_max_result_rows}\n",
-            "      statementRetentionSeconds: {rs_dataapi_statement_retention}\n",
-            "      sessionRetentionSeconds: {rs_dataapi_session_retention}\n",
-            "    sql:\n",
-            "      enableExtendedProtocol: {rs_sql_extended_protocol}\n",
-            "      maxResultRows: {rs_sql_max_result_rows}\n",
-            "      defaultSearchPath: {rs_sql_default_search_path}\n",
             "    copyUnload:\n",
-            "      enableLocalS3: {rs_copy_enable_local_s3}\n",
             "      maxInputRowBytes: {rs_copy_max_input_row_bytes}\n",
             "  redis:\n",
             "    enabled: {redis_enabled}\n",
@@ -1743,7 +1534,6 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "    defaultDelaySeconds: {sqs_default_delay}\n",
             "    defaultMessageRetentionSeconds: {sqs_default_message_retention}\n",
             "    defaultReceiveWaitTimeSeconds: {sqs_default_receive_wait}\n",
-            "    schedulerIntervalSeconds: {sqs_scheduler_interval}\n",
             "  pubsub:\n",
             "    enabled: {pubsub_enabled}\n",
             "    project: {pubsub_project}\n",
@@ -1753,10 +1543,8 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "    messageRetentionSeconds: {pubsub_message_retention}\n",
             "    maxAckDeadlineSeconds: {pubsub_max_ack_deadline}\n",
             "    maxPullMessages: {pubsub_max_pull_messages}\n",
-            "    pullWaitTimeoutSeconds: {pubsub_pull_wait_timeout}\n",
             "    enableREST: {pubsub_enable_rest}\n",
             "    enableStreamingPull: {pubsub_enable_streaming_pull}\n",
-            "    enablePush: {pubsub_enable_push}\n",
             "  appAutoScaling:\n",
             "    enabled: {aas_enabled}\n",
             "    region: {aas_region}\n",
@@ -1776,7 +1564,6 @@ pub fn default_config_yaml(cfg: &Config) -> String {
             "    region: {cloud_run_region}\n",
             "    docker: {cloud_run_docker}\n",
         ),
-        project = cfg.project,
         smtp_port = s.smtp_port,
         imap_port = s.imap_port,
         pop3_port = s.pop3_port,
@@ -1802,119 +1589,101 @@ pub fn default_config_yaml(cfg: &Config) -> String {
         sts_port = s.sts_port,
         lambda_port = s.lambda_port,
         cloud_run_port = s.cloud_run_port,
-        smtp_mode = a.smtp.mode,
-        smtp_user = a.smtp.username,
-        smtp_password = a.smtp.password,
+        smtp_mode = yaml_str(&a.smtp.mode),
+        smtp_user = yaml_str(&a.smtp.username),
+        smtp_password = yaml_str(&a.smtp.password),
         smtp_accounts = if a.smtp.accounts.is_empty() {
             String::new()
         } else {
             format!("    accounts: {}\n", a.smtp.accounts)
         },
-        s3_auth_mode = a.s3.mode,
-        s3_access_key_id = a.s3.access_key_id,
-        s3_secret_access_key = a.s3.secret_access_key,
-        gcs_auth_mode = a.gcs.mode,
-        gcs_auth_project = a.gcs.project,
-        ddb_auth_mode = a.dynamodb.mode,
-        ddb_access_key_id = a.dynamodb.access_key_id,
-        ddb_secret_access_key = a.dynamodb.secret_access_key,
-        bq_auth_mode = a.bigquery.mode,
-        bq_auth_project = a.bigquery.project,
-        bq_bearer_token = a.bigquery.bearer_token,
-        rs_auth_mode = a.redshift.mode,
-        rs_auth_user = a.redshift.user,
-        rs_auth_password = a.redshift.password,
-        rs_access_key_id = a.redshift.access_key_id,
-        rs_secret_access_key = a.redshift.secret_access_key,
+        s3_auth_mode = yaml_str(&a.s3.mode),
+        s3_access_key_id = yaml_str(&a.s3.access_key_id),
+        s3_secret_access_key = yaml_str(&a.s3.secret_access_key),
+        gcs_auth_mode = yaml_str(&a.gcs.mode),
+        gcs_auth_project = yaml_str(&a.gcs.project),
+        ddb_auth_mode = yaml_str(&a.dynamodb.mode),
+        ddb_access_key_id = yaml_str(&a.dynamodb.access_key_id),
+        ddb_secret_access_key = yaml_str(&a.dynamodb.secret_access_key),
+        bq_auth_mode = yaml_str(&a.bigquery.mode),
+        bq_auth_project = yaml_str(&a.bigquery.project),
+        bq_bearer_token = yaml_str(&a.bigquery.bearer_token),
+        rs_auth_mode = yaml_str(&a.redshift.mode),
+        rs_auth_user = yaml_str(&a.redshift.user),
+        rs_auth_password = yaml_str(&a.redshift.password),
+        rs_access_key_id = yaml_str(&a.redshift.access_key_id),
+        rs_secret_access_key = yaml_str(&a.redshift.secret_access_key),
         rs_account_id = a.redshift.account_id,
-        redis_auth_mode = a.redis.mode,
-        redis_auth_password = a.redis.password,
-        sqs_auth_mode = a.sqs.mode,
-        sqs_access_key_id = a.sqs.access_key_id,
-        sqs_secret_access_key = a.sqs.secret_access_key,
+        redis_auth_mode = yaml_str(&a.redis.mode),
+        redis_auth_password = yaml_str(&a.redis.password),
+        sqs_auth_mode = yaml_str(&a.sqs.mode),
+        sqs_access_key_id = yaml_str(&a.sqs.access_key_id),
+        sqs_secret_access_key = yaml_str(&a.sqs.secret_access_key),
         sqs_account_id = a.sqs.account_id,
-        pubsub_auth_mode = a.pubsub.mode,
-        pubsub_project_id = a.pubsub.project_id,
-        pubsub_bearer_token = a.pubsub.bearer_token,
-        aas_auth_mode = a.app_auto_scaling.mode,
-        aas_access_key_id = a.app_auto_scaling.access_key_id,
-        aas_secret_access_key = a.app_auto_scaling.secret_access_key,
+        pubsub_auth_mode = yaml_str(&a.pubsub.mode),
+        pubsub_project_id = yaml_str(&a.pubsub.project_id),
+        pubsub_bearer_token = yaml_str(&a.pubsub.bearer_token),
+        aas_auth_mode = yaml_str(&a.app_auto_scaling.mode),
+        aas_access_key_id = yaml_str(&a.app_auto_scaling.access_key_id),
+        aas_secret_access_key = yaml_str(&a.app_auto_scaling.secret_access_key),
         aas_account_id = a.app_auto_scaling.account_id,
-        ssm_auth_mode = a.ssm.mode,
-        ssm_access_key_id = a.ssm.access_key_id,
-        ssm_secret_access_key = a.ssm.secret_access_key,
+        ssm_auth_mode = yaml_str(&a.ssm.mode),
+        ssm_access_key_id = yaml_str(&a.ssm.access_key_id),
+        ssm_secret_access_key = yaml_str(&a.ssm.secret_access_key),
         ssm_account_id = a.ssm.account_id,
-        sts_auth_mode = a.sts.mode,
-        sts_access_key_id = a.sts.access_key_id,
-        sts_secret_access_key = a.sts.secret_access_key,
+        sts_auth_mode = yaml_str(&a.sts.mode),
+        sts_access_key_id = yaml_str(&a.sts.access_key_id),
+        sts_secret_access_key = yaml_str(&a.sts.secret_access_key),
         sts_account_id = a.sts.account_id,
-        lambda_auth_mode = a.lambda.mode,
-        lambda_access_key_id = a.lambda.access_key_id,
-        lambda_secret_access_key = a.lambda.secret_access_key,
+        lambda_auth_mode = yaml_str(&a.lambda.mode),
+        lambda_access_key_id = yaml_str(&a.lambda.access_key_id),
+        lambda_secret_access_key = yaml_str(&a.lambda.secret_access_key),
         lambda_account_id = a.lambda.account_id,
-        cloud_run_auth_mode = a.cloud_run.mode,
-        cloud_run_bearer_token = a.cloud_run.bearer_token,
-        storage_path = cfg.storage.path,
+        cloud_run_auth_mode = yaml_str(&a.cloud_run.mode),
+        cloud_run_bearer_token = yaml_str(&a.cloud_run.bearer_token),
+        storage_path = yaml_str(&cfg.storage.path),
         mail_enabled = fmt_bool(sv.mail.enabled),
         mail_max_message_bytes = sv.mail.max_message_bytes,
         mail_tls_optional = mail_tls_optional_lines(&sv.mail.tls),
         s3_enabled = fmt_bool(sv.s3.enabled),
-        s3_region = sv.s3.region,
-        s3_path_style = fmt_bool(sv.s3.path_style),
-        s3_virtual_host_style = fmt_bool(sv.s3.virtual_host_style),
-        s3_max_object_bytes = sv.s3.max_object_bytes,
-        s3_min_part_bytes = sv.s3.multipart.min_part_bytes,
+        s3_region = yaml_str(&sv.s3.region),
         gcs_enabled = fmt_bool(sv.gcs.enabled),
-        gcs_project = sv.gcs.project,
-        gcs_location = sv.gcs.location,
+        gcs_project = yaml_str(&sv.gcs.project),
+        gcs_location = yaml_str(&sv.gcs.location),
         ddb_enabled = fmt_bool(sv.dynamodb.enabled),
-        ddb_region = sv.dynamodb.region,
-        ddb_billing_mode = sv.dynamodb.billing_mode,
+        ddb_region = yaml_str(&sv.dynamodb.region),
         ddb_max_item_bytes = sv.dynamodb.max_item_bytes,
         ddb_max_tables = sv.dynamodb.max_tables,
-        ddb_streams_enabled = fmt_bool(sv.dynamodb.streams.enabled),
-        ddb_ttl_scheduler = sv.dynamodb.ttl.scheduler_interval_seconds,
         bq_enabled = fmt_bool(sv.bigquery.enabled),
-        bq_project = sv.bigquery.project,
-        bq_location = sv.bigquery.location,
+        bq_project = yaml_str(&sv.bigquery.project),
+        bq_location = yaml_str(&sv.bigquery.location),
         bq_max_rows_per_table = sv.bigquery.max_rows_per_table,
         bq_max_request_bytes = sv.bigquery.max_request_bytes,
         bq_query_max_result_rows = sv.bigquery.query.max_result_rows,
-        bq_query_max_execution_seconds = sv.bigquery.query.max_execution_seconds,
         bq_query_default_use_legacy_sql = fmt_bool(sv.bigquery.query.default_use_legacy_sql),
         rs_enabled = fmt_bool(rs.enabled),
-        rs_region = rs.region,
-        rs_cluster_identifier = rs.cluster_identifier,
-        rs_database = rs.database,
+        rs_region = yaml_str(&rs.region),
+        rs_cluster_identifier = yaml_str(&rs.cluster_identifier),
+        rs_database = yaml_str(&rs.database),
         rs_data_dir = default_string(&rs.data_dir, "redshift"),
-        rs_node_type = rs.node_type,
+        rs_node_type = yaml_str(&rs.node_type),
         rs_number_of_nodes = rs.number_of_nodes,
         rs_max_statement_bytes = rs.max_statement_bytes,
         rs_backend_kind = redshift_backend_kind(&rs.backend),
         rs_backend_mode = redshift_backend_mode(&rs.backend),
-        rs_backend_external_dsn = rs.backend.external_dsn,
-        rs_backend_managed = fmt_bool(redshift_backend_mode(&rs.backend) == "managed"),
-        rs_dataapi_enabled = fmt_bool(rs.data_api.enabled),
-        rs_dataapi_max_result_bytes = rs.data_api.max_result_bytes,
-        rs_dataapi_max_result_rows = rs.data_api.max_result_rows,
-        rs_dataapi_statement_retention = rs.data_api.statement_retention_seconds,
-        rs_dataapi_session_retention = rs.data_api.session_retention_seconds,
-        rs_sql_extended_protocol = fmt_bool(rs.sql.enable_extended_protocol),
-        rs_sql_max_result_rows = rs.sql.max_result_rows,
-        rs_sql_default_search_path = rs.sql.default_search_path,
-        rs_copy_enable_local_s3 = fmt_bool(rs.copy_unload.enable_local_s3),
+        rs_backend_external_dsn = yaml_str(&rs.backend.external_dsn),
         rs_copy_max_input_row_bytes = rs.copy_unload.max_input_row_bytes,
         redis_enabled = fmt_bool(redis.enabled),
         redis_mode = redis_mode(redis),
-        redis_binary_path = redis.binary_path,
-        redis_external_url = redis.external_url,
-        redis_external_tls_ca_file = redis.external_tls_ca_file,
+        redis_binary_path = yaml_str(&redis.binary_path),
+        redis_external_url = yaml_str(&redis.external_url),
+        redis_external_tls_ca_file = yaml_str(&redis.external_tls_ca_file),
         redis_data_dir = default_string(&redis.data_dir, "redis"),
         redis_max_memory_mb = redis.max_memory_mb,
         redis_append_only = fmt_bool(redis.append_only),
         sqs_enabled = fmt_bool(sv.sqs.enabled),
-        sqs_region = sv.sqs.region,
-        sqs_queue_url_host = sv.sqs.queue_url_host,
+        sqs_region = yaml_str(&sv.sqs.region),
+        sqs_queue_url_host = yaml_str(&sv.sqs.queue_url_host),
         sqs_max_queues = sv.sqs.max_queues,
         sqs_max_message_bytes = sv.sqs.max_message_bytes,
         sqs_max_receive_batch_size = sv.sqs.max_receive_batch_size,
@@ -1922,19 +1691,16 @@ pub fn default_config_yaml(cfg: &Config) -> String {
         sqs_default_delay = sv.sqs.default_delay_seconds,
         sqs_default_message_retention = sv.sqs.default_message_retention_seconds,
         sqs_default_receive_wait = sv.sqs.default_receive_wait_time_seconds,
-        sqs_scheduler_interval = sv.sqs.scheduler_interval_seconds,
         pubsub_enabled = fmt_bool(sv.pubsub.enabled),
-        pubsub_project = sv.pubsub.project,
+        pubsub_project = yaml_str(&sv.pubsub.project),
         pubsub_data_dir = pubsub_data_dir(cfg),
         pubsub_message_data_dir = pubsub_message_data_dir(cfg),
         pubsub_default_ack_deadline = sv.pubsub.default_ack_deadline_seconds,
         pubsub_message_retention = sv.pubsub.message_retention_seconds,
         pubsub_max_ack_deadline = sv.pubsub.max_ack_deadline_seconds,
         pubsub_max_pull_messages = sv.pubsub.max_pull_messages,
-        pubsub_pull_wait_timeout = sv.pubsub.pull_wait_timeout_seconds,
         pubsub_enable_rest = fmt_bool(sv.pubsub.enable_rest),
         pubsub_enable_streaming_pull = fmt_bool(sv.pubsub.enable_streaming_pull),
-        pubsub_enable_push = fmt_bool(sv.pubsub.enable_push),
         aas_enabled = fmt_bool(sv.app_auto_scaling.enabled),
         aas_region = sv.app_auto_scaling.region,
         ssm_enabled = fmt_bool(sv.ssm.enabled),
@@ -1952,11 +1718,10 @@ pub fn default_config_yaml(cfg: &Config) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// ServiceNames / ApplyServiceSelection (legacy internal/app/services.rs)
+// Service selection for `devcloud up <service ...>`
 // ---------------------------------------------------------------------------
 
-/// Canonical service names → toggle closure target. Order does not matter here;
-/// `service_names` sorts the keys to match legacy `sort.Strings`.
+/// Canonical service names. Order does not matter; `service_names` sorts them.
 const SERVICE_TOGGLES: &[&str] = &[
     "mail",
     "s3",
@@ -1974,7 +1739,7 @@ const SERVICE_TOGGLES: &[&str] = &[
     "cloudrun",
 ];
 
-/// legacy `ServiceNames`: canonical service identifiers, alphabetically sorted.
+/// Canonical service identifiers, alphabetically sorted.
 pub fn service_names() -> Vec<String> {
     let mut names: Vec<String> = SERVICE_TOGGLES.iter().map(|s| s.to_string()).collect();
     names.sort();
@@ -2002,7 +1767,7 @@ fn set_service_enabled(cfg: &mut Config, name: &str, v: bool) {
     }
 }
 
-/// legacy `serviceAliases`: user-facing names (lowercase) → canonical key.
+/// User-facing names (lowercase) → canonical key.
 fn service_aliases() -> HashMap<&'static str, &'static str> {
     HashMap::from([
         ("mail", "mail"),
@@ -2034,9 +1799,8 @@ fn service_aliases() -> HashMap<&'static str, &'static str> {
     ])
 }
 
-/// legacy `ApplyServiceSelection`. Returns a copy of cfg with only the named
-/// services enabled. Empty/blank selection leaves cfg unchanged. Unknown name
-/// → Err (matching legacy error text format).
+/// Returns a copy of cfg with only the named services enabled. Empty/blank
+/// selection leaves cfg unchanged. Unknown name → Err.
 pub fn apply_service_selection(cfg: &Config, selected: &[String]) -> io::Result<Config> {
     if selected.is_empty() {
         return Ok(cfg.clone());
@@ -2081,7 +1845,7 @@ pub fn apply_service_selection(cfg: &Config, selected: &[String]) -> io::Result<
 }
 
 // ---------------------------------------------------------------------------
-// Tests — YAML byte-compat + parser round-trip
+// Tests — writer/loader round trip and value bounds
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -2122,17 +1886,8 @@ mod tests {
         "server.lambdaPort",
         "server.cloudRunPort",
         "services.dynamodb.maxTables",
-        "services.dynamodb.ttl.schedulerIntervalSeconds",
         "services.bigquery.query.maxResultRows",
-        "services.bigquery.query.maxExecutionSeconds",
         "services.redshift.numberOfNodes",
-        "services.redshift.dataApi.maxResultRows",
-        "services.redshift.dataAPI.maxResultRows",
-        "services.redshift.dataApi.statementRetentionSeconds",
-        "services.redshift.dataAPI.statementRetentionSeconds",
-        "services.redshift.dataApi.sessionRetentionSeconds",
-        "services.redshift.dataAPI.sessionRetentionSeconds",
-        "services.redshift.sql.maxResultRows",
         "services.redis.maxMemoryMB",
         "services.sqs.maxQueues",
         "services.sqs.maxReceiveBatchSize",
@@ -2140,12 +1895,10 @@ mod tests {
         "services.sqs.defaultDelaySeconds",
         "services.sqs.defaultMessageRetentionSeconds",
         "services.sqs.defaultReceiveWaitTimeSeconds",
-        "services.sqs.schedulerIntervalSeconds",
         "services.pubsub.defaultAckDeadlineSeconds",
         "services.pubsub.messageRetentionSeconds",
         "services.pubsub.maxAckDeadlineSeconds",
         "services.pubsub.maxPullMessages",
-        "services.pubsub.pullWaitTimeoutSeconds",
     ];
 
     #[test]
@@ -2200,11 +1953,15 @@ mod tests {
         assert_eq!(cfg.server.smtp_port, 65535);
         apply_config_value(
             &mut cfg,
-            &["services".into(), "s3".into(), "maxObjectBytes".into()],
+            &[
+                "services".into(),
+                "bigquery".into(),
+                "maxRequestBytes".into(),
+            ],
             "5368709120",
         )
         .unwrap();
-        assert_eq!(cfg.services.s3.max_object_bytes, 5_368_709_120);
+        assert_eq!(cfg.services.bigquery.max_request_bytes, 5_368_709_120);
         apply_config_value(
             &mut cfg,
             &[
@@ -2218,17 +1975,57 @@ mod tests {
         assert_eq!(cfg.services.sqs.default_delay_seconds, 0);
     }
 
+    /// Every key reads `""` as empty and drops one surrounding pair of quotes;
+    /// `up` and the YAML writer then see the same Redis mode.
+    #[test]
+    fn quoted_values_are_unquoted_for_every_key() {
+        let yaml = "auth:\n  redis:\n    password: \"\"\n  sqs:\n    accountId: \"000000000000\"\nservices:\n  s3:\n    region: \"eu-west-1\"\n  sqs:\n    maxQueues: \"12\"\n  redis:\n    mode: \"\"\n    externalUrl: \"\"\n";
+        let cfg = parse_config(yaml.as_bytes()).unwrap();
+        assert_eq!(cfg.auth.redis.password, "");
+        assert_eq!(cfg.auth.sqs.account_id, "000000000000");
+        assert_eq!(cfg.services.s3.region, "eu-west-1");
+        assert_eq!(cfg.services.sqs.max_queues, 12);
+        assert_eq!(redis_mode(&cfg.services.redis), "managed");
+
+        let cfg = parse_config(
+            "services:\n  redis:\n    mode: \"\"\n    externalUrl: \"redis://127.0.0.1:6379\"\n"
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(cfg.services.redis.external_url, "redis://127.0.0.1:6379");
+        assert_eq!(redis_mode(&cfg.services.redis), "external");
+    }
+
+    /// README "Configuration" documents the file `devcloud init` writes; keep
+    /// the sample identical so the documented keys and defaults are the real ones.
+    #[test]
+    fn readme_configuration_sample_is_the_default_yaml() {
+        let readme = include_str!("../../README.md");
+        let section = &readme[readme
+            .find("\n## Configuration\n")
+            .expect("README has a Configuration section")..];
+        let start = section
+            .find("```yaml\n")
+            .expect("Configuration has a yaml sample")
+            + 8;
+        let len = section[start..].find("```").expect("yaml sample is closed");
+        assert_eq!(
+            &section[start..start + len],
+            default_config_yaml(&default_config()),
+            "README Configuration sample differs from `devcloud init` output"
+        );
+    }
+
     #[test]
     fn default_yaml_round_trips_through_parser() {
         // The YAML emitted from default config must parse back to the default
-        // config, EXCEPT for the pubsub data dirs: defaultConfigYAML resolves the
+        // config, EXCEPT for the pubsub data dirs: the writer resolves the
         // empty default `data_dir`/`message_data_dir` to their concrete on-disk
-        // paths (Storage.Path joined). Loading that YAML therefore reads those
-        // concrete values back, not "" — this matches legacy defaultConfigYAML +
-        // LoadConfig exactly. Normalize those two fields before comparing.
+        // paths (under `storage.path`), so loading reads those concrete values
+        // back, not "". Normalize those two fields before comparing.
         let cfg = default_config();
         let yaml = default_config_yaml(&cfg);
-        let mut parsed = parse_yaml_in_memory(&yaml).expect("parse default yaml");
+        let mut parsed = parse_config(yaml.as_bytes()).expect("parse default yaml");
         assert_eq!(parsed.services.pubsub.data_dir, ".devcloud/data/pubsub");
         assert_eq!(
             parsed.services.pubsub.message_data_dir,
@@ -2245,7 +2042,7 @@ mod tests {
         cfg.services.redis.mode = "external".into();
         cfg.services.redis.external_url = "rediss://localhost:6380/3".into();
         cfg.services.redis.external_tls_ca_file = "certs/redis-ca.pem".into();
-        let parsed = parse_yaml_in_memory(&default_config_yaml(&cfg)).unwrap();
+        let parsed = parse_config(default_config_yaml(&cfg).as_bytes()).unwrap();
         assert_eq!(parsed.services.redis, cfg.services.redis);
     }
 
@@ -2257,7 +2054,7 @@ mod tests {
         cfg.auth.smtp.accounts = r#"[{"username":"alice","password":"local:password","address":"alice@example.test","allowedSenders":["billing@example.test"]}]"#.into();
         let yaml = default_config_yaml(&cfg);
         assert_eq!(
-            parse_yaml_in_memory(&yaml).unwrap().auth.smtp,
+            parse_config(yaml.as_bytes()).unwrap().auth.smtp,
             cfg.auth.smtp
         );
     }
@@ -2281,7 +2078,7 @@ mod tests {
         cfg.services.mail.tls.require = true;
 
         let yaml = default_config_yaml(&cfg);
-        let parsed = parse_yaml_in_memory(&yaml).expect("parse mail yaml");
+        let parsed = parse_config(yaml.as_bytes()).expect("parse mail yaml");
         assert_eq!(parsed.server.smtps_port, 11465);
         assert_eq!(parsed.server.imap_port, 11143);
         assert_eq!(parsed.server.imaps_port, 11993);
@@ -2306,14 +2103,14 @@ mod tests {
         assert!(yaml.contains(
             "  lambda:\n    enabled: true\n    region: us-east-1\n    functionAccessKeyId: AKIDLOCAL\n    functionSecretAccessKey: local-secret\n    optDir: /srv/lambda-opt\n    idleTimeoutSeconds: 0\n    docker: true\n    dockerNetwork: app_default\n    urlAuthMode: strict\n    logInvocations: true\n  cloudRun:\n"
         ));
-        let parsed = parse_yaml_in_memory(&yaml).expect("parse yaml");
+        let parsed = parse_config(yaml.as_bytes()).expect("parse yaml");
         assert_eq!(parsed.services.lambda, cfg.services.lambda);
     }
 
     #[test]
     fn default_yaml_first_and_last_lines() {
         let yaml = default_config_yaml(&default_config());
-        assert!(yaml.starts_with("project: dev\n\nserver:\n"));
+        assert!(yaml.starts_with("server:\n  smtpPort: 11025\n"));
         assert!(yaml.ends_with(
             "  cloudRun:\n    enabled: true\n    project: devcloud\n    region: us-central1\n    docker: false\n"
         ));
@@ -2321,24 +2118,24 @@ mod tests {
 
     #[test]
     fn bigquery_storage_port_round_trips_and_defaults_on_old_configs() {
-        let mut cfg = parse_yaml_in_memory("server:\n  bigqueryPort: 29050\n").unwrap();
+        let mut cfg = parse_config("server:\n  bigqueryPort: 29050\n".as_bytes()).unwrap();
         assert_eq!(cfg.server.bigquery_storage_port, 19051);
         cfg.server.bigquery_storage_port = 29051;
-        let parsed = parse_yaml_in_memory(&default_config_yaml(&cfg)).unwrap();
+        let parsed = parse_config(default_config_yaml(&cfg).as_bytes()).unwrap();
         assert_eq!(parsed.server.bigquery_port, 29050);
         assert_eq!(parsed.server.bigquery_storage_port, 29051);
     }
 
     #[test]
     fn dax_port_defaults_round_trips_and_can_be_disabled() {
-        let cfg = parse_yaml_in_memory("server:\n  dynamodbPort: 28000\n").unwrap();
+        let cfg = parse_config("server:\n  dynamodbPort: 28000\n".as_bytes()).unwrap();
         assert_eq!(cfg.server.dax_port, 8111);
         for port in [0, 28111] {
-            let cfg = parse_yaml_in_memory(&format!("server:\n  daxPort: {port}\n")).unwrap();
-            let parsed = parse_yaml_in_memory(&default_config_yaml(&cfg)).unwrap();
+            let cfg = parse_config(format!("server:\n  daxPort: {port}\n").as_bytes()).unwrap();
+            let parsed = parse_config(default_config_yaml(&cfg).as_bytes()).unwrap();
             assert_eq!(parsed.server.dax_port, port);
         }
-        assert!(parse_yaml_in_memory("server:\n  daxPort: 65536\n").is_err());
+        assert!(parse_config("server:\n  daxPort: 65536\n".as_bytes()).is_err());
     }
 
     #[test]
@@ -2441,40 +2238,5 @@ mod tests {
         let cfg = default_config();
         let out = apply_service_selection(&cfg, &[]).unwrap();
         assert_eq!(out, cfg);
-    }
-
-    // In-memory mirror of load_config's parse loop, for the round-trip test.
-    fn parse_yaml_in_memory(text: &str) -> io::Result<Config> {
-        let mut cfg = default_config();
-        let mut section: Vec<String> = Vec::new();
-        for raw in text.lines() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let indent = leading_spaces(raw) / 2;
-            let (key, value, ok) = cut(line, ':');
-            if !ok {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "missing ':'"));
-            }
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
-            if value.is_empty() {
-                if indent > section.len() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unexpected indentation",
-                    ));
-                }
-                section.truncate(indent);
-                section.push(key);
-                continue;
-            }
-            let take = indent.min(section.len());
-            let mut path_keys: Vec<String> = section[..take].to_vec();
-            path_keys.push(key);
-            apply_config_value(&mut cfg, &path_keys, &value)?;
-        }
-        Ok(cfg)
     }
 }

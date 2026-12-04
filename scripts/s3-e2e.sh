@@ -113,8 +113,6 @@ write_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: s3-e2e
-
 server:
   smtpPort: ${SMTP_PORT}
   mailHttpPort: ${MAIL_HTTP_PORT}
@@ -140,11 +138,6 @@ services:
   s3:
     enabled: true
     region: ${AWS_DEFAULT_REGION}
-    pathStyle: true
-    virtualHostStyle: false
-    maxObjectBytes: 5368709120
-    multipart:
-      minPartBytes: 5242880
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
 services:
   lambda:

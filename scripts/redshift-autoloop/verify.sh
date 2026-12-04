@@ -157,8 +157,6 @@ start_devcloud() {
   TMP_DIR="$(mktemp -d)"
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: redshift-e2e
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
@@ -249,7 +247,6 @@ services:
       kind: memory
       mode: memory
       externalDsn:
-      managed: false
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
 services:
   lambda:

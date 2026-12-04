@@ -1,25 +1,16 @@
 //! Managed local PostgreSQL lifecycle for the Redshift service.
 //!
-//! Faithful port of legacy `internal/app/managed_postgres.rs`. When the Redshift
-//! backend runs in `managed` mode the orchestrator must boot a private
-//! PostgreSQL instance on disk, drive its bootstrap (role + database), and
-//! expose a DSN — exactly as the legacy daemon did.
+//! When the Redshift backend runs in `managed` mode the orchestrator boots a
+//! private PostgreSQL instance on disk, drives its bootstrap (role + database),
+//! and exposes a DSN.
 //!
 //! This is a synchronous, blocking module by design: it orchestrates the
-//! external `initdb`, `postgres`, and `psql` binaries via `std::process`,
-//! mirroring the legacy `os/exec` usage. The Redshift service task calls
+//! external `initdb`, `postgres`, and `psql` binaries via `std::process`. The Redshift service task calls
 //! [`start_managed_redshift_postgres`] from `tokio::task::spawn_blocking`.
 //!
 //! Secret hygiene: the configured password is NEVER emitted unredacted in any
 //! error string. Every command-output surface runs through
-//! [`redact_managed_postgres_secret`] before it reaches an error, matching the
-//! legacy `redactManagedPostgresSecret` contract.
-//!
-//! Dead-code is allowed at module scope: the public entry points are consumed
-//! by the Redshift service task, which is wired in a later orchestrator step.
-//! Until that wiring lands nothing in the binary reaches this module, so the
-//! transitive private helpers would otherwise trip `dead_code`.
-#![allow(dead_code)]
+//! [`redact_managed_postgres_secret`] before it reaches an error.
 
 use std::fs;
 use std::io::Write;
@@ -31,11 +22,10 @@ use std::time::{Duration, Instant};
 
 use crate::config::{redshift_data_dir, Config};
 
-/// Bootstrap superuser created by `initdb` (legacy `managedPostgresBootstrapUser`).
+/// Bootstrap superuser created by `initdb`.
 const BOOTSTRAP_USER: &str = "devcloud";
 
 /// Resolved configuration for a managed PostgreSQL instance.
-/// Mirrors legacy `managedPostgresConfig`.
 #[derive(Debug, Clone)]
 struct ManagedPostgresConfig {
     data_dir: String,
@@ -48,9 +38,9 @@ struct ManagedPostgresConfig {
 }
 
 /// A running managed PostgreSQL process plus the data needed to address and
-/// tear it down. Mirrors legacy `managedPostgres`.
+/// tear it down.
 ///
-/// Drop SIGINTs the process and removes the socket dir, mirroring legacy `Close`;
+/// Drop SIGINTs the process and removes the socket dir;
 /// [`close`](Self::close) exposes the same teardown with an explicit result.
 pub struct ManagedPostgres {
     child: Option<Child>,
@@ -60,26 +50,24 @@ pub struct ManagedPostgres {
 
 impl ManagedPostgres {
     /// Returns the DSN clients use to reach this instance.
-    /// legacy `(*managedPostgres).DSN`.
     pub fn dsn(&self) -> String {
         self.dsn.clone()
     }
 
     /// Stops the process (SIGINT, then SIGKILL after a 5s grace) and removes
-    /// the socket directory. Idempotent. legacy `(*managedPostgres).Close`.
+    /// the socket directory. Idempotent.
     pub fn close(&mut self) -> Result<(), String> {
         let mut close_err: Option<String> = None;
         if let Some(mut child) = self.child.take() {
-            // legacy: Signal(os.Interrupt); on failure, Kill.
+            // SIGINT; on failure, SIGKILL.
             if signal_interrupt(&child).is_err() {
                 let _ = child.kill();
             }
-            // legacy: wait up to 5s, then Kill and wait again.
+            // Wait up to 5s, then SIGKILL and wait again.
             match wait_with_timeout(&mut child, Duration::from_secs(5)) {
                 Some(Ok(status)) => {
-                    // legacy records a wait error unless it mentions "interrupt".
                     // A clean SIGINT shutdown yields a non-zero status that we
-                    // treat as expected, matching the legacy string-match heuristic.
+                    // treat as expected; any other failure is reported.
                     if !status.success() && !status_is_interrupt(&status) {
                         close_err = Some(format!("managed postgres exited: {status}"));
                     }
@@ -118,12 +106,11 @@ impl Drop for ManagedPostgres {
 }
 
 /// Boots a managed PostgreSQL for the Redshift service from the shared config.
-/// Equivalent to legacy `startManagedRedshiftPostgresProcess`.
 ///
 /// BLOCKING: call from `tokio::task::spawn_blocking`.
 pub fn start_managed_redshift_postgres(cfg: &Config) -> Result<ManagedPostgres, String> {
     let data_dir = Path::new(&redshift_data_dir(cfg)).join("postgres");
-    check_legacy_cluster(cfg, &data_dir)?;
+    check_previous_cluster_location(cfg, &data_dir)?;
     let port = managed_redshift_postgres_port(cfg.server.redshift_port)?;
     let pg_cfg = ManagedPostgresConfig {
         data_dir: data_dir.to_string_lossy().into_owned(),
@@ -137,7 +124,7 @@ pub fn start_managed_redshift_postgres(cfg: &Config) -> Result<ManagedPostgres, 
     start_managed_postgres(pg_cfg)
 }
 
-fn check_legacy_cluster(cfg: &Config, data_dir: &Path) -> Result<(), String> {
+fn check_previous_cluster_location(cfg: &Config, data_dir: &Path) -> Result<(), String> {
     let configured = cfg.services.redshift.data_dir.as_str();
     // The old PostgreSQL adapter treated only a literal ".devcloud/" prefix
     // as workspace-rooted and passed the rest to the OS without cleaning it.
@@ -186,7 +173,7 @@ fn check_legacy_cluster(cfg: &Config, data_dir: &Path) -> Result<(), String> {
     ))
 }
 
-/// legacy `managedRedshiftPostgresPort`. Deterministic default is
+/// Deterministic default is
 /// `redshift_port + 10000`; if that exceeds the TCP ceiling, fall back to an
 /// OS-assigned ephemeral port.
 fn managed_redshift_postgres_port(redshift_port: i32) -> Result<u16, String> {
@@ -197,7 +184,7 @@ fn managed_redshift_postgres_port(redshift_port: i32) -> Result<u16, String> {
     managed_redshift_postgres_ephemeral_port()
 }
 
-/// legacy `managedRedshiftPostgresEphemeralPort`: bind `127.0.0.1:0`, read back the
+/// Bind `127.0.0.1:0`, read back the
 /// OS-assigned port, release the listener.
 fn managed_redshift_postgres_ephemeral_port() -> Result<u16, String> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
@@ -208,7 +195,7 @@ fn managed_redshift_postgres_ephemeral_port() -> Result<u16, String> {
     Ok(addr.port())
 }
 
-/// legacy `startManagedPostgres`: validate, normalize, discover binaries, init data
+/// Validate, normalize, discover binaries, init data
 /// dir, start the server, wait for TCP readiness, ensure role + database.
 fn start_managed_postgres(cfg: ManagedPostgresConfig) -> Result<ManagedPostgres, String> {
     validate_managed_postgres_config(&cfg)?;
@@ -223,7 +210,7 @@ fn start_managed_postgres(cfg: ManagedPostgresConfig) -> Result<ManagedPostgres,
         .map_err(|err| format!("create managed redshift postgres socket directory: {err}"))?;
     set_dir_mode_0700(&cfg.socket_dir)?;
 
-    // legacy: exec postgres -D <data> -h <host> -p <port> -k <socketDir>,
+    // exec postgres -D <data> -h <host> -p <port> -k <socketDir>,
     // stdout/stderr discarded.
     let child = Command::new(&postgres_path)
         .arg("-D")
@@ -261,7 +248,7 @@ fn start_managed_postgres(cfg: ManagedPostgresConfig) -> Result<ManagedPostgres,
     Ok(pg)
 }
 
-/// legacy `normalizeManagedPostgresConfig`: default the socket dir under TempDir.
+/// Default the socket dir under TempDir.
 fn normalize_managed_postgres_config(mut cfg: ManagedPostgresConfig) -> ManagedPostgresConfig {
     if cfg.socket_dir.trim().is_empty() {
         let name = format!("devcloud-redshift-postgres-{}", cfg.port);
@@ -273,7 +260,7 @@ fn normalize_managed_postgres_config(mut cfg: ManagedPostgresConfig) -> ManagedP
     cfg
 }
 
-/// legacy `validateManagedPostgresConfig`.
+/// Reject settings PostgreSQL cannot start with.
 fn validate_managed_postgres_config(cfg: &ManagedPostgresConfig) -> Result<(), String> {
     if cfg.data_dir.trim().is_empty() {
         return Err("managed redshift postgres data directory is required".to_string());
@@ -281,7 +268,7 @@ fn validate_managed_postgres_config(cfg: &ManagedPostgresConfig) -> Result<(), S
     if cfg.host.trim().is_empty() {
         return Err("managed redshift postgres host is required".to_string());
     }
-    // legacy validates 1..=65535; our port is u16 so the upper bound holds, but a
+    // Ports must be 1..=65535; our port is u16 so the upper bound holds, but a
     // zero port is still invalid.
     if cfg.port == 0 {
         return Err(format!(
@@ -298,7 +285,7 @@ fn validate_managed_postgres_config(cfg: &ManagedPostgresConfig) -> Result<(), S
     Ok(())
 }
 
-/// legacy `discoverManagedPostgresCommand`: look the binary up on PATH; the error
+/// Look the binary up on PATH; the error
 /// points users at installing PostgreSQL or using `backend.mode=external`.
 fn discover_managed_postgres_command(name: &str) -> Result<PathBuf, String> {
     match look_path(name) {
@@ -309,10 +296,10 @@ fn discover_managed_postgres_command(name: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Resolve `name` against the `PATH` environment variable. Mirrors the subset of
-/// legacy `exec.LookPath` we rely on (search PATH entries for an executable file).
+/// Resolve `name` against the `PATH` environment variable (search PATH entries
+/// for an executable file).
 fn look_path(name: &str) -> Option<PathBuf> {
-    // If name contains a separator, legacy treats it as a direct path.
+    // A name containing a separator is a direct path.
     if name.contains(MAIN_SEPARATOR) {
         let p = PathBuf::from(name);
         return if is_executable_file(&p) {
@@ -341,7 +328,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// legacy `ensureManagedPostgresDataDir`: mkdir 0700; if PG_VERSION exists, the dir
+/// mkdir 0700; if PG_VERSION exists, the dir
 /// is already initialized; otherwise run `initdb` with a temp password file.
 fn ensure_managed_postgres_data_dir(
     initdb_path: &Path,
@@ -387,13 +374,12 @@ fn ensure_managed_postgres_data_dir(
         }
         Ok(())
     })();
-    // legacy: defer os.Remove(pwFile).
+    // Remove the password file whether initdb succeeded or not.
     let _ = fs::remove_file(&pw_file);
     result
 }
 
-/// legacy `writeManagedPostgresPasswordFile`: a 0600 temp file holding
-/// `<password>\n`, created in the parent of the data dir. Caller removes it.
+/// A 0600 temp file holding `<password>\n`, created in the parent of the data dir. Caller removes it.
 ///
 /// The password is written ONLY to this 0600 file and never to any error.
 fn write_managed_postgres_password_file(cfg: &ManagedPostgresConfig) -> Result<PathBuf, String> {
@@ -402,9 +388,8 @@ fn write_managed_postgres_password_file(cfg: &ManagedPostgresConfig) -> Result<P
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
 
-    // Unique-ish temp name in the parent dir (mirrors os.CreateTemp pattern
-    // ".devcloud-postgres-pw-*"). std has no CreateTemp; build a name from pid
-    // + a monotonic counter and create exclusively to avoid collisions.
+    // Temp name `.devcloud-postgres-pw-<pid>-<nanos>-<n>` in the parent dir, created
+    // exclusively to avoid collisions.
     let path = create_temp_file_0600(&parent, ".devcloud-postgres-pw-")?;
     let mut file = match fs::OpenOptions::new().write(true).open(&path) {
         Ok(f) => f,
@@ -430,9 +415,8 @@ fn write_managed_postgres_password_file(cfg: &ManagedPostgresConfig) -> Result<P
     Ok(path)
 }
 
-/// Create a new 0600 file with a unique name `<prefix><n>` in `dir`, returning
-/// its path. Fails if a unique name cannot be found, mirroring os.CreateTemp's
-/// guarantee of an exclusively-created file.
+/// Create a new 0600 file named `<prefix><pid>-<nanos>-<n>` in `dir`, returning
+/// its path. The file is created exclusively; fails if no unused name is found.
 fn create_temp_file_0600(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -462,7 +446,7 @@ fn create_temp_file_0600(dir: &Path, prefix: &str) -> Result<PathBuf, String> {
     Err("create managed redshift postgres password file: exhausted unique names".to_string())
 }
 
-/// legacy `ensureManagedPostgresUser`: create-or-alter the login role via a plpgsql
+/// Create-or-alter the login role via a plpgsql
 /// DO block, with the user name and password as SQL string literals.
 fn ensure_managed_postgres_user(
     psql_path: &Path,
@@ -470,7 +454,6 @@ fn ensure_managed_postgres_user(
 ) -> Result<(), String> {
     let user_lit = postgres_string_literal(&cfg.user);
     let pass_lit = postgres_string_literal(&cfg.password);
-    // Byte-identical to the legacy fmt.Sprintf template (same %%I/%%L escaping).
     let script = format!(
         "\ndo $devcloud$\nbegin\n\tif exists (select 1 from pg_roles where rolname = {user}) then\n\t\texecute format('alter role %I with login password %L', {user}, {pass});\n\telse\n\t\texecute format('create role %I with login password %L', {user}, {pass});\n\tend if;\nend\n$devcloud$;\n",
         user = user_lit,
@@ -480,7 +463,7 @@ fn ensure_managed_postgres_user(
         .map_err(|err| format!("ensure managed redshift postgres user: {err}"))
 }
 
-/// legacy `ensureManagedPostgresDatabase`: exists-check, then `create database`.
+/// Exists-check, then `create database`.
 fn ensure_managed_postgres_database(
     psql_path: &Path,
     cfg: &ManagedPostgresConfig,
@@ -523,7 +506,7 @@ fn ensure_managed_postgres_database(
         .map_err(|err| format!("create managed redshift postgres database: {err}"))
 }
 
-/// legacy `runManagedPostgresPSQLScript`: feed `script` to psql over stdin with
+/// Feed `script` to psql over stdin with
 /// ON_ERROR_STOP=1, connecting over the unix socket dir.
 fn run_managed_postgres_psql_script(
     psql_path: &Path,
@@ -571,17 +554,17 @@ fn run_managed_postgres_psql_script(
     Ok(())
 }
 
-/// legacy `postgresStringLiteral`: single-quote and double internal quotes.
+/// Single-quote and double internal quotes.
 fn postgres_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// legacy `postgresIdentifier`: double-quote and double internal double-quotes.
+/// Double-quote and double internal double-quotes.
 fn postgres_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
-/// legacy `managedPostgresDSN`: byte-identical to
+/// Exactly
 /// `postgres://<user>:<pass>@<host>:<port>/<database>?sslmode=disable`, with
 /// `net/url` userinfo encoding applied to user and password and `net/url` path
 /// encoding applied to the database segment.
@@ -599,7 +582,7 @@ fn managed_postgres_dsn(cfg: &ManagedPostgresConfig) -> String {
     )
 }
 
-/// legacy `net.JoinHostPort`: bracket the host if it contains a colon (IPv6).
+/// Bracket the host if it contains a colon (IPv6).
 fn join_host_port(host: &str, port: u16) -> String {
     if host.contains(':') {
         format!("[{host}]:{port}")
@@ -608,13 +591,12 @@ fn join_host_port(host: &str, port: u16) -> String {
     }
 }
 
-/// Replicate legacy `net/url` userinfo escaping (`shouldEscape(c, encodeUserPassword)`).
+/// URL userinfo escaping (as Go's `net/url` applies to user and password).
 ///
 /// Unescaped: ASCII letters, digits, the unreserved marks `-_.~`, and the
-/// sub-delims permitted in userinfo by legacy: `$ & + , ; =`. Everything else —
+/// sub-delims permitted in userinfo: `$ & + , ; =`. Everything else —
 /// including space, `! * ' ( ) @ : / ? # [ ] %` and all non-ASCII bytes — is
-/// percent-encoded byte-wise with uppercase hex. Verified against legacy
-/// `url.UserPassword(...).String()` output.
+/// percent-encoded byte-wise with uppercase hex.
 fn encode_userinfo(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for &b in value.as_bytes() {
@@ -637,13 +619,10 @@ fn userinfo_unescaped(b: u8) -> bool {
     )
 }
 
-/// Replicate legacy `net/url` path escaping (`shouldEscape(c, encodePath)`) as
-/// applied to a `url.URL.Path` rendered by `String()`. Used for the database
-/// segment so the DSN stays byte-identical to legacy `url.URL{Path:"/"+db}`.
+/// URL path escaping for the database segment of the DSN.
 ///
 /// Path keeps everything userinfo keeps, plus the additional sub-delims/gen-delims
-/// legacy permits in a path: `: @ /`. `? # %` and non-ASCII bytes are still escaped.
-/// Verified against legacy `url.URL.String()` output.
+/// permitted in a path: `: @ /`. `? # %` and non-ASCII bytes are still escaped.
 fn encode_path_segment(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for &b in value.as_bytes() {
@@ -669,7 +648,7 @@ fn hex_upper(nibble: u8) -> char {
     }
 }
 
-/// legacy `redactManagedPostgresSecret`: replace every occurrence of the password
+/// Replace every occurrence of the password
 /// with "redacted"; empty secret is a no-op.
 fn redact_managed_postgres_secret(value: &str, secret: &str) -> String {
     if secret.is_empty() {
@@ -678,7 +657,7 @@ fn redact_managed_postgres_secret(value: &str, secret: &str) -> String {
     value.replace(secret, "redacted")
 }
 
-/// legacy `waitForManagedPostgresTCP`: 15s deadline, 300ms dial timeout, 100ms poll.
+/// 15s deadline, 300ms dial timeout, 100ms poll.
 fn wait_for_managed_postgres_tcp(host: &str, port: u16) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(15);
     let addr = join_host_port(host, port);
@@ -700,7 +679,7 @@ fn wait_for_managed_postgres_tcp(host: &str, port: u16) -> Result<(), String> {
 // Process control helpers (unix)
 // ---------------------------------------------------------------------------
 
-/// Send SIGINT to a child process (legacy `cmd.Process.Signal(os.Interrupt)`).
+/// Send SIGINT to a child process.
 fn signal_interrupt(child: &Child) -> Result<(), String> {
     let pid = child.id() as i32;
     // std has no SIGINT API; call the libc `kill` syscall directly (linked via
@@ -721,7 +700,7 @@ extern "C" {
 }
 
 /// Wait for the child up to `timeout`, polling exit status. Returns `None` on
-/// timeout, mirroring legacy select-with-After teardown branch.
+/// timeout.
 fn wait_with_timeout(
     child: &mut Child,
     timeout: Duration,
@@ -741,8 +720,7 @@ fn wait_with_timeout(
     }
 }
 
-/// Heuristic mirror of legacy `strings.Contains(err.Error(), "interrupt")`: a
-/// process terminated by SIGINT is the expected shutdown path.
+/// A process terminated by SIGINT is the expected shutdown path.
 fn status_is_interrupt(status: &std::process::ExitStatus) -> bool {
     use std::os::unix::process::ExitStatusExt;
     status.signal() == Some(2)
@@ -752,14 +730,14 @@ fn status_is_interrupt(status: &std::process::ExitStatus) -> bool {
 // Command-output + path helpers
 // ---------------------------------------------------------------------------
 
-/// Mirror legacy `exec.Cmd.CombinedOutput()` ordering: stdout then stderr.
+/// Combined command output: stdout then stderr.
 fn combined_output(output: &std::process::Output) -> String {
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     combined.push_str(&String::from_utf8_lossy(&output.stderr));
     combined
 }
 
-/// Render an exit code like legacy `*exec.ExitError` "exit status N" suffix.
+/// Render an exit code as an "exit status N" suffix.
 fn exit_code_display(status: &std::process::ExitStatus) -> String {
     match status.code() {
         Some(code) => code.to_string(),
@@ -773,7 +751,7 @@ fn exit_code_display(status: &std::process::ExitStatus) -> String {
     }
 }
 
-/// chmod a directory to 0700 (legacy relies on MkdirAll's perm; we set it post-hoc
+/// chmod a directory to 0700 (set explicitly after creation
 /// because create_dir_all does not apply a custom mode portably).
 fn set_dir_mode_0700(path: &str) -> Result<(), String> {
     let mut perms = fs::metadata(path)
@@ -804,7 +782,7 @@ mod migration_tests {
             .join(&cfg.services.redshift.data_dir)
             .join("postgres");
 
-        check_legacy_cluster(&cfg, &current).unwrap();
+        check_previous_cluster_location(&cfg, &current).unwrap();
         fs::create_dir_all(&previous).unwrap();
         fs::write(previous.join("PG_VERSION"), b"16\n").unwrap();
         for current_exists in [false, true] {
@@ -812,7 +790,7 @@ mod migration_tests {
                 fs::create_dir_all(&current).unwrap();
                 fs::write(current.join("PG_VERSION"), b"17\n").unwrap();
             }
-            let err = check_legacy_cluster(&cfg, &current).unwrap_err();
+            let err = check_previous_cluster_location(&cfg, &current).unwrap_err();
             assert!(err.contains(previous.to_str().unwrap()));
             assert!(err.contains(current.to_str().unwrap()));
             assert_eq!(fs::read(previous.join("PG_VERSION")).unwrap(), b"16\n");
@@ -821,8 +799,8 @@ mod migration_tests {
         assert_eq!(fs::read(current.join("PG_VERSION")).unwrap(), b"17\n");
         fs::create_dir(storage.join("subdir")).unwrap();
         cfg.services.redshift.data_dir = "subdir/../.devcloud/rs".into();
-        assert!(check_legacy_cluster(&cfg, &current).is_err());
-        check_legacy_cluster(&cfg, &previous).unwrap();
+        assert!(check_previous_cluster_location(&cfg, &current).is_err());
+        check_previous_cluster_location(&cfg, &previous).unwrap();
         fs::remove_dir_all(workspace).unwrap();
     }
 }

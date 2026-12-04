@@ -37,7 +37,7 @@ Default local endpoints:
 | Pub/Sub REST | `http://127.0.0.1:18086` | `http://127.0.0.1:18025/dashboard/pubsub` |
 | Redshift SQL | `127.0.0.1:15439` | `http://127.0.0.1:18025/dashboard/redshift` |
 | Redshift API | `http://127.0.0.1:19099` | `http://127.0.0.1:18025/dashboard/redshift` |
-| Redis | `redis://127.0.0.1:16379` | `http://127.0.0.1:18025/dashboard/redis` |
+| Redis (disabled by default: needs `redis-server`; set `services.redis.enabled: true` or run `devcloud up redis`) | `redis://127.0.0.1:16379` | `http://127.0.0.1:18025/dashboard/redis` |
 | Application Auto Scaling | `http://127.0.0.1:18030` | `http://127.0.0.1:18025/dashboard/applicationautoscaling` |
 | SSM Parameter Store | `http://127.0.0.1:18031` | `http://127.0.0.1:18025/dashboard/ssm` |
 | STS | `http://127.0.0.1:18032` | `http://127.0.0.1:18025/dashboard/sts` |
@@ -83,6 +83,10 @@ the React app instead.
 
 Configuration lives at `.devcloud/config.yaml`. Runtime data is stored under `.devcloud/data` by default.
 
+The sample at the end of this section is the file `devcloud init` writes on a new workspace; every key in it is read by the service it configures, and a key left out of the file keeps the value shown. The loader accepts a small YAML subset (two-space indentation, `key: value`, whole-line `#` comments; one pair of surrounding double quotes is removed from a value, so `""` is empty) and ignores keys it does not recognise. Earlier versions also wrote a top-level `project`, `services.s3.pathStyle`, `virtualHostStyle`, `maxObjectBytes`, `multipart.minPartBytes`, `services.dynamodb.billingMode`, `streams.enabled`, `ttl.schedulerIntervalSeconds`, `services.bigquery.query.maxExecutionSeconds`, `services.sqs.schedulerIntervalSeconds`, `services.pubsub.pullWaitTimeoutSeconds`, `enablePush`, `services.redshift.backend.managed`, `dataApi.*`, `sql.*`, and `copyUnload.enableLocalS3`. No service ever read them, so they are now ignored like any unknown key and can be deleted from existing files.
+
+The GCS, BigQuery, and Pub/Sub project is `services.<svc>.project`; `auth.gcs.project`, `auth.bigquery.project`, and `auth.pubsub.projectID` are used only when the service value is empty.
+
 `devcloud init` reads an existing configuration and creates missing directories and seed files. On a new workspace it also writes the default configuration. Redis and Redshift resolve a relative `dataDir` under `storage.path`. A path starting with `.devcloud/` or `./.devcloud/` is relative to the workspace. Managed PostgreSQL stores its cluster in the `postgres/` subdirectory of the Redshift directory. Pub/Sub uses explicit `dataDir` and `messageDataDir` values as given, with defaults of `<storage.path>/pubsub` and `<storage.path>/message`.
 
 Stop devcloud before running `devcloud reset`. It removes the configured storage trees, including custom service directories, then recreates the initial layout and preserves the configuration. Init and reset require data directories below `.devcloud/` and reject parent traversal, symbolic links in configured paths, and collisions with workspace control files or the log directory. A filesystem error during deletion can leave a partial reset. Correct the error and run reset again.
@@ -90,8 +94,6 @@ Stop devcloud before running `devcloud reset`. It removes the configured storage
 Older versions could place a managed PostgreSQL cluster in a second directory when Redshift used a path such as `./.devcloud/warehouse`. If startup reports a previous cluster, stop devcloud and back up both locations named in the error **before running reset**. If the destination has no cluster, move the old `postgres/` directory intact to the reported destination. If both have clusters, keep separate backups and restore the intended database into the destination. Move the old cluster out of the reported source path before restarting, then verify a known table through the Redshift SQL endpoint.
 
 ```yaml
-project: dev
-
 server:
   smtpPort: 11025
   imapPort: 11143
@@ -105,13 +107,13 @@ server:
   daxPort: 8111
   bigqueryPort: 19050
   bigqueryStoragePort: 19051
-  sqsPort: 19324
-  pubsubGrpcPort: 18085
-  pubsubRestPort: 18086
   redshiftPort: 15439
   redshiftAPIPort: 19099
   redisPort: 16379
   redisHttpPort: 16380
+  sqsPort: 19324
+  pubsubGrpcPort: 18085
+  pubsubRestPort: 18086
   appAutoScalingPort: 18030
   ssmPort: 18031
   stsPort: 18032
@@ -138,15 +140,6 @@ auth:
     mode: relaxed
     project: devcloud
     bearerToken: dev
-  sqs:
-    mode: relaxed
-    accessKeyId: dev
-    secretAccessKey: dev
-    accountId: "000000000000"
-  pubsub:
-    mode: relaxed
-    projectID: devcloud
-    bearerToken: dev
   redshift:
     mode: relaxed
     user: dev
@@ -157,6 +150,15 @@ auth:
   redis:
     mode: relaxed
     password: ""
+  sqs:
+    mode: relaxed
+    accessKeyId: dev
+    secretAccessKey: dev
+    accountId: "000000000000"
+  pubsub:
+    mode: relaxed
+    projectID: devcloud
+    bearerToken: dev
   appAutoScaling:
     mode: relaxed
     accessKeyId: dev
@@ -191,11 +193,6 @@ services:
   s3:
     enabled: true
     region: us-east-1
-    pathStyle: true
-    virtualHostStyle: false
-    maxObjectBytes: 5368709120
-    multipart:
-      minPartBytes: 5242880
   gcs:
     enabled: true
     project: devcloud
@@ -203,7 +200,6 @@ services:
   dynamodb:
     enabled: true
     region: us-east-1
-    billingMode: PAY_PER_REQUEST
     maxItemBytes: 400000
     maxTables: 256
   bigquery:
@@ -214,33 +210,7 @@ services:
     maxRequestBytes: 10485760
     query:
       maxResultRows: 10000
-      maxExecutionSeconds: 30
       defaultUseLegacySql: false
-  sqs:
-    enabled: true
-    region: us-east-1
-    queueUrlHost: 127.0.0.1
-    maxQueues: 256
-    maxMessageBytes: 1048576
-    maxReceiveBatchSize: 10
-    defaultVisibilityTimeoutSeconds: 30
-    defaultDelaySeconds: 0
-    defaultMessageRetentionSeconds: 345600
-    defaultReceiveWaitTimeSeconds: 0
-    schedulerIntervalSeconds: 1
-  pubsub:
-    enabled: true
-    project: devcloud
-    dataDir: .devcloud/data/pubsub
-    messageDataDir: .devcloud/data/message
-    defaultAckDeadlineSeconds: 10
-    messageRetentionSeconds: 604800
-    maxAckDeadlineSeconds: 600
-    maxPullMessages: 1000
-    pullWaitTimeoutSeconds: 1
-    enableREST: true
-    enableStreamingPull: true
-    enablePush: false
   redshift:
     enabled: true
     region: us-east-1
@@ -253,29 +223,40 @@ services:
     backend:
       kind: postgres
       mode: managed
-      managed: true
       externalDsn: ""
-    dataAPI:
-      enabled: true
-      maxResultBytes: 524288000
-      maxResultRows: 10000
-      statementRetentionSeconds: 86400
-      sessionRetentionSeconds: 86400
-    sql:
-      enableExtendedProtocol: false
-      maxResultRows: 10000
-      defaultSearchPath: public
     copyUnload:
-      enableLocalS3: true
       maxInputRowBytes: 4194304
   redis:
-    enabled: true
+    enabled: false
     mode: managed
     binaryPath: ""
     externalUrl: ""
+    externalTlsCaFile: ""
     dataDir: redis
     maxMemoryMB: 256
     appendOnly: false
+  sqs:
+    enabled: true
+    region: us-east-1
+    queueUrlHost: 127.0.0.1
+    maxQueues: 256
+    maxMessageBytes: 1048576
+    maxReceiveBatchSize: 10
+    defaultVisibilityTimeoutSeconds: 30
+    defaultDelaySeconds: 0
+    defaultMessageRetentionSeconds: 345600
+    defaultReceiveWaitTimeSeconds: 0
+  pubsub:
+    enabled: true
+    project: devcloud
+    dataDir: .devcloud/data/pubsub
+    messageDataDir: .devcloud/data/message
+    defaultAckDeadlineSeconds: 10
+    messageRetentionSeconds: 604800
+    maxAckDeadlineSeconds: 600
+    maxPullMessages: 1000
+    enableREST: true
+    enableStreamingPull: true
   appAutoScaling:
     enabled: true
     region: us-east-1
@@ -610,8 +591,8 @@ Pub/Sub dashboard actions are available under `/dashboard/pubsub`:
 ### Local build and test
 
 Install a current stable Rust toolchain, Node.js 22 or later, and the Protocol
-Buffers compiler (`protoc`, including its standard `.proto` files). Pub/Sub's
-build script uses `protoc`; on Debian/Ubuntu, install `protobuf-compiler`.
+Buffers compiler (`protoc`, including its standard `.proto` files). The Pub/Sub
+and BigQuery build scripts use `protoc`; on Debian/Ubuntu, install `protobuf-compiler`.
 
 ```bash
 cd web/dashboard

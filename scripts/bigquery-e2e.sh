@@ -215,8 +215,6 @@ write_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: bigquery-e2e
-
 server:
   smtpPort: ${SMTP_PORT}
   mailHttpPort: ${MAIL_HTTP_PORT}
@@ -272,7 +270,6 @@ services:
     maxRequestBytes: 10485760
     query:
       maxResultRows: 10000
-      maxExecutionSeconds: 30
       defaultUseLegacySql: false
   redshift:
     enabled: false

@@ -13,7 +13,6 @@ const DIRECTORIES: &[&str] = &[
     "blobs",
     "mail",
     "s3/buckets",
-    "s3/multipart",
     "gcs/upload_sessions",
     "dynamodb",
     "bigquery",

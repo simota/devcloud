@@ -1,7 +1,7 @@
 //! SQS service, run in-process as a supervisor task.
 //!
 //! Constructs the same `devcloud_sqs` server the standalone `devcloud-sqs`
-//! binary did, but in-process.
+//! binary builds, configured from `Config` instead of environment variables.
 
 use std::future::Future;
 use std::path::Path;
@@ -13,8 +13,7 @@ use crate::config::Config as OrchestratorConfig;
 
 /// Runs the SQS HTTP server until it errors or `shutdown` resolves.
 ///
-/// Storage layout: queue state under `<storage>/sqs`, matching the legacy daemon's
-/// `internal/services/sqs` on-disk format.
+/// Storage layout: queue state under `<storage>/sqs`.
 pub async fn run(
     cfg: &OrchestratorConfig,
     shutdown: impl Future<Output = ()>,

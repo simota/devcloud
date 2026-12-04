@@ -1,13 +1,12 @@
-//! devcloud — native Rust orchestrator (single binary).
+//! devcloud — the single-binary CLI and supervisor.
 //!
-//! Replaces the legacy `orchestrator` CLI and `internal/app` daemon. All service
-//! engines are linked in as libraries and run as tokio tasks inside this one
-//! process; there are no subprocesses (except the genuinely external
-//! `redis-server`) and no `DEVCLOUD_<SVC>_ENGINE` seams.
+//! All service engines are linked in as libraries and run as tokio tasks inside
+//! this one process. The child processes it starts are external programs only:
+//! a managed `redis-server`, managed PostgreSQL for Redshift, and user code for
+//! Lambda and Cloud Run.
 //!
-//! Subcommands mirror the legacy CLI: `init`, `up [service ...]`, `reset`, `dashboard`.
+//! Subcommands: `init`, `up [service ...]`, `reset`, `dashboard` (see `usage_text`).
 
-// Config ported from legacy `internal/app/config.rs`.
 mod config;
 mod services;
 mod supervisor;
@@ -56,10 +55,10 @@ fn run(args: &[String]) -> Result<(), String> {
 fn usage_text() -> String {
     format!(
         "Usage:\n  \
-devcloud init\n  \
-devcloud up [service ...]\n  \
-devcloud reset\n  \
-devcloud dashboard\n\n\
+devcloud init                create missing data directories and, on a new workspace, .devcloud/config.yaml\n  \
+devcloud up [service ...]    start enabled services and the dashboard until SIGINT/SIGTERM\n  \
+devcloud reset               delete configured data directories and recreate them (stop devcloud first)\n  \
+devcloud dashboard           print the configured dashboard URL\n\n\
 When one or more service names are passed to \"up\", only those services are\n\
 started (overriding services.*.enabled in .devcloud/config.yaml). The\n\
 dashboard always starts.\n\n\

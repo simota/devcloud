@@ -107,8 +107,6 @@ start_devcloud() {
   TMP_DIR="$(mktemp -d)"
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: dynamodb-e2e
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
@@ -154,7 +152,6 @@ services:
   dynamodb:
     enabled: true
     region: us-east-1
-    billingMode: PAY_PER_REQUEST
     maxItemBytes: 400000
   bigquery:
     enabled: false

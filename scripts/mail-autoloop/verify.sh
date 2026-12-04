@@ -54,8 +54,6 @@ write_mail_only_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: mail-verify
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}

@@ -174,8 +174,6 @@ PY
 write_config() {
   mkdir -p "${WORKSPACE}/.devcloud"
   cat > "${WORKSPACE}/.devcloud/config.yaml" <<EOF
-project: cloudrun-e2e
-
 server:
   dashboardPort: ${DASHBOARD_PORT}
   eventRelayPort: ${EVENT_RELAY_PORT}

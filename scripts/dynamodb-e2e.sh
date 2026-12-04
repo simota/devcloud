@@ -195,8 +195,6 @@ write_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: dynamodb-e2e
-
 server:
   smtpPort: ${SMTP_PORT}
   mailHttpPort: ${MAIL_HTTP_PORT}
@@ -238,13 +236,8 @@ services:
   dynamodb:
     enabled: true
     region: ${AWS_REGION}
-    billingMode: PAY_PER_REQUEST
     maxItemBytes: 400000
     maxTables: 256
-    streams:
-      enabled: true
-    ttl:
-      schedulerIntervalSeconds: 60
   bigquery:
     enabled: false
   sqs:

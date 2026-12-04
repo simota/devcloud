@@ -1,7 +1,7 @@
 //! DynamoDB service, run in-process as a supervisor task.
 //!
-//! Constructs the same `devcloud_dynamodb` server the standalone
-//! `devcloud-dynamodb` binary did, but in-process.
+//! Constructs the same `devcloud_dynamodb` server the standalone `devcloud-dynamodb`
+//! binary builds, configured from `Config` instead of environment variables.
 
 use std::future::Future;
 use std::path::Path;
@@ -13,8 +13,7 @@ use crate::config::Config as OrchestratorConfig;
 
 /// Runs the DynamoDB and local DAX listeners until a listener errors or shutdown.
 ///
-/// Storage layout: state under `<storage>/dynamodb`, matching the legacy daemon's
-/// `internal/services/dynamodb` on-disk format.
+/// Storage layout: state under `<storage>/dynamodb`.
 pub async fn run(
     cfg: &OrchestratorConfig,
     shutdown: impl Future<Output = ()>,

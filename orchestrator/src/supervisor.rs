@@ -1,9 +1,8 @@
-//! Supervisor — the in-process equivalent of the legacy `internal/app` daemon.
+//! Supervisor for `devcloud up`.
 //!
 //! Launches every enabled service as a tokio task sharing one process, fans the
 //! first error back, and drives a single graceful shutdown (SIGINT/SIGTERM)
-//! across all tasks via a `watch` broadcast — mirroring `Daemon.Run`'s
-//! context-cancellation fan-out, minus the subprocess spawning.
+//! across all tasks via a `watch` broadcast.
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -63,7 +62,7 @@ pub async fn run(cfg: Config) -> Result<(), String> {
     // One in-process channel collects events from every emitting service crate
     // (installed BEFORE the services start, replacing the old subprocess stdout
     // bridge); the relay fans them out over WebSocket on :event_relay_port. The
-    // relay always runs, mirroring the legacy daemon.
+    // relay always runs, like the dashboard that consumes it.
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     devcloud_mail::set_event_sink(event_tx.clone());
     devcloud_s3::set_event_sink(event_tx.clone());
@@ -156,8 +155,8 @@ pub async fn run(cfg: Config) -> Result<(), String> {
 
         // Redis control/introspection HTTP surface (dashboard redis page). Stays
         // in-process even when the upstream redis-server is absent (reads/mutations
-        // surface 502), mirroring the legacy listener which always runs when redis is
-        // enabled. Feeds redis mutation events into the same relay channel.
+        // surface 502); it runs whenever Redis is enabled. Feeds redis mutation
+        // events into the same relay channel.
         let rc_cfg = devcloud_redis_control::Config {
             http_addr: format!("127.0.0.1:{}", cfg.server.redis_http_port),
             upstream: redis_target.upstream,
@@ -171,8 +170,8 @@ pub async fn run(cfg: Config) -> Result<(), String> {
         let sd = shutdown_future(rx.clone());
         set.spawn(async move { devcloud_redis_control::run(rc_cfg, sd).await });
     }
-    // Dashboard always starts (independent of services.*.enabled), mirroring the
-    // legacy daemon. It forwards to each service's network endpoint.
+    // Dashboard always starts (independent of services.*.enabled). It forwards
+    // to each service's network endpoint.
     {
         let c = cfg.clone();
         let sd = shutdown_future(rx.clone());

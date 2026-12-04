@@ -1,6 +1,6 @@
 //! Pub/Sub service: gRPC (always) + REST (when enabled) sharing one in-memory
-//! `Server` (`Arc<Mutex<Server>>`), mirroring the legacy single `*Server` and the
-//! `devcloud-pubsub` binary. The two listeners share one inner shutdown fanned
+//! `Server` (`Arc<Mutex<Server>>`), as in the standalone `devcloud-pubsub`
+//! binary. The two listeners share one inner shutdown fanned
 //! out from the supervisor's single shutdown future.
 
 use std::future::Future;
@@ -15,8 +15,9 @@ use devcloud_pubsub::proto::pubsub::{
 use devcloud_pubsub::server::{Config, Server};
 use tokio::net::TcpListener;
 
-use crate::config::{pubsub_data_dir, pubsub_message_data_dir, Config as AppConfig};
-use crate::services::util::default_string;
+use crate::config::{
+    default_string, pubsub_data_dir, pubsub_message_data_dir, Config as AppConfig,
+};
 use crate::supervisor::shutdown_future;
 
 pub async fn run(
@@ -54,7 +55,7 @@ pub async fn run(
         let _ = tx.send(true);
     });
 
-    // REST task — only when enabled (an absent REST addr disables it, as in legacy).
+    // REST task — only when `services.pubsub.enableREST` is true.
     let rest = if cfg.services.pubsub.enable_rest {
         let addr = format!("127.0.0.1:{}", cfg.server.pubsub_rest_port);
         let listener = TcpListener::bind(&addr)
