@@ -13,6 +13,7 @@ pub mod http;
 pub mod http_json;
 pub mod http_query;
 pub mod introspect;
+mod journal;
 pub mod messages;
 pub mod model;
 pub mod move_tasks;

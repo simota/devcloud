@@ -125,11 +125,13 @@ impl Server {
             .collect();
 
         for (i, target, moved) in moves {
-            self.queues
+            let destination = self
+                .queues
                 .get_mut(&target)
-                .ok_or_else(|| "destination queue does not exist".to_string())?
-                .messages
-                .push(moved);
+                .ok_or_else(|| "destination queue does not exist".to_string())?;
+            destination.messages.push(moved);
+            // Moved messages keep their SentAt: re-derive retention bounds.
+            destination.expiry_hint = None;
             let src_msg = self
                 .queues
                 .get_mut(&source_name)
@@ -139,6 +141,7 @@ impl Server {
                 .ok_or_else(|| "queue does not exist".to_string())?;
             src_msg.deleted = true;
             src_msg.receipt_handle = String::new();
+            self.queues.get_mut(&source_name).unwrap().tombstones += 1;
         }
 
         let task = MoveTaskState {

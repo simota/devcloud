@@ -57,6 +57,12 @@ pub struct QueueState {
     pub messages: Vec<MessageState>,
     pub sequence: u64,
     pub dedup: BTreeMap<String, DeduplicationState>,
+    /// `(MessageRetentionPeriod, t)`: no live message expires before `t`
+    /// (UNIX nanos) as of the last retention pass. `None` = unknown. See
+    /// `cleanup_expired_messages`.
+    pub(crate) expiry_hint: Option<(i64, i128)>,
+    /// Upper bound on tombstoned (`Deleted`) messages still in `messages`.
+    pub(crate) tombstones: usize,
 }
 
 pub struct Server {
@@ -64,6 +70,24 @@ pub struct Server {
     pub(crate) queues: BTreeMap<String, QueueState>,
     pub(crate) move_tasks: BTreeMap<String, crate::model::MoveTaskState>,
     load_err: Option<String>,
+    /// Open journal extending the last snapshot (see `crate::journal`);
+    /// `None` means the next write rewrites `state.json`.
+    journal: Option<crate::journal::Journal>,
+    journal_on_disk: bool,
+    snapshot_len: u64,
+    journal_threshold: u64,
+    /// Message changes made by the in-flight operation(s) not yet persisted.
+    pending: BTreeMap<String, PendingQueue>,
+}
+
+/// Message-level changes to one queue awaiting `persist_messages`.
+#[derive(Default)]
+pub(crate) struct PendingQueue {
+    /// `(index, id)` of messages written in place or appended. Indices are
+    /// valid until the next cleanup; `persist_messages` verifies the id.
+    upserts: Vec<(usize, String)>,
+    removed: Vec<String>,
+    dedup_changed: bool,
 }
 
 /// Identifies a specific queue *instance* (as opposed to just its name):
@@ -93,6 +117,11 @@ impl Server {
             queues: BTreeMap::new(),
             move_tasks: BTreeMap::new(),
             load_err: None,
+            journal: None,
+            journal_on_disk: false,
+            snapshot_len: 0,
+            journal_threshold: crate::journal::DEFAULT_JOURNAL_THRESHOLD,
+            pending: BTreeMap::new(),
         };
         if !server.config.storage_path.trim().is_empty() {
             if let Err(e) = server.load() {
@@ -260,6 +289,8 @@ impl Server {
             messages: Vec::new(),
             sequence: 0,
             dedup: BTreeMap::new(),
+            expiry_hint: None,
+            tombstones: 0,
         };
         self.validate_queue_attributes(&queue, attrs)?;
         self.queues.insert(name.to_string(), queue.clone());
@@ -621,7 +652,7 @@ impl Server {
         PathBuf::from(&self.config.storage_path).join("state.json")
     }
 
-    pub fn persist(&self) -> Result<(), String> {
+    pub fn persist(&mut self) -> Result<(), String> {
         if self.config.storage_path.trim().is_empty() {
             return Ok(());
         }
@@ -658,7 +689,118 @@ impl Server {
         let path = self.state_path();
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        // The snapshot now holds everything: start a fresh journal bound to
+        // it, or below the threshold drop any journal from a larger past.
+        let dir = std::path::Path::new(&self.config.storage_path);
+        self.snapshot_len = data.len() as u64;
+        self.pending.clear();
+        self.journal = None;
+        if self.snapshot_len >= self.journal_threshold {
+            // On failure the old journal's header no longer matches the new
+            // snapshot (it is ignored on load); writes keep snapshotting.
+            self.journal = crate::journal::Journal::start(dir, &data).ok();
+            self.journal_on_disk = true;
+        } else if self.journal_on_disk
+            && std::fs::remove_file(crate::journal::journal_path(dir)).is_ok()
+        {
+            self.journal_on_disk = false;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn note_upsert(&mut self, queue: &str, idx: usize) {
+        let Some(id) = self
+            .queues
+            .get(queue)
+            .and_then(|q| q.messages.get(idx))
+            .map(|m| m.id.clone())
+        else {
+            return;
+        };
+        self.pending
+            .entry(queue.to_string())
+            .or_default()
+            .upserts
+            .push((idx, id));
+    }
+
+    pub(crate) fn note_cleanup(&mut self, queue: &str, removed: Vec<String>, dedup_changed: bool) {
+        if removed.is_empty() && !dedup_changed {
+            return;
+        }
+        let entry = self.pending.entry(queue.to_string()).or_default();
+        entry.removed.extend(removed);
+        entry.dedup_changed |= dedup_changed;
+    }
+
+    pub(crate) fn note_dedup(&mut self, queue: &str) {
+        self.pending
+            .entry(queue.to_string())
+            .or_default()
+            .dedup_changed = true;
+    }
+
+    /// Persists the message-level changes recorded with `note_*`: one
+    /// journal append when a journal is open, otherwise (small state, no
+    /// journal yet, journal due for compaction, or a change that cannot be
+    /// expressed) a full snapshot via `persist()`. Either way the bytes are
+    /// written before the caller replies.
+    pub(crate) fn persist_messages(&mut self) -> Result<(), String> {
+        let compact_at = self.snapshot_len.max(crate::journal::MIN_COMPACT_BYTES);
+        let usable = !self.config.storage_path.trim().is_empty()
+            && self.journal.as_ref().is_some_and(|j| j.bytes <= compact_at);
+        if !usable {
+            return self.persist();
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let mut changes = Vec::with_capacity(pending.len());
+        for (name, p) in &pending {
+            let Some(queue) = self.queues.get(name) else {
+                continue;
+            };
+            let mut seen = std::collections::HashSet::new();
+            let mut upserts = Vec::with_capacity(p.upserts.len());
+            for (idx, id) in &p.upserts {
+                match queue.messages.get(*idx) {
+                    Some(m) if &m.id == id => {
+                        if seen.insert(*idx) {
+                            upserts.push(m);
+                        }
+                    }
+                    // Indices shifted under us: fall back to a snapshot.
+                    _ => {
+                        self.pending = pending;
+                        return self.persist();
+                    }
+                }
+            }
+            changes.push(crate::journal::QueueChangeRef {
+                name,
+                sequence: queue.sequence,
+                dedup: p.dedup_changed.then_some(&queue.dedup),
+                removed: &p.removed,
+                upserts,
+            });
+        }
+        let journal = self.journal.as_mut().expect("checked above");
+        if journal.append(&changes).is_err() {
+            // The file may end in a torn line now: never append after it.
+            // The next write takes a snapshot of whatever memory holds.
+            self.journal = None;
+            return Err("failed to persist sqs state".to_string());
+        }
+        Ok(())
+    }
+
+    /// Test hook: snapshot size from which message writes are journaled.
+    pub fn set_journal_threshold(&mut self, bytes: u64) {
+        self.journal_threshold = bytes;
+    }
+
+    /// Folds the journal into a fresh `state.json` snapshot.
+    pub fn checkpoint(&mut self) -> Result<(), String> {
+        self.persist()
     }
 
     fn load(&mut self) -> Result<(), String> {
@@ -667,7 +809,35 @@ impl Server {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.to_string()),
         };
-        let persisted = PersistedState::from_json(&data)?;
+        let mut persisted = PersistedState::from_json(&data)?;
+        let replay = crate::journal::read(std::path::Path::new(&self.config.storage_path), &data);
+        self.snapshot_len = data.len() as u64;
+        // Any journal is superseded by the snapshot the first write takes
+        // (`self.journal` stays `None` until then).
+        self.journal_on_disk = replay.file_present;
+        let mut replays: BTreeMap<String, crate::journal::QueueReplay> = BTreeMap::new();
+        for record in replay.records {
+            for mut change in record.queues {
+                let Some(queue) = persisted.queues.get_mut(&change.name) else {
+                    continue;
+                };
+                queue.sequence = change.sequence;
+                if let Some(dedup) = change.dedup.take() {
+                    queue.dedup = dedup;
+                }
+                replays
+                    .entry(change.name.clone())
+                    .or_insert_with(|| {
+                        crate::journal::QueueReplay::new(std::mem::take(&mut queue.messages))
+                    })
+                    .apply(change);
+            }
+        }
+        for (name, replay) in replays {
+            if let Some(queue) = persisted.queues.get_mut(&name) {
+                queue.messages = replay.finish();
+            }
+        }
         for (handle, mut task) in persisted.move_tasks {
             let key = if handle.is_empty() {
                 task.task_handle.clone()
@@ -700,9 +870,11 @@ impl Server {
                 tags: pq.tags,
                 created_at: pq.created_at,
                 modified_at: pq.modified_at,
+                tombstones: pq.messages.iter().filter(|m| m.deleted).count(),
                 messages: pq.messages,
                 sequence: pq.sequence,
                 dedup: pq.dedup,
+                expiry_hint: None,
             };
             if q.url.is_empty() {
                 q.url = self.queue_url(&key);
