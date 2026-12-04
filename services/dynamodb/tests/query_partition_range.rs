@@ -72,15 +72,22 @@ fn composite_key_pages_match_full_walk() {
         }
         for i in 0..(7 + p) {
             let sk = format!("{}", (i as f64) * 1.5 - 3.0);
-            call(&mut s, "PutItem", &json!({"TableName":"T",
-                "Item":{"pk":{"S":pk},"sk":{"N":sk},"v":{"N":i.to_string()}}}));
+            call(
+                &mut s,
+                "PutItem",
+                &json!({"TableName":"T",
+                "Item":{"pk":{"S":pk},"sk":{"N":sk},"v":{"N":i.to_string()}}}),
+            );
         }
     }
     for pk in PARTITIONS {
         for (cond, extra) in [
             ("sk >= :lo", json!({":lo":{"N":"-10"}})),
             ("sk > :lo", json!({":lo":{"N":"0"}})),
-            ("sk BETWEEN :lo AND :hi", json!({":lo":{"N":"-1.5"},":hi":{"N":"4.5"}})),
+            (
+                "sk BETWEEN :lo AND :hi",
+                json!({":lo":{"N":"-1.5"},":hi":{"N":"4.5"}}),
+            ),
         ] {
             for forward in [true, false] {
                 for limit in [None, Some(1), Some(3)] {
@@ -110,7 +117,11 @@ fn composite_key_pages_match_full_walk() {
 fn hash_only_and_foreign_start_key_match_full_walk() {
     let mut s = server(true);
     for pk in PARTITIONS.iter().filter(|p| !p.is_empty()) {
-        call(&mut s, "PutItem", &json!({"TableName":"T","Item":{"pk":{"S":pk}}}));
+        call(
+            &mut s,
+            "PutItem",
+            &json!({"TableName":"T","Item":{"pk":{"S":pk}}}),
+        );
     }
     for pk in PARTITIONS {
         let values = json!({":p":{"S":pk}});
@@ -121,7 +132,11 @@ fn hash_only_and_foreign_start_key_match_full_walk() {
             "KeyConditionExpression":"attribute_exists(pk) AND #k = :p",
             "ExpressionAttributeNames":{"#k":"pk"},
             "ExpressionAttributeValues": values});
-        assert_eq!(pages(&mut s, fast.clone()), pages(&mut s, reference.clone()), "{fast}");
+        assert_eq!(
+            pages(&mut s, fast.clone()),
+            pages(&mut s, reference.clone()),
+            "{fast}"
+        );
         // An ExclusiveStartKey from another partition: the walk resumes
         // after that key in table order, exactly as the full walk does.
         for start in ["a", "<x>&", "zzz"] {

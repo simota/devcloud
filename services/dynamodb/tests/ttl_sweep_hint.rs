@@ -20,9 +20,14 @@ fn call(s: &mut Server, now: i64, op: &str, body: Value) -> Value {
 }
 
 fn present(s: &mut Server, now: i64, pk: &str) -> bool {
-    call(s, now, "GetItem", json!({"TableName":"T","Key":{"pk":{"S":pk}}}))
-        .get("Item")
-        .is_some()
+    call(
+        s,
+        now,
+        "GetItem",
+        json!({"TableName":"T","Key":{"pk":{"S":pk}}}),
+    )
+    .get("Item")
+    .is_some()
 }
 
 fn put(s: &mut Server, now: i64, item: Value) {
@@ -36,15 +41,29 @@ fn skipped_sweeps_never_delay_an_expiry() {
         auth_mode: "relaxed".to_string(),
         ..Default::default()
     });
-    call(&mut s, 0, "CreateTable", json!({"TableName":"T","BillingMode":"PAY_PER_REQUEST",
+    call(
+        &mut s,
+        0,
+        "CreateTable",
+        json!({"TableName":"T","BillingMode":"PAY_PER_REQUEST",
         "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"}],
-        "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}]}));
-    call(&mut s, 0, "UpdateTimeToLive", json!({"TableName":"T",
-        "TimeToLiveSpecification":{"AttributeName":"exp","Enabled":true}}));
+        "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"}]}),
+    );
+    call(
+        &mut s,
+        0,
+        "UpdateTimeToLive",
+        json!({"TableName":"T",
+        "TimeToLiveSpecification":{"AttributeName":"exp","Enabled":true}}),
+    );
     put(&mut s, 10, json!({"pk":{"S":"a"},"exp":{"N":"1000"}}));
     put(&mut s, 10, json!({"pk":{"S":"b"},"exp":{"N":"500.5"}}));
     put(&mut s, 10, json!({"pk":{"S":"c"}}));
-    put(&mut s, 10, json!({"pk":{"S":"d"},"exp":{"S":"not a number"}}));
+    put(
+        &mut s,
+        10,
+        json!({"pk":{"S":"d"},"exp":{"S":"not a number"}}),
+    );
     assert!(present(&mut s, 100, "a"));
     // Written after the bound was computed, expiring before everything else.
     put(&mut s, 200, json!({"pk":{"S":"e"},"exp":{"N":"300"}}));
@@ -53,14 +72,28 @@ fn skipped_sweeps_never_delay_an_expiry() {
     assert!(present(&mut s, 500, "b"));
     assert!(!present(&mut s, 501, "b"));
     // An UpdateItem that lowers an existing item's TTL.
-    call(&mut s, 600, "UpdateItem", json!({"TableName":"T","Key":{"pk":{"S":"a"}},
-        "UpdateExpression":"SET exp = :e","ExpressionAttributeValues":{":e":{"N":"650"}}}));
+    call(
+        &mut s,
+        600,
+        "UpdateItem",
+        json!({"TableName":"T","Key":{"pk":{"S":"a"}},
+        "UpdateExpression":"SET exp = :e","ExpressionAttributeValues":{":e":{"N":"650"}}}),
+    );
     assert!(present(&mut s, 649, "a"));
     assert!(!present(&mut s, 650, "a"));
     // Switching the TTL attribute re-derives the bound.
-    put(&mut s, 700, json!({"pk":{"S":"f"},"exp":{"N":"5000"},"exp2":{"N":"800"}}));
-    call(&mut s, 700, "UpdateTimeToLive", json!({"TableName":"T",
-        "TimeToLiveSpecification":{"AttributeName":"exp2","Enabled":true}}));
+    put(
+        &mut s,
+        700,
+        json!({"pk":{"S":"f"},"exp":{"N":"5000"},"exp2":{"N":"800"}}),
+    );
+    call(
+        &mut s,
+        700,
+        "UpdateTimeToLive",
+        json!({"TableName":"T",
+        "TimeToLiveSpecification":{"AttributeName":"exp2","Enabled":true}}),
+    );
     assert!(present(&mut s, 799, "f"));
     assert!(!present(&mut s, 800, "f"));
     assert!(present(&mut s, 10_000, "c"));
