@@ -102,6 +102,34 @@ pub struct TableState {
     pub resource_policy: String,
     pub resource_policy_revision: String,
     pub auto_scaling: Option<crate::global_tables::TableAutoScalingState>,
+    /// Lower bound on the TTL values held by `items`, so the per-request
+    /// TTL sweep can skip tables where nothing can have expired yet. `None`
+    /// means unknown (the next sweep scans and recomputes it).
+    pub(crate) ttl_hint: Option<TtlHint>,
+}
+
+/// See [`TableState::ttl_hint`].
+#[derive(Clone, Debug)]
+pub(crate) struct TtlHint {
+    /// The TTL attribute the bound was computed for.
+    attribute: String,
+    /// The smallest valid numeric TTL value of any item (by
+    /// `compare_number_strings`, the comparator `ttl_item_expired` uses);
+    /// `None` when no item carries one.
+    min: Option<String>,
+}
+
+impl TtlHint {
+    fn lower_to(&mut self, item: &Item) {
+        if let Some(value) = ttl_number(item, &self.attribute) {
+            let lower = self.min.as_deref().is_none_or(|m| {
+                crate::number::compare_number_strings(value, m) == std::cmp::Ordering::Less
+            });
+            if lower {
+                self.min = Some(value.to_string());
+            }
+        }
+    }
 }
 
 impl TableState {
@@ -115,6 +143,7 @@ impl TableState {
             resource_policy: String::new(),
             resource_policy_revision: String::new(),
             auto_scaling: None,
+            ttl_hint: None,
         }
     }
 }
@@ -142,6 +171,19 @@ pub struct Server {
     /// a failed attempt leaves a table dirty until it is (re)persisted
     /// correctly — this never leaves a stale cache entry behind.
     dirty_tables: std::collections::BTreeSet<String>,
+    /// Open journal extending the last snapshot (see `crate::journal`);
+    /// `None` means the next write must rewrite `state.json`.
+    journal: Option<crate::journal::Journal>,
+    /// Whether a `state.journal` file may exist on disk.
+    journal_on_disk: bool,
+    /// Size of the last snapshot written (or loaded).
+    snapshot_len: u64,
+    /// Snapshots at least this large switch item writes to the journal.
+    journal_threshold: u64,
+    /// Item keys written by the in-flight operation, per table, with the
+    /// table's stream length before the operation. Drained by
+    /// `persist_items`.
+    pending_items: BTreeMap<String, (std::collections::BTreeSet<String>, usize)>,
     /// Test hook: when set, used in place of the wall clock for `now_unix` /
     /// stream labels so success bodies are byte-reproducible.
     fixed_now_unix: Option<i64>,
@@ -165,6 +207,11 @@ impl Server {
             load_err: None,
             table_cache: BTreeMap::new(),
             dirty_tables: std::collections::BTreeSet::new(),
+            journal: None,
+            journal_on_disk: false,
+            snapshot_len: 0,
+            journal_threshold: crate::journal::DEFAULT_JOURNAL_THRESHOLD,
+            pending_items: BTreeMap::new(),
             fixed_now_unix: None,
             fixed_now_millis: None,
         };
@@ -310,6 +357,33 @@ impl Server {
             Err(err) => return Err(err.to_string()),
         };
         let persisted = PersistedState::from_slice(&data).map_err(|e| e.to_string())?;
+        let replay = crate::journal::read(std::path::Path::new(&self.config.storage_path), &data);
+        self.snapshot_len = data.len() as u64;
+        // Any journal (even a stale or torn one) is superseded by the
+        // snapshot the first write takes, since `self.journal` stays `None`.
+        self.journal_on_disk = replay.file_present;
+        drop(data);
+        let mut persisted = persisted;
+        for record in replay.records {
+            for change in record.tables {
+                let Some(table) = persisted.tables.get_mut(&change.name) else {
+                    continue;
+                };
+                table.description = change.description;
+                for (key, item) in change.items {
+                    match item {
+                        Some(item) => {
+                            table.items.insert(key, item);
+                        }
+                        None => {
+                            table.items.remove(&key);
+                        }
+                    }
+                }
+                table.stream_records.truncate(change.stream_from);
+                table.stream_records.extend(change.stream_records);
+            }
+        }
         for (name, table) in persisted.tables {
             let mut state = TableState {
                 description: table.description,
@@ -320,6 +394,7 @@ impl Server {
                 resource_policy: table.resource_policy,
                 resource_policy_revision: table.resource_policy_revision,
                 auto_scaling: table.auto_scaling,
+                ttl_hint: None,
             };
             state.description.item_count = state.items.len() as i64;
             update_index_item_counts(&mut state);
@@ -417,12 +492,93 @@ impl Server {
         std::fs::rename(&tmp, self.state_path())
             .map_err(|_| ApiError::internal("failed to persist dynamodb state"))?;
 
+        // The snapshot now holds everything: start a fresh journal bound to
+        // it (or, below the threshold, drop any journal from a larger past).
+        self.snapshot_len = buf.len() as u64;
+        self.pending_items.clear();
+        self.journal = None;
+        if self.snapshot_len >= self.journal_threshold {
+            // On failure the stale journal's header no longer matches the
+            // new snapshot, so it is ignored on load; writes keep taking
+            // snapshots until a journal starts.
+            self.journal = crate::journal::Journal::start(dir, &buf).ok();
+            self.journal_on_disk = true;
+        } else if self.journal_on_disk {
+            if std::fs::remove_file(crate::journal::journal_path(dir)).is_ok() {
+                self.journal_on_disk = false;
+            }
+        }
+
         // Only commit cache/dirty updates once the write has landed.
         self.table_cache.extend(fresh);
         self.dirty_tables.clear();
         self.table_cache
             .retain(|name, _| self.tables.contains_key(name));
         Ok(())
+    }
+
+    /// Records that the in-flight operation wrote (or deleted) `key` in
+    /// `table`. Call before appending the operation's stream records.
+    fn note_item_write(&mut self, table: &str, key: &str) {
+        let stream_len = self
+            .tables
+            .get(table)
+            .map_or(0, |state| state.stream_records.len());
+        self.pending_items
+            .entry(table.to_string())
+            .or_insert_with(|| (std::collections::BTreeSet::new(), stream_len))
+            .0
+            .insert(key.to_string());
+    }
+
+    /// Persists an item-level operation whose writes were recorded with
+    /// `note_item_write`: appends one journal record when a journal is
+    /// open, otherwise (small state, no journal yet, or journal due for
+    /// compaction) rewrites the snapshot via `persist()`. Durability is the
+    /// same either way: the bytes are written before the caller replies.
+    fn persist_items(&mut self) -> Result<(), ApiError> {
+        let pending = std::mem::take(&mut self.pending_items);
+        let compact_at = self.snapshot_len.max(crate::journal::MIN_COMPACT_BYTES);
+        let journal_usable = self.journal.as_ref().is_some_and(|j| j.bytes <= compact_at)
+            && !self.config.storage_path.is_empty();
+        if !journal_usable {
+            return self.persist();
+        }
+        let mut changes = Vec::with_capacity(pending.len());
+        for (name, (keys, stream_from)) in &pending {
+            let Some(state) = self.tables.get(name) else {
+                continue;
+            };
+            let stream_from = (*stream_from).min(state.stream_records.len());
+            changes.push(crate::journal::TableChangeRef {
+                name,
+                description: &state.description,
+                items: keys
+                    .iter()
+                    .map(|k| (k.as_str(), state.items.get(k)))
+                    .collect(),
+                stream_from,
+                stream_records: &state.stream_records[stream_from..],
+            });
+        }
+        let journal = self.journal.as_mut().expect("checked above");
+        if journal.append(&changes).is_err() {
+            // The file may now end in a torn line: never append after it.
+            // The caller rolls back; the next write takes a snapshot.
+            self.journal = None;
+            return Err(ApiError::internal("failed to persist dynamodb state"));
+        }
+        Ok(())
+    }
+
+    /// Test hook: snapshot size from which item writes are journaled.
+    pub fn set_journal_threshold(&mut self, bytes: u64) {
+        self.journal_threshold = bytes;
+    }
+
+    /// Folds the journal into a fresh `state.json` snapshot.
+    pub fn checkpoint(&mut self) -> Result<(), ApiError> {
+        self.persist()
     }
 
     fn table_arn(&self, table_name: &str) -> String {
@@ -757,10 +913,11 @@ impl Server {
 
         let existed = old_item.is_some();
         let stream_len = self.tables[&request.table_name].stream_records.len();
+        self.note_item_write(&request.table_name, &key);
         let state = self.tables.get_mut(&request.table_name).unwrap();
         state.items.insert(key.clone(), request.item.clone());
         state.description.item_count = state.items.len() as i64;
-        update_index_item_counts(state);
+        adjust_index_item_counts(state, old_item.as_ref(), Some(&request.item));
         self.dirty_tables.insert(request.table_name.clone());
         self.append_stream_record(
             &request.table_name,
@@ -768,7 +925,7 @@ impl Server {
             old_item.as_ref(),
             Some(&request.item),
         );
-        if let Err(err) = self.persist() {
+        if let Err(err) = self.persist_items() {
             let state = self.tables.get_mut(&request.table_name).unwrap();
             match &old_item {
                 Some(prev) => {
@@ -900,15 +1057,16 @@ impl Server {
         })?;
 
         let stream_len = self.tables[&request.table_name].stream_records.len();
+        self.note_item_write(&request.table_name, &key);
         let state = self.tables.get_mut(&request.table_name).unwrap();
         state.items.remove(&key);
         state.description.item_count = state.items.len() as i64;
-        update_index_item_counts(state);
+        adjust_index_item_counts(state, old_item.as_ref(), None);
         // Append the REMOVE record (no-op if the stream is disabled or the item
         // did not exist).
         self.append_stream_record(&request.table_name, "REMOVE", old_item.as_ref(), None);
         self.dirty_tables.insert(request.table_name.clone());
-        if let Err(err) = self.persist() {
+        if let Err(err) = self.persist_items() {
             let state = self.tables.get_mut(&request.table_name).unwrap();
             if let Some(prev) = &old_item {
                 state.items.insert(key, prev.clone());
@@ -1010,11 +1168,12 @@ impl Server {
             .map_err(ApiError::validation)?;
 
         let stream_len = self.tables[&request.table_name].stream_records.len();
+        self.note_item_write(&request.table_name, &key);
         let state = self.tables.get_mut(&request.table_name).unwrap();
         let existed = old_item.is_some();
         state.items.insert(key.clone(), updated.clone());
         state.description.item_count = state.items.len() as i64;
-        update_index_item_counts(state);
+        adjust_index_item_counts(state, old_item.as_ref(), Some(&updated));
         self.dirty_tables.insert(request.table_name.clone());
         self.append_stream_record(
             &request.table_name,
@@ -1022,7 +1181,7 @@ impl Server {
             old_item.as_ref(),
             Some(&updated),
         );
-        if let Err(err) = self.persist() {
+        if let Err(err) = self.persist_items() {
             let state = self.tables.get_mut(&request.table_name).unwrap();
             match &old_item {
                 Some(prev) => {
@@ -1140,20 +1299,64 @@ impl Server {
                 ctx.mark_unbounded("dynamodb:Attributes");
             }
         })?;
-        let mut items = crate::query::sorted_items_for_query(
-            &state.items,
-            &state.description,
-            &request.index_name,
-        );
-        if request.scan_index_forward == Some(false) {
-            crate::query::reverse_items(&mut items);
-        }
         let start_key =
             crate::query::start_key_string(&state.description, &request.exclusive_start_key)
                 .map_err(ApiError::validation)?;
         let names = &request.expression_attribute_names;
         let values = &request.expression_attribute_values;
         let key_expr = &request.key_condition_expression;
+        // Items failing the leading `pk = :v` conjunct can never match (see
+        // `leading_key_equality`), so they are dropped before the sort
+        // instead of being sorted and rejected one by one. The start-key
+        // item is kept regardless: pagination resumes after it even when it
+        // would not itself match.
+        let leading = crate::expression::leading_key_equality(key_expr, names, values);
+        let partition_prefix = leading.as_ref().and_then(|(attr, expected)| {
+            crate::query::partition_key_prefix(
+                &state.description,
+                &request.index_name,
+                attr,
+                expected,
+            )
+        });
+        let mut items = if let Some(prefix) = partition_prefix {
+            // Base-table query on one partition: its items are one
+            // contiguous key range, so only that range is visited.
+            let partition = state
+                .items
+                .range::<str, _>((
+                    std::ops::Bound::Included(prefix.as_str()),
+                    std::ops::Bound::Unbounded,
+                ))
+                .take_while(|(key, _)| key.starts_with(prefix.as_str()));
+            let start_outside = state
+                .items
+                .get_key_value(start_key.as_str())
+                .filter(|(key, _)| !key.starts_with(prefix.as_str()));
+            crate::query::sort_keyed_items(
+                partition.chain(start_outside),
+                &state.description,
+                &request.index_name,
+            )
+        } else {
+            crate::query::sorted_items_for_query_where(
+                &state.items,
+                &state.description,
+                &request.index_name,
+                |key, item| match &leading {
+                    None => true,
+                    Some((attr, expected)) => {
+                        key == start_key
+                            || item
+                                .get(attr)
+                                .is_some_and(|actual| attribute_values_equal(actual, expected))
+                    }
+                },
+            )
+        };
+        if request.scan_index_forward == Some(false) {
+            crate::query::reverse_items(&mut items);
+        }
         let mut response = crate::query::collect_items(
             &state.description,
             &request.index_name,
@@ -1603,26 +1806,23 @@ impl Server {
             }
         }
         for write in plan {
+            self.note_item_write(&write.table, &write.key);
             let state = self.tables.get_mut(&write.table).unwrap();
-            match &write.put {
-                Some(item) => {
-                    state.items.insert(write.key.clone(), item.clone());
-                }
-                None => {
-                    state.items.remove(&write.key);
-                }
-            }
+            let prev = match &write.put {
+                Some(item) => state.items.insert(write.key.clone(), item.clone()),
+                None => state.items.remove(&write.key),
+            };
+            adjust_index_item_counts(state, prev.as_ref(), write.put.as_ref());
             touched.insert(write.table.clone());
         }
         for table in &touched {
             let state = self.tables.get_mut(table).unwrap();
             state.description.item_count = state.items.len() as i64;
-            update_index_item_counts(state);
         }
         for table in &touched {
             self.dirty_tables.insert(table.clone());
         }
-        if let Err(err) = self.persist() {
+        if let Err(err) = self.persist_items() {
             for (table, key, prev) in backups.into_iter().rev() {
                 if let Some(state) = self.tables.get_mut(&table) {
                     match prev {
@@ -2262,19 +2462,48 @@ impl Server {
     /// HTTP layer). `now_unix` is the comparison time.
     pub fn expire_ttl_items(&mut self, now_unix: i64) -> Result<(), ApiError> {
         let mut changed_tables: Vec<(String, Vec<String>)> = Vec::new();
+        let mut new_hints: Vec<(String, TtlHint)> = Vec::new();
+        let now_str = now_unix.to_string();
         for (name, state) in &self.tables {
             let ttl = ttl_description(&state.description);
             if ttl.time_to_live_status != "ENABLED" || ttl.attribute_name.is_empty() {
                 continue;
             }
-            let expired: Vec<String> = state
-                .items
-                .iter()
-                .filter(|(_, item)| ttl_item_expired(item, &ttl.attribute_name, now_unix))
-                .map(|(k, _)| k.clone())
-                .collect();
+            // Nothing can be expired while the smallest TTL value is > now:
+            // skip the sweep (it walked every item on every request).
+            if let Some(hint) = &state.ttl_hint {
+                if hint.attribute == ttl.attribute_name
+                    && hint.min.as_deref().is_none_or(|m| {
+                        crate::number::compare_number_strings(m, &now_str)
+                            == std::cmp::Ordering::Greater
+                    })
+                {
+                    continue;
+                }
+            }
+            let mut hint = TtlHint {
+                attribute: ttl.attribute_name.clone(),
+                min: None,
+            };
+            let mut expired: Vec<String> = Vec::new();
+            for (key, item) in &state.items {
+                if ttl_item_expired(item, &ttl.attribute_name, now_unix) {
+                    expired.push(key.clone());
+                } else {
+                    hint.lower_to(item);
+                }
+            }
+            new_hints.push((name.clone(), hint));
             if !expired.is_empty() {
                 changed_tables.push((name.clone(), expired));
+            }
+        }
+        // Valid whether or not the removal below persists: a rollback
+        // re-inserts items through `update_index_item_counts`, which drops
+        // the hint again.
+        for (name, hint) in new_hints {
+            if let Some(state) = self.tables.get_mut(&name) {
+                state.ttl_hint = Some(hint);
             }
         }
         if changed_tables.is_empty() {
@@ -2283,19 +2512,22 @@ impl Server {
         // Back up for rollback.
         let mut backups: Vec<(String, String, Item)> = Vec::new();
         for (table, keys) in &changed_tables {
+            for key in keys {
+                self.note_item_write(table, key);
+            }
             let state = self.tables.get_mut(table).unwrap();
             for key in keys {
                 if let Some(item) = state.items.remove(key) {
+                    adjust_index_item_counts(state, Some(&item), None);
                     backups.push((table.clone(), key.clone(), item));
                 }
             }
             state.description.item_count = state.items.len() as i64;
-            update_index_item_counts(state);
         }
         for (table, _) in &changed_tables {
             self.dirty_tables.insert(table.clone());
         }
-        if let Err(err) = self.persist() {
+        if let Err(err) = self.persist_items() {
             for (table, key, item) in backups {
                 if let Some(state) = self.tables.get_mut(&table) {
                     state.items.insert(key, item);
@@ -3882,18 +4114,20 @@ fn ttl_description(description: &TableDescription) -> TimeToLiveDescription {
 
 /// True when an item's TTL attribute (a UNIX-seconds number) is at or before
 /// `now_unix`. Mirrors `ttlItemExpired`.
-fn ttl_item_expired(value: &Item, attribute_name: &str, now_unix: i64) -> bool {
-    let Some(seconds) = value
+/// The item's TTL value when it is a valid number (the only values TTL acts on).
+fn ttl_number<'a>(value: &'a Item, attribute_name: &str) -> Option<&'a str> {
+    value
         .get(attribute_name)
         .and_then(|a| a.as_object())
         .and_then(|o| o.get("N"))
         .and_then(Value::as_str)
-    else {
+        .filter(|s| crate::number::is_valid_number(s))
+}
+
+fn ttl_item_expired(value: &Item, attribute_name: &str, now_unix: i64) -> bool {
+    let Some(seconds) = ttl_number(value, attribute_name) else {
         return false;
     };
-    if !crate::number::is_valid_number(seconds) {
-        return false;
-    }
     // Expired when the stored expiry is <= now.
     crate::number::compare_number_strings(seconds, &now_unix.to_string())
         != std::cmp::Ordering::Greater
@@ -4209,9 +4443,33 @@ fn item_has_all_keys(value: &Item, schema: &[KeySchemaElement]) -> bool {
         .all(|element| value.contains_key(&element.attribute_name))
 }
 
+/// Incrementally updates per-index `ItemCount` for one item replacing
+/// another, keeping it equal to what `update_index_item_counts` would
+/// recompute without walking the whole table.
+fn adjust_index_item_counts(state: &mut TableState, old: Option<&Item>, new: Option<&Item>) {
+    // Every incremental item write passes through here; keep the TTL lower
+    // bound valid for the item being written.
+    if let (Some(hint), Some(item)) = (state.ttl_hint.as_mut(), new) {
+        hint.lower_to(item);
+    }
+    let delta = |schema: &[KeySchemaElement]| {
+        i64::from(new.is_some_and(|i| item_has_all_keys(i, schema)))
+            - i64::from(old.is_some_and(|i| item_has_all_keys(i, schema)))
+    };
+    for index in &mut state.description.global_secondary_indexes {
+        index.item_count += delta(&index.key_schema);
+    }
+    for index in &mut state.description.local_secondary_indexes {
+        index.item_count += delta(&index.key_schema);
+    }
+}
+
 /// Recomputes per-index `ItemCount` from the table's items. Mirrors
 /// `updateIndexItemCounts`.
 pub(crate) fn update_index_item_counts(state: &mut TableState) {
+    // Called after bulk changes (load, rollbacks): the TTL bound may no
+    // longer cover every item.
+    state.ttl_hint = None;
     let items: Vec<&Item> = state.items.values().collect();
     for index in &mut state.description.global_secondary_indexes {
         index.item_count = items

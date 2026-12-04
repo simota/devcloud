@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::auth;
@@ -237,7 +237,7 @@ async fn handle_conn(
     write_response(&mut stream, response).await
 }
 
-pub(crate) async fn read_request<S: AsyncRead + Unpin>(
+pub(crate) async fn read_request<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
 ) -> std::io::Result<Option<Request>> {
     let mut buf = Vec::new();
@@ -282,6 +282,15 @@ pub(crate) async fn read_request<S: AsyncRead + Unpin>(
     let is_chunked = headers
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    // SDKs (botocore, the Java/Go/JS SDKs for large bodies) send
+    // `Expect: 100-continue` on PutObject/UploadPart and hold the body back
+    // until the server answers. Without an interim `100 Continue` every such
+    // upload stalls for the client's expect timeout (1 s in botocore) before
+    // the body is sent anyway (RFC 9110 §10.1.1).
+    if expects_continue(&headers) && received.is_empty() {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+        stream.flush().await?;
+    }
     let body = if is_chunked {
         read_http_chunked_body(stream, received).await?
     } else {
@@ -298,6 +307,18 @@ pub(crate) async fn read_request<S: AsyncRead + Unpin>(
         headers,
         body,
     }))
+}
+
+/// Whether the client waits for `100 Continue` before sending a body.
+fn expects_continue(headers: &BTreeMap<String, String>) -> bool {
+    let has_body = headers.contains_key("transfer-encoding")
+        || headers
+            .get("content-length")
+            .is_some_and(|v| v.trim() != "0");
+    has_body
+        && headers
+            .get("expect")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("100-continue"))
 }
 
 /// A repeated `Content-Length` is only valid when every value agrees (RFC 9110).
@@ -4772,6 +4793,44 @@ mod tests {
 
     fn wire(headers: &str, body: &str) -> Vec<u8> {
         format!("PUT /data/k HTTP/1.1\r\nHost: h\r\n{headers}\r\n{body}").into_bytes()
+    }
+
+    #[tokio::test]
+    async fn expect_continue_gets_interim_response_before_body() {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        let reader = tokio::spawn(async move { read_request(&mut server).await.unwrap() });
+        client
+            .write_all(b"PUT /data/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\nExpect: 100-continue\r\n\r\n")
+            .await
+            .unwrap();
+        // The client holds the body back until the interim response arrives.
+        let mut interim = [0u8; 25];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.read_exact(&mut interim),
+        )
+        .await
+        .expect("server must answer Expect: 100-continue without waiting for the body")
+        .unwrap();
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        client.write_all(b"hello").await.unwrap();
+        assert_eq!(reader.await.unwrap().unwrap().body, b"hello");
+    }
+
+    #[tokio::test]
+    async fn no_interim_response_without_expect_or_body() {
+        for head in [
+            "PUT /data/k HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello",
+            "GET /data/k HTTP/1.1\r\nHost: h\r\nExpect: 100-continue\r\n\r\n",
+        ] {
+            let (mut client, mut server) = tokio::io::duplex(1024);
+            client.write_all(head.as_bytes()).await.unwrap();
+            read_request(&mut server).await.unwrap().unwrap();
+            drop(server);
+            let mut rest = Vec::new();
+            client.read_to_end(&mut rest).await.unwrap();
+            assert!(rest.is_empty(), "unexpected interim bytes for {head:?}");
+        }
     }
 
     #[tokio::test]

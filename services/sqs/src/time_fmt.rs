@@ -83,6 +83,59 @@ pub fn is_zero(s: &str) -> bool {
 }
 
 fn parse_rfc3339_nanos(s: &str) -> Option<i128> {
+    if let Some(n) = parse_canonical_nanos(s.as_bytes()) {
+        return Some(n);
+    }
+    parse_rfc3339_nanos_general(s)
+}
+
+/// Allocation-free fast path for the exact shape `now_rfc3339` /
+/// `rfc3339_from_unix` produce (`YYYY-MM-DDTHH:MM:SS[.f{1,9}]Z`). Returns
+/// `None` for anything else, which then takes the general parser; for every
+/// input it accepts it returns exactly what the general parser would.
+/// Timestamps are parsed for every message on every queue scan, so this is
+/// on the hot path of send/receive.
+fn parse_canonical_nanos(b: &[u8]) -> Option<i128> {
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<i64> {
+        let mut v = 0i64;
+        for &c in &b[range] {
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            v = v * 10 + i64::from(c - b'0');
+        }
+        Some(v)
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let nanos: i128 = match &b[19..] {
+        [b'Z'] => 0,
+        [b'.', frac @ .., b'Z'] if (1..=9).contains(&frac.len()) => {
+            let mut v: i128 = 0;
+            for &c in frac {
+                if !c.is_ascii_digit() {
+                    return None;
+                }
+                v = v * 10 + i128::from(c - b'0');
+            }
+            v * 10i128.pow(9 - frac.len() as u32)
+        }
+        _ => return None,
+    };
+    let secs = days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+    Some((secs as i128) * 1_000_000_000 + nanos)
+}
+
+fn parse_rfc3339_nanos_general(s: &str) -> Option<i128> {
     let (date, rest) = s.split_once('T')?;
     let time = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z'))?;
     let mut dp = date.split('-');
@@ -156,4 +209,43 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod fast_parse_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_fast_path_matches_general_parser() {
+        let mut inputs: Vec<String> = vec![
+            "2026-04-30T10:00:00Z".into(),
+            "2026-04-30T10:00:00.5Z".into(),
+            "2026-04-30T10:00:00.123456789Z".into(),
+            "2026-04-30T10:00:00.1234567891Z".into(),
+            "1970-01-01T00:00:00Z".into(),
+            "0001-01-01T00:00:00Z".into(),
+            "2026-04-30T10:00:00z".into(),
+            "2026-04-30T10:00:00.Z".into(),
+            "2026-4-30T10:00:00Z".into(),
+            "2026-04-30 10:00:00Z".into(),
+            "2026-04-30T10:00:00+00:00".into(),
+            "2026-04-30T10:00:0aZ".into(),
+            "".into(),
+        ];
+        for secs in [0i64, 1, 86_399, 951_782_400, 1_780_000_000, 4_102_444_799] {
+            for nanos in [0u32, 1, 10, 500_000_000, 123_456_789, 999_999_999] {
+                inputs.push(rfc3339_from_unix(secs, nanos));
+            }
+        }
+        for s in &inputs {
+            if let Some(fast) = parse_canonical_nanos(s.as_bytes()) {
+                assert_eq!(Some(fast), parse_rfc3339_nanos_general(s), "{s}");
+            }
+            assert_eq!(
+                parse_rfc3339_nanos(s),
+                parse_rfc3339_nanos_general(s),
+                "{s}"
+            );
+        }
+    }
 }

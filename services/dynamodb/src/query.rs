@@ -17,44 +17,94 @@ use crate::attribute::{extract_key, item_key, project_result_item};
 use crate::model::{Item, KeySchemaElement, TableDescription};
 
 /// An item paired with its internal key string (the `json.Marshal` of its key
-/// attributes), mirroring legacy `keyedItem`.
-#[derive(Clone)]
-pub struct KeyedItem {
-    pub key: String,
-    pub value: Item,
+/// attributes), mirroring legacy `keyedItem`. Borrows from the table so that
+/// sorting a large table does not deep-clone every item.
+#[derive(Clone, Copy)]
+pub struct KeyedItem<'a> {
+    pub key: &'a str,
+    pub value: &'a Item,
 }
 
 /// Sorts items by the given key schema, then by key string, mirroring
 /// `sortedItemsForQuery`.
-pub fn sorted_items_for_query(
-    items: &BTreeMap<String, Item>,
+pub fn sorted_items_for_query<'a>(
+    items: &'a BTreeMap<String, Item>,
     description: &TableDescription,
     index_name: &str,
-) -> Vec<KeyedItem> {
-    let mut out: Vec<KeyedItem> = items
-        .iter()
-        .map(|(k, v)| KeyedItem {
-            key: k.clone(),
-            value: v.clone(),
-        })
-        .collect();
+) -> Vec<KeyedItem<'a>> {
+    sorted_items_for_query_where(items, description, index_name, |_, _| true)
+}
+
+/// Like [`sorted_items_for_query`], restricted to items for which `keep`
+/// holds. The relative order of the kept items is exactly their order in the
+/// unrestricted sort (the ordering is total: schema values, then key string),
+/// so callers may drop items they can prove irrelevant before paying for the
+/// sort.
+pub fn sorted_items_for_query_where<'a>(
+    items: &'a BTreeMap<String, Item>,
+    description: &TableDescription,
+    index_name: &str,
+    mut keep: impl FnMut(&str, &Item) -> bool,
+) -> Vec<KeyedItem<'a>> {
+    sort_keyed_items(
+        items.iter().filter(|(k, v)| keep(k, v)),
+        description,
+        index_name,
+    )
+}
+
+/// Sorts the given `(key, item)` pairs exactly as [`sorted_items_for_query`]
+/// orders them.
+pub fn sort_keyed_items<'a>(
+    items: impl Iterator<Item = (&'a String, &'a Item)>,
+    description: &TableDescription,
+    index_name: &str,
+) -> Vec<KeyedItem<'a>> {
+    let mut out: Vec<KeyedItem<'a>> = items.map(|(k, v)| KeyedItem { key: k, value: v }).collect();
     let schema = query_key_schema(description, index_name);
     out.sort_by(
-        |a, b| match compare_items_by_schema(&a.value, &b.value, schema) {
-            Ordering::Equal => a.key.cmp(&b.key),
+        |a, b| match compare_items_by_schema(a.value, b.value, schema) {
+            Ordering::Equal => a.key.cmp(b.key),
             ord => ord,
         },
     );
     out
 }
 
-/// Like `sorted_items_for_query` but, for an index, drops items missing any of
-/// the index key attributes. Mirrors `sortedItemsForScan`.
-pub fn sorted_items_for_scan(
-    items: &BTreeMap<String, Item>,
+/// For a base-table query whose key condition pins the partition key
+/// (`leading_key_equality` on the table's HASH attribute), returns the prefix
+/// every stored key of that partition starts with. Item keys are the
+/// `wire_json` encoding of the key values in key-schema order (see
+/// `attribute::item_key`), and that encoding is canonical, so an item's key
+/// has this prefix exactly when its partition value is structurally equal to
+/// `expected` — the same test `attribute_values_equal` applies.
+pub fn partition_key_prefix(
     description: &TableDescription,
     index_name: &str,
-) -> Vec<KeyedItem> {
+    attr: &str,
+    expected: &serde_json::Value,
+) -> Option<String> {
+    let first = description.key_schema.first()?;
+    if !index_name.is_empty() || first.key_type != "HASH" || first.attribute_name != attr {
+        return None;
+    }
+    let mut prefix = String::from("[");
+    prefix.push_str(&crate::wire_json::marshal_string(expected));
+    prefix.push(if description.key_schema.len() > 1 {
+        ','
+    } else {
+        ']'
+    });
+    Some(prefix)
+}
+
+/// Like `sorted_items_for_query` but, for an index, drops items missing any of
+/// the index key attributes. Mirrors `sortedItemsForScan`.
+pub fn sorted_items_for_scan<'a>(
+    items: &'a BTreeMap<String, Item>,
+    description: &TableDescription,
+    index_name: &str,
+) -> Vec<KeyedItem<'a>> {
     let sorted = sorted_items_for_query(items, description, index_name);
     if index_name.is_empty() {
         return sorted;
@@ -62,7 +112,7 @@ pub fn sorted_items_for_scan(
     let schema = query_key_schema(description, index_name);
     sorted
         .into_iter()
-        .filter(|c| item_has_all_keys(&c.value, schema))
+        .filter(|c| item_has_all_keys(c.value, schema))
         .collect()
 }
 
@@ -152,7 +202,7 @@ pub fn collect_items(
             started = candidate.key == start_key;
             continue;
         }
-        let matched = matcher(&candidate.value)?;
+        let matched = matcher(candidate.value)?;
         if matched || limit_counts_unmatched {
             scanned += 1;
         }
@@ -163,7 +213,7 @@ pub fn collect_items(
                     candidate,
                     response_items,
                     scanned,
-                    has_more_items(source, &candidate.key),
+                    has_more_items(source, candidate.key),
                 ));
             }
             continue;
@@ -171,15 +221,15 @@ pub fn collect_items(
         response_items.push(project_result_item(
             description,
             index_name,
-            &candidate.value,
+            candidate.value,
             projection,
             names,
         ));
         if limit > 0 && scanned == limit {
             let has_more = if limit_counts_unmatched {
-                has_more_items(source, &candidate.key)
+                has_more_items(source, candidate.key)
             } else {
-                has_more_matches(source, &candidate.key, &mut matcher)?
+                has_more_matches(source, candidate.key, &mut matcher)?
             };
             return Ok(limited_items_response(
                 description,
@@ -211,7 +261,7 @@ fn limited_items_response(
 ) -> Map<String, Value> {
     let mut response = items_response(items, scanned);
     if has_more {
-        if let Ok(last_key) = extract_key(description, &candidate.value) {
+        if let Ok(last_key) = extract_key(description, candidate.value) {
             response.insert(
                 "LastEvaluatedKey".to_string(),
                 serde_json::to_value(last_key).unwrap(),
@@ -244,7 +294,7 @@ fn has_more_matches(
             found = candidate.key == after_key;
             continue;
         }
-        if matcher(&candidate.value)? {
+        if matcher(candidate.value)? {
             return Ok(true);
         }
     }

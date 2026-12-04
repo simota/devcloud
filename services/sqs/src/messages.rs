@@ -161,10 +161,9 @@ impl Server {
         if name.is_empty() || !self.queues.contains_key(&name) {
             return Err("queue does not exist".into());
         }
-        // Snapshot only the fields this function mutates (messages, sequence,
-        // dedup) rather than the whole QueueState — attributes/tags/name/url/
-        // arn/timestamps are never touched here.
-        let previous_messages = self.queues.get(&name).unwrap().messages.clone();
+        // Undo state for a persist failure: the append below, the FIFO
+        // sequence, and the dedup map. (Retention cleanup is not undone: it
+        // only drops messages no receive could return.)
         let previous_sequence = self.queues.get(&name).unwrap().sequence;
         let previous_dedup = self.queues.get(&name).unwrap().dedup.clone();
 
@@ -173,7 +172,9 @@ impl Server {
             return Err("DelaySeconds is not supported for FIFO queue messages".into());
         }
         let now = now_rfc3339();
-        cleanup_expired_messages(self.queues.get_mut(&name).unwrap(), &now);
+        let (removed, dedup_changed) =
+            cleanup_expired_messages(self.queues.get_mut(&name).unwrap(), &now);
+        self.note_cleanup(&name, removed, dedup_changed);
 
         let queue = self.queues.get(&name).unwrap();
         let mut delay_seconds = int_attribute(&queue.attributes, "DelaySeconds", 0);
@@ -204,6 +205,7 @@ impl Server {
         if fifo {
             let dedup_id = fifo_deduplication_id(queue, input)?;
             cleanup_expired_deduplication(self.queues.get_mut(&name).unwrap(), &now);
+            self.note_dedup(&name);
             let queue = self.queues.get(&name).unwrap();
             if let Some(deduped) = queue.dedup.get(&dedup_id) {
                 if before(&now, &deduped.expires_at) {
@@ -227,9 +229,11 @@ impl Server {
 
         let queue = self.queues.get_mut(&name).unwrap();
         queue.messages.push(message.clone());
-        if let Err(e) = self.persist() {
+        let pushed = queue.messages.len() - 1;
+        self.note_upsert(&name, pushed);
+        if let Err(e) = self.persist_messages() {
             let queue = self.queues.get_mut(&name).unwrap();
-            queue.messages = previous_messages;
+            queue.messages.truncate(pushed);
             queue.sequence = previous_sequence;
             queue.dedup = previous_dedup;
             return Err(e);
@@ -385,13 +389,16 @@ impl Server {
                 .find(|(_, q)| q.arn == p.dead_letter_target_arn)
                 .map(|(n, _)| n.clone())
         });
-        let previous_queue = self.queues.get(name).unwrap().clone();
-        let previous_dlq = dlq_name
-            .as_ref()
-            .filter(|n| n.as_str() != name)
-            .map(|n| (n.clone(), self.queues.get(n).unwrap().clone()));
         let now = now_rfc3339();
-        cleanup_expired_messages(self.queues.get_mut(name).unwrap(), &now);
+        let (removed, dedup_changed) =
+            cleanup_expired_messages(self.queues.get_mut(name).unwrap(), &now);
+        self.note_cleanup(name, removed, dedup_changed);
+        // Undo state for a persist failure: every message this scan touches
+        // (delivered or redriven) and the DLQ's length before redrives.
+        let dlq_len_before = dlq_name
+            .as_ref()
+            .map(|n| (n.clone(), self.queues.get(n).unwrap().messages.len()));
+        let mut touched: Vec<(usize, MessageState)> = Vec::new();
 
         let queue = self.queues.get(name).unwrap();
         let default_vis = self.default_visibility_timeout_seconds();
@@ -415,35 +422,37 @@ impl Server {
         let mut changed = false;
         // Indices of messages to redrive to a DLQ after the scan (need &mut self).
         let count = self.queues.get(name).unwrap().messages.len();
+        let now_nanos = crate::time_fmt::unix_nanos_from_rfc3339(&now);
         for i in 0..count {
             if messages.len() as i64 >= max_messages {
                 break;
             }
-            // Re-borrow per iteration; redrive mutates other queues.
-            let (deleted, group, available_at, invisible_until) = {
+            // Re-borrow per iteration; redrive mutates other queues. Only
+            // the group id is copied out, and only for live messages.
+            let (group, not_ready) = {
                 let m = &self.queues.get(name).unwrap().messages[i];
+                if m.deleted {
+                    continue;
+                }
                 (
-                    m.deleted,
                     m.message_group_id.clone(),
-                    m.available_at.clone(),
-                    m.invisible_until.clone(),
+                    now_nanos < crate::time_fmt::unix_nanos_from_rfc3339(&m.available_at)
+                        || now_nanos < crate::time_fmt::unix_nanos_from_rfc3339(&m.invisible_until),
                 )
             };
-            if deleted {
-                continue;
-            }
             if fifo
                 && !group.is_empty()
                 && (blocked_groups.contains(&group) || delivered_groups.contains(&group))
             {
                 continue;
             }
-            if before(&now, &available_at) || before(&now, &invisible_until) {
+            if not_ready {
                 if fifo && !group.is_empty() {
                     blocked_groups.insert(group);
                 }
                 continue;
             }
+            touched.push((i, self.queues.get(name).unwrap().messages[i].clone()));
             if self.move_to_dlq_if_needed(name, i, &now) {
                 changed = true;
                 if fifo && !group.is_empty() {
@@ -463,6 +472,7 @@ impl Server {
                 m.invisible_until = add_seconds(&now, visibility);
                 received_message_from_state(m, message_attribute_names, system_attribute_names)
             };
+            self.note_upsert(name, i);
             messages.push(received);
             changed = true;
             if fifo && !group.is_empty() {
@@ -470,10 +480,15 @@ impl Server {
             }
         }
         if changed {
-            if let Err(e) = self.persist() {
-                self.queues.insert(name.to_string(), previous_queue);
-                if let Some((n, snapshot)) = previous_dlq {
-                    self.queues.insert(n, snapshot);
+            if let Err(e) = self.persist_messages() {
+                let queue = self.queues.get_mut(name).unwrap();
+                for (i, previous) in touched.into_iter().rev() {
+                    queue.messages[i] = previous;
+                }
+                if let Some((n, len)) = dlq_len_before {
+                    if let Some(dlq) = self.queues.get_mut(&n) {
+                        dlq.messages.truncate(len);
+                    }
                 }
                 return Err(e);
             }
@@ -512,10 +527,19 @@ impl Server {
         moved.first_receive_at = crate::model::ZERO_TIME.to_string();
         moved.deleted = false;
         moved.dead_letter_source_arn = source_arn;
-        self.queues.get_mut(&dlq_name).unwrap().messages.push(moved);
-        let m = &mut self.queues.get_mut(name).unwrap().messages[i];
+        let dlq = self.queues.get_mut(&dlq_name).unwrap();
+        dlq.messages.push(moved);
+        // The redriven message keeps its original SentAt, which may expire
+        // before anything the DLQ held at its last retention pass.
+        dlq.expiry_hint = None;
+        let pushed = self.queues[&dlq_name].messages.len() - 1;
+        self.note_upsert(&dlq_name, pushed);
+        let source = self.queues.get_mut(name).unwrap();
+        source.tombstones += 1;
+        let m = &mut source.messages[i];
         m.deleted = true;
         m.receipt_handle = String::new();
+        self.note_upsert(name, i);
         true
     }
 
@@ -583,7 +607,7 @@ impl Server {
                 previous,
                 pending_err,
             } => {
-                if let Err(e) = self.persist() {
+                if let Err(e) = self.persist_messages() {
                     self.queues.get_mut(name).unwrap().messages[idx] = previous;
                     return Err(e);
                 }
@@ -623,6 +647,7 @@ impl Server {
             Some(i) => i,
         };
         let previous = self.queues.get(name).unwrap().messages[idx].clone();
+        self.note_upsert(name, idx);
         let expired = !before(&now, &previous.invisible_until);
         if expired {
             self.queues.get_mut(name).unwrap().messages[idx].receipt_handle = String::new();
@@ -632,7 +657,11 @@ impl Server {
                 pending_err: Some("receipt handle is invalid".into()),
             };
         }
-        mutate(&mut self.queues.get_mut(name).unwrap().messages[idx], &now);
+        let queue = self.queues.get_mut(name).unwrap();
+        mutate(&mut queue.messages[idx], &now);
+        if queue.messages[idx].deleted {
+            queue.tombstones += 1;
+        }
         StagedMutation::Applied {
             idx,
             previous,
@@ -773,7 +802,7 @@ fn apply_staged_batch(
     if staged.is_empty() {
         return;
     }
-    if let Err(e) = server.persist() {
+    if let Err(e) = server.persist_messages() {
         for (_, idx, previous, _) in staged.iter().rev() {
             server.queues.get_mut(name).unwrap().messages[*idx] = previous.clone();
         }
@@ -802,22 +831,65 @@ fn requested_system_attribute_names(input: &ReceiveMessageRequest) -> Vec<String
 
 /// Mirrors `cleanupExpiredMessagesLocked`: drop tombstoned + retention-expired
 /// messages, then expire dedup entries.
-pub(crate) fn cleanup_expired_messages(queue: &mut QueueState, now: &str) {
+///
+/// Returns the ids of the removed messages and whether the dedup map changed,
+/// so the caller can journal exactly what changed.
+///
+/// Both removals are lazy, since a full pass parses every message's SentAt
+/// and shifts the whole slice — on a deep queue that dominated every send
+/// and receive:
+/// - retention: `QueueState::expiry_hint` is a lower bound on when any live
+///   message expires; until `now` passes it, no message can be expired and
+///   the parsing pass is skipped.
+/// - tombstones (`Deleted`): every reader already skips them, so they are
+///   compacted once they make up 1/8 of the slice (or on a retention pass),
+///   which keeps the shifting amortized O(1) per deletion.
+pub(crate) fn cleanup_expired_messages(queue: &mut QueueState, now: &str) -> (Vec<String>, bool) {
     let retention = int_attribute(&queue.attributes, "MessageRetentionPeriod", 345600);
-    queue.messages.retain(|m| {
-        if m.deleted {
-            return false;
-        }
-        if retention > 0 {
-            let age_nanos = crate::time_fmt::unix_nanos_from_rfc3339(now)
-                - crate::time_fmt::unix_nanos_from_rfc3339(&m.sent_at);
-            if age_nanos > (retention as i128) * 1_000_000_000 {
-                return false;
+    let now_nanos = crate::time_fmt::unix_nanos_from_rfc3339(now);
+    let retention_nanos = (retention as i128) * 1_000_000_000;
+    let expiry_due = match queue.expiry_hint {
+        Some((r, hint)) if r == retention => now_nanos > hint,
+        _ => true,
+    };
+    let compact_due =
+        queue.tombstones > 0 && queue.tombstones.saturating_mul(8) >= queue.messages.len();
+    let mut removed = Vec::new();
+    if expiry_due {
+        let mut next_expiry = i128::MAX;
+        queue.messages.retain(|m| {
+            let mut keep = !m.deleted;
+            if keep && retention > 0 {
+                let sent = crate::time_fmt::unix_nanos_from_rfc3339(&m.sent_at);
+                // An unparseable SentAt (i128::MIN) never expires: the
+                // legacy `now - sent` wrapped negative for it.
+                if sent != i128::MIN {
+                    let expires = sent + retention_nanos;
+                    keep = now_nanos <= expires;
+                    if keep {
+                        next_expiry = next_expiry.min(expires);
+                    }
+                }
             }
-        }
-        true
-    });
+            if !keep {
+                removed.push(m.id.clone());
+            }
+            keep
+        });
+        queue.expiry_hint = Some((retention, next_expiry));
+        queue.tombstones = 0;
+    } else if compact_due {
+        queue.messages.retain(|m| {
+            if m.deleted {
+                removed.push(m.id.clone());
+            }
+            !m.deleted
+        });
+        queue.tombstones = 0;
+    }
+    let dedup_before = queue.dedup.len();
     cleanup_expired_deduplication(queue, now);
+    (removed, queue.dedup.len() != dedup_before)
 }
 
 fn cleanup_expired_deduplication(queue: &mut QueueState, now: &str) {
@@ -1009,4 +1081,92 @@ fn hex_lower(bytes: &[u8]) -> String {
         s.push_str(&format!("{:02x}", b));
     }
     s
+}
+
+#[cfg(test)]
+mod lazy_cleanup_tests {
+    use super::*;
+
+    fn msg(id: &str, sent_at: &str) -> MessageState {
+        MessageState {
+            id: id.to_string(),
+            sent_at: sent_at.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn queue(retention: &str, messages: Vec<MessageState>) -> QueueState {
+        let mut q = QueueState::default();
+        q.attributes
+            .insert("MessageRetentionPeriod".into(), retention.into());
+        q.messages = messages;
+        q
+    }
+
+    fn ids(q: &QueueState) -> Vec<&str> {
+        q.messages.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn retention_expiry_is_never_missed_by_the_hint() {
+        let mut q = queue(
+            "60",
+            vec![
+                msg("a", "2026-01-01T00:00:00Z"),
+                msg("b", "2026-01-01T00:00:30Z"),
+            ],
+        );
+        assert!(cleanup_expired_messages(&mut q, "2026-01-01T00:00:50Z")
+            .0
+            .is_empty());
+        // Within the hint: nothing can have expired, nothing is removed.
+        assert!(cleanup_expired_messages(&mut q, "2026-01-01T00:01:00Z")
+            .0
+            .is_empty());
+        // Past it: exactly the expired message goes.
+        assert_eq!(
+            cleanup_expired_messages(&mut q, "2026-01-01T00:01:00.5Z").0,
+            vec!["a"]
+        );
+        // A shorter retention invalidates the hint immediately.
+        q.attributes
+            .insert("MessageRetentionPeriod".into(), "10".into());
+        assert_eq!(
+            cleanup_expired_messages(&mut q, "2026-01-01T00:01:00.5Z").0,
+            vec!["b"]
+        );
+    }
+
+    #[test]
+    fn an_older_message_pushed_later_still_expires() {
+        let mut q = queue("60", vec![msg("new", "2026-01-01T00:10:00Z")]);
+        cleanup_expired_messages(&mut q, "2026-01-01T00:10:00Z");
+        // A redriven/moved message keeps its old SentAt; pushers reset the hint.
+        q.messages.push(msg("old", "2026-01-01T00:00:00Z"));
+        q.expiry_hint = None;
+        assert_eq!(
+            cleanup_expired_messages(&mut q, "2026-01-01T00:10:01Z").0,
+            vec!["old"]
+        );
+        assert_eq!(ids(&q), vec!["new"]);
+    }
+
+    #[test]
+    fn tombstones_are_compacted_lazily_and_in_order() {
+        let sent = "2026-01-01T00:00:00Z";
+        let mut q = queue("0", (0..16).map(|i| msg(&format!("m{i}"), sent)).collect());
+        cleanup_expired_messages(&mut q, sent);
+        q.messages[0].deleted = true;
+        q.tombstones = 1;
+        // 1/16 tombstoned: left in place (every reader skips Deleted).
+        assert!(cleanup_expired_messages(&mut q, sent).0.is_empty());
+        assert_eq!(q.messages.len(), 16);
+        q.messages[5].deleted = true;
+        q.tombstones = 2;
+        // 2/16 = 1/8: compacted, order preserved.
+        assert_eq!(cleanup_expired_messages(&mut q, sent).0, vec!["m0", "m5"]);
+        assert_eq!(q.messages.len(), 14);
+        assert_eq!(q.messages[0].id, "m1");
+        assert_eq!(q.tombstones, 0);
+    }
 }
