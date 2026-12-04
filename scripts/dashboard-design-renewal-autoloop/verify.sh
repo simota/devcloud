@@ -131,8 +131,6 @@ start_devcloud() {
   allocate_ports
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: dashboard-renewal-verify
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   imapPort: 0

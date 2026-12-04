@@ -222,8 +222,6 @@ write_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: sqs-e2e
-
 server:
   smtpPort: ${SMTP_PORT}
   mailHttpPort: ${MAIL_HTTP_PORT}
@@ -296,7 +294,6 @@ services:
     defaultDelaySeconds: 0
     defaultMessageRetentionSeconds: 345600
     defaultReceiveWaitTimeSeconds: 0
-    schedulerIntervalSeconds: 1
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
 services:
   lambda:

@@ -1,8 +1,9 @@
 //! Dashboard: the single user-facing HTTP entry (`:18025`). Serves the embedded
 //! React SPA + `/api/*` forwarding to each service's network endpoint + the
-//! events WS proxy to the relay. Mirrors the legacy daemon's `dashboard.Config`
-//! wiring (`daemon.rs`) and the `dashboard_rust.rs` env contract, but builds the
-//! Config directly in-process. Always starts (independent of `services.*.enabled`).
+//! events WS proxy to the relay. Builds the dashboard `Config` from the
+//! orchestrator `Config` (the standalone `devcloud-dashboard` binary reads
+//! environment variables instead). Always starts (independent of
+//! `services.*.enabled`).
 
 use std::future::Future;
 use std::path::Path;

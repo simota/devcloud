@@ -1,10 +1,10 @@
 //! redis data plane: manages a local `redis-server` child process in-process.
 //!
-//! Mirrors the legacy `startRedisBackend` + `redisServerConfig` managed path and the
-//! `devcloud-redis` crate's binary. `redis-server` is a genuinely external
-//! program (RESP parity is delegated upstream), so this is the one allowed
-//! subprocess in the single-binary orchestrator. The redis HTTP control surface
-//! is a separate listener (see `services::redis_control`).
+//! `redis-server` is a genuinely external program (RESP parity is delegated
+//! upstream); the orchestrator starts it as a child in managed mode or connects
+//! to `services.redis.externalUrl` in external mode. The redis HTTP control
+//! surface is a separate listener (the `devcloud-redis-control` crate, started
+//! by the supervisor).
 
 use std::future::Future;
 use std::path::Path;
@@ -14,20 +14,7 @@ use devcloud_redis::Config;
 use devcloud_redis_control::Upstream;
 use tokio::process::Command;
 
-use crate::config::{redis_data_dir, Config as AppConfig};
-
-/// legacy `redisMode`: explicit mode wins; else external when an external URL is set;
-/// else managed.
-fn redis_mode(cfg: &AppConfig) -> String {
-    let mode = config_text(&cfg.services.redis.mode).to_lowercase();
-    if !mode.is_empty() {
-        return mode;
-    }
-    if !config_text(&cfg.services.redis.external_url).is_empty() {
-        return "external".to_string();
-    }
-    "managed".to_string()
-}
+use crate::config::{redis_data_dir, redis_mode, Config as AppConfig};
 
 /// One resolved upstream, shared by lifecycle, control-plane wiring and display.
 /// The upstream password is independent of the control HTTP Basic password.
@@ -61,17 +48,9 @@ impl ConnectionTarget {
     }
 }
 
-fn config_text(value: &str) -> &str {
-    let value = value.trim();
-    value
-        .strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(value)
-}
-
 pub fn connection_target(cfg: &AppConfig) -> Result<ConnectionTarget, String> {
-    match redis_mode(cfg).as_str() {
-        "external" => parse_external_url(config_text(&cfg.services.redis.external_url)),
+    match redis_mode(&cfg.services.redis).as_str() {
+        "external" => parse_external_url(cfg.services.redis.external_url.trim()),
         "managed" => Ok(ConnectionTarget {
             mode: "managed".into(),
             upstream: Upstream::new(
@@ -225,8 +204,8 @@ pub async fn run(cfg: &AppConfig, shutdown: impl Future<Output = ()>) -> Result<
     {
         Ok(child) => child,
         Err(e) => {
-            // Mirror the legacy daemon: a missing redis-server disables Redis with a
-            // warning rather than taking the whole daemon down.
+            // A missing redis-server disables Redis with a warning rather than
+            // taking the whole daemon down.
             eprintln!(
                 "devcloud: Redis disabled: start redis-server {}: {e}",
                 rc.binary
@@ -258,7 +237,7 @@ mod tests {
     fn external_target_uses_url_credentials_and_database() {
         let mut cfg = AppConfig::default();
         cfg.services.redis.mode = "external".into();
-        cfg.services.redis.external_url = "\"redis://default:p%40ss%3Aword@[::1]:6380/3\"".into();
+        cfg.services.redis.external_url = "redis://default:p%40ss%3Aword@[::1]:6380/3".into();
         cfg.auth.redis.mode = "strict".into();
         cfg.auth.redis.password = "control-only-secret".into();
         let target = connection_target(&cfg).unwrap();

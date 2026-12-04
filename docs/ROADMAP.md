@@ -64,3 +64,8 @@ appropriate `VERIFY_STAGE` when touching that service.
 Completed loop outputs under `scripts/**` may describe older task contracts. They should not
 override this file, `README.md`, `AGENTS.md`, or `CLAUDE.md` when deciding how to build,
 test, or extend the repository.
+
+`docs/spec-v0.md` and `docs/design-*.md` are design-time records written before or during
+implementation. Their config samples, module paths, and phase plans are not kept current;
+where they differ from `README.md` or the code, the README and the code are authoritative.
+`docs/CHARTER.md` is the current dashboard runtime charter.

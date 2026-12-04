@@ -3,9 +3,8 @@
 //! Runs SMTP (`smtp_port`), optional implicit-TLS SMTPS (`smtps_port`), IMAP
 //! (`imap_port`), optional IMAPS (`imaps_port`), POP3 (`pop3_port`), optional
 //! POP3S (`pop3s_port`), and the dashboard HTTP introspect/control surface
-//! (`mail_http_port`) over one shared `Arc<Service>`. Storage layout matches
-//! the legacy seam: metadata under `<storage>/mail`, blobs under
-//! `<storage>/blobs`.
+//! (`mail_http_port`) over one shared `Arc<Service>`. Storage layout:
+//! metadata under `<storage>/mail`, raw message data under `<storage>/blobs`.
 
 use std::future::Future;
 use std::path::Path;

@@ -139,8 +139,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 PY
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: cloudrun-autoloop
-
 server:
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
   eventRelayPort: ${EVENT_RELAY_VERIFY_PORT}

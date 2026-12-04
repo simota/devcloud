@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Shared devcloud launcher helper for e2e / autoloop verify scripts.
-#
-# compatibility-removal roadmap Phase 4 (docs/ROADMAP.md): acceptance gates
-# launch the Rust orchestrator binary (single in-process supervisor). The former
-# Dashboard fallback paths were removed during Rust workspace consolidation.
+# Shared devcloud launcher helper for e2e / autoloop verify scripts: builds the
+# Rust orchestrator (`devcloud-orchestrator`, binary `devcloud`) and copies it
+# where the calling script expects it.
 #
 # Usage (after ROOT_DIR is defined):
 #   source "${ROOT_DIR}/scripts/lib/devcloud-engine.sh"
 #   devcloud_build "${TMP_DIR}/devcloud"   # build + place the launcher binary at $1
-#   "${TMP_DIR}/devcloud" up               # unchanged — same CLI UX as the Rust binary
+#   "${TMP_DIR}/devcloud" up
 #
 # Resolve the repository root from this file's location (scripts/lib/ -> repo root).
 _devcloud_engine_root() {
@@ -16,8 +14,7 @@ _devcloud_engine_root() {
 }
 
 # devcloud_build <dest>
-#   Builds the Rust devcloud launcher and copies it to <dest>,
-#   so callers can keep invoking "<dest> up | reset | dashboard" unchanged.
+#   Builds the devcloud CLI and copies it to <dest>.
 devcloud_build() {
   local dest="$1"
   local root

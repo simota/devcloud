@@ -1,7 +1,8 @@
 //! BigQuery service, run in-process as a supervisor task.
 //!
 //! Constructs the same `devcloud_bigquery` server the standalone
-//! `devcloud-bigquery` binary did, but in-process. When S3 or GCS is also
+//! `devcloud-bigquery` binary builds, configured from `Config` instead of
+//! environment variables. When S3 or GCS is also
 //! enabled the object store is wired in so load/extract jobs can read/write
 //! `gs://` and `s3://` URIs without leaving the process.
 
@@ -12,16 +13,8 @@ use devcloud_bigquery::server::{Config, Server};
 use devcloud_s3::store::FileBucketStore;
 use tokio::sync::watch;
 
-use crate::config::Config as OrchestratorConfig;
+use crate::config::{default_string, Config as OrchestratorConfig};
 use crate::supervisor::shutdown_future;
-
-fn default_string(a: &str, b: &str) -> String {
-    if !a.is_empty() {
-        a.to_string()
-    } else {
-        b.to_string()
-    }
-}
 
 /// Runs the BigQuery JSON and Storage API listeners over one server.
 ///

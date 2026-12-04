@@ -124,8 +124,6 @@ start_devcloud() {
   TMP_DIR="$(mktemp -d)"
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: pubsub-e2e
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
@@ -201,7 +199,6 @@ services:
     defaultDelaySeconds: 0
     defaultMessageRetentionSeconds: 345600
     defaultReceiveWaitTimeSeconds: 0
-    schedulerIntervalSeconds: 1
   pubsub:
     enabled: true
     project: ${PROJECT}
@@ -211,7 +208,6 @@ services:
     maxPullMessages: 1000
     enableREST: true
     enableStreamingPull: true
-    enablePush: false
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
 services:
   lambda:

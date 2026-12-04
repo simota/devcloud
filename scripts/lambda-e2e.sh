@@ -170,8 +170,6 @@ write_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: lambda-e2e
-
 server:
   dashboardPort: ${DASHBOARD_PORT}
   eventRelayPort: ${EVENT_RELAY_PORT}

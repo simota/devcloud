@@ -61,8 +61,6 @@ start_devcloud() {
   TMP_DIR="$(mktemp -d)"
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: dev
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   dashboardPort: ${DASHBOARD_VERIFY_PORT}

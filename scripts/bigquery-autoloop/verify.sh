@@ -137,8 +137,6 @@ start_devcloud() {
   allocate_ports || return 1
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: bigquery-e2e
-
 server:
   smtpPort: ${SMTP_VERIFY_PORT}
   imapPort: ${IMAP_VERIFY_PORT}

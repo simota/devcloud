@@ -1,6 +1,7 @@
 //! Redshift service: pgwire SQL listener + Data API HTTP listener over one
-//! shared `Server`, mirroring the `devcloud-redshift` binary and the legacy daemon's
-//! backend selection (`redshiftRustBackendDSN`). The orchestrator owns the
+//! shared `Server`, as in the standalone `devcloud-redshift` binary. Backend
+//! selection follows `config::redshift_backend_kind`/`redshift_backend_mode`.
+//! The orchestrator owns the
 //! managed-PostgreSQL lifecycle (`services::managed_postgres`) and hands the DSN
 //! to the postgres backend.
 
@@ -12,49 +13,25 @@ use devcloud_redshift::server::{Config, Server};
 use devcloud_s3::store::FileBucketStore;
 use tokio::net::TcpListener;
 
-use crate::config::{redshift_data_dir, Config as AppConfig, RedshiftBackendConfig};
+use crate::config::{
+    redshift_backend_kind, redshift_backend_mode, redshift_data_dir, Config as AppConfig,
+};
 use crate::services::managed_postgres::{self, ManagedPostgres};
-use crate::services::util::default_string;
 use crate::supervisor::shutdown_future;
-
-/// legacy `redshiftBackendKind`: lowercased kind, defaulting to `postgres`.
-fn backend_kind(b: &RedshiftBackendConfig) -> String {
-    default_string(&b.kind, "postgres").to_lowercase()
-}
-
-/// legacy `redshiftBackendMode`: explicit mode wins; external when a DSN is set;
-/// memory when kind is memory; otherwise managed.
-fn backend_mode(b: &RedshiftBackendConfig) -> String {
-    let mode = b.mode.trim().to_lowercase();
-    if !mode.is_empty() {
-        return mode;
-    }
-    if !b.external_dsn.trim().is_empty() {
-        return "external".to_string();
-    }
-    if backend_kind(b) == "memory" {
-        return "memory".to_string();
-    }
-    "managed".to_string()
-}
 
 pub async fn run(
     cfg: &AppConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), String> {
     let backend_cfg = &cfg.services.redshift.backend;
-    let kind = backend_kind(backend_cfg);
+    let kind = redshift_backend_kind(backend_cfg);
 
-    // ---- backend DSN selection (mirror redshiftRustBackendDSN) ----
+    // ---- backend DSN selection ----
     let (dsn, mut managed): (String, Option<ManagedPostgres>) = match kind.as_str() {
         "" | "memory" => (String::new(), None),
         "postgres" | "postgresql" => {
-            let mode = backend_mode(backend_cfg);
-            if mode == "managed"
-                || (backend_cfg.managed
-                    && backend_cfg.mode.is_empty()
-                    && backend_cfg.external_dsn.is_empty())
-            {
+            let mode = redshift_backend_mode(backend_cfg);
+            if mode == "managed" {
                 let owned = cfg.clone();
                 let pg = tokio::task::spawn_blocking(move || {
                     managed_postgres::start_managed_redshift_postgres(&owned)
@@ -74,7 +51,7 @@ pub async fn run(
         other => return Err(format!("unsupported redshift backend kind: {other}")),
     };
 
-    // ---- backend + translator (mirror devcloud-redshift main.rs) ----
+    // ---- backend + translator (same selection as devcloud-redshift main.rs) ----
     // `PostgresBackend::open` drives its own runtime with `block_on`, which
     // panics ("runtime within runtime") if called on a tokio worker thread.
     // Run the shared selection on a blocking thread (no runtime entered);
@@ -121,7 +98,7 @@ pub async fn run(
         password: cfg.auth.redshift.password.clone(),
         account_id: cfg.auth.redshift.account_id.clone(),
         backend_kind: kind,
-        backend_mode: backend_mode(backend_cfg),
+        backend_mode: redshift_backend_mode(backend_cfg),
         object_store,
         sql_backend,
         translator,

@@ -55,9 +55,11 @@ jobs:
         run: |
           git diff --exit-code -- services/dashboard/assets/react
           test -z "$(git ls-files --others --exclude-standard services/dashboard/assets/react)"
-      - name: Check independent service builds
+      # Each crate must build with only its own dependency features, not the
+      # union the whole workspace enables, so check every member separately.
+      - name: Check independent crate builds
         run: |
-          for package in devcloud-s3 devcloud-gcs devcloud-bigquery devcloud-dynamodb devcloud-redshift devcloud-applicationautoscaling; do
+          for package in $(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[].name'); do
             cargo check --locked -p "$package"
           done
       - name: Run Rust tests

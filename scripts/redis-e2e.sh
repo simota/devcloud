@@ -104,8 +104,6 @@ write_config() {
   local workspace="$1"
   mkdir -p "${workspace}/.devcloud"
   cat > "${workspace}/.devcloud/config.yaml" <<EOF
-project: redis-e2e
-
 server:
   dashboardPort: ${DASHBOARD_PORT}
   appAutoScalingPort: ${APP_AUTOSCALING_PORT}

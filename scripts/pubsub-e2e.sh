@@ -158,8 +158,6 @@ done
 TMP_DIR="$(mktemp -d)"
 mkdir -p "${TMP_DIR}/.devcloud"
 cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: pubsub-e2e
-
 server:
   smtpPort: ${SMTP_PORT}
   mailHttpPort: ${MAIL_HTTP_PORT}
@@ -238,7 +236,6 @@ services:
     maxPullMessages: 1000
     enableREST: true
     enableStreamingPull: true
-    enablePush: false
 # Lambda / Cloud Run are not exercised here; keep them off their default ports.
 services:
   lambda:

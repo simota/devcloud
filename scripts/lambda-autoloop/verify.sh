@@ -136,8 +136,6 @@ start_devcloud() {
   TMP_DIR="$(mktemp -d)"
   mkdir -p "${TMP_DIR}/.devcloud"
   cat > "${TMP_DIR}/.devcloud/config.yaml" <<EOF
-project: lambda-autoloop
-
 server:
   dashboardPort: ${DASHBOARD_VERIFY_PORT}
   eventRelayPort: ${EVENT_RELAY_VERIFY_PORT}

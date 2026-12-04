@@ -1,7 +1,8 @@
 //! GCS service, run in-process as a supervisor task.
 //!
 //! Constructs the same `devcloud_gcs` server the standalone `devcloud-gcs`
-//! binary did, but in-process. GCS shares the S3 bucket store root so that
+//! binary builds, configured from `Config` instead of environment variables.
+//! GCS shares the S3 bucket store root so that
 //! objects written via one protocol are readable via the other.
 
 use std::future::Future;
@@ -11,15 +12,7 @@ use std::sync::{Arc, Mutex};
 use devcloud_gcs::http::{Config, Server};
 use devcloud_s3::store::FileBucketStore;
 
-use crate::config::Config as OrchestratorConfig;
-
-fn default_string(a: &str, b: &str) -> String {
-    if !a.is_empty() {
-        a.to_string()
-    } else {
-        b.to_string()
-    }
-}
+use crate::config::{default_string, Config as OrchestratorConfig};
 
 /// Runs the GCS JSON API server until it errors or `shutdown` resolves.
 ///
