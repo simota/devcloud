@@ -14,6 +14,7 @@ pub mod global_tables;
 pub mod http;
 pub mod iam;
 pub mod introspect;
+mod journal;
 pub mod model;
 pub mod number;
 pub mod partiql;

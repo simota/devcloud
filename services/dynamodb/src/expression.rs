@@ -70,6 +70,38 @@ pub fn match_key_condition(
     Ok(true)
 }
 
+/// If the first conjunct of a key condition is a plain `attr = :value`
+/// comparison, returns the resolved attribute name and the expected value.
+///
+/// `match_key_condition` evaluates conjuncts in order and stops at the first
+/// false one, and a plain equality never errors once its value token
+/// resolves. So for any item whose `attr` is absent or not equal to the
+/// returned value, `match_key_condition` is exactly `Ok(false)`: callers may
+/// drop such items without evaluating the full expression.
+pub fn leading_key_equality<'v>(
+    expression: &str,
+    names: &Names,
+    values: &'v Values,
+) -> Option<(String, &'v Value)> {
+    let parts = split_conjunctive_predicates(expression).ok()?;
+    let first = parts.first()?.trim();
+    let (left, right) = first.split_once('=')?;
+    let (left, right) = (left.trim(), right.trim());
+    let is_name_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '#';
+    let plain_name =
+        !left.is_empty() && left.chars().all(is_name_char) && !left.eq_ignore_ascii_case("NOT");
+    let plain_value = right.len() > 1
+        && right.starts_with(':')
+        && right[1..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !plain_name || !plain_value {
+        return None;
+    }
+    let expected = values.get(right)?;
+    Some((resolve_attribute_name(left, names), expected))
+}
+
 fn match_conjunctive_expression(
     expression: &str,
     names: &Names,
@@ -538,6 +570,57 @@ mod tests {
             m.insert((*k).to_string(), v.clone());
         }
         m
+    }
+
+    /// `leading_key_equality` may only reject items `match_key_condition`
+    /// rejects with `Ok(false)`; it must decline anything it cannot prove.
+    #[test]
+    fn leading_key_equality_never_rejects_a_match() {
+        let mut names = Names::new();
+        names.insert("#p".to_string(), "pk".to_string());
+        let mut values = Values::new();
+        values.insert(":p".to_string(), json!({"S": "a"}));
+        values.insert(":n".to_string(), json!({"N": "1"}));
+        values.insert(":s".to_string(), json!({"S": "m"}));
+        let items = [
+            item(&[("pk", json!({"S": "a"})), ("sk", json!({"S": "z"}))]),
+            item(&[("pk", json!({"S": "b"})), ("sk", json!({"S": "z"}))]),
+            item(&[("pk", json!({"N": "1"})), ("sk", json!({"S": "a"}))]),
+            item(&[("pk", json!({"N": "1.0"})), ("sk", json!({"S": "a"}))]),
+            item(&[("sk", json!({"S": "a"}))]),
+        ];
+        let exprs = [
+            ("pk = :p", true),
+            ("#p = :p AND sk > :s", true),
+            ("pk=:n AND begins_with(sk, :s)", true),
+            ("pk = :n", true),
+            ("sk > :s AND pk = :p", false),
+            ("pk <= :p", false),
+            ("pk = :missing", false),
+            ("NOT pk = :p", false),
+            ("size(pk) = :n", false),
+            ("pk BETWEEN :p AND :s", false),
+            ("pk IN (:p, :s)", false),
+        ];
+        for (expr, prefilters) in exprs {
+            let leading = leading_key_equality(expr, &names, &values);
+            assert_eq!(leading.is_some(), prefilters, "{expr}");
+            let Some((attr, expected)) = leading else {
+                continue;
+            };
+            for it in &items {
+                let kept = it
+                    .get(&attr)
+                    .is_some_and(|v| attribute_values_equal(v, expected));
+                if !kept {
+                    assert_eq!(
+                        match_key_condition(expr, &names, &values, it),
+                        Ok(false),
+                        "{expr} on {it:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
