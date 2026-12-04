@@ -31,6 +31,15 @@ fn read_object(path: &Path) -> Result<Option<Object>> {
     }
 }
 
+/// True when an object directory name decodes to a key that cannot start
+/// with `prefix`. Names that do not decode are never excluded.
+fn dir_key_excluded(name: &std::ffi::OsStr, prefix: &str) -> bool {
+    match name.to_str().and_then(crate::base64::raw_url_decode) {
+        Some(key) => !key.starts_with(prefix.as_bytes()),
+        None => false,
+    }
+}
+
 fn missing(what: &str) -> StoreError {
     StoreError::Io(io::Error::new(io::ErrorKind::NotFound, what.to_string()))
 }
@@ -728,6 +737,12 @@ impl FileBucketStore {
             if !entry.file_type()?.is_dir() {
                 continue;
             }
+            // The directory name is the encoded key (`object_path`), so a
+            // non-matching key is rejected without opening its metadata.
+            // Undecodable names fall through to the metadata check.
+            if !prefix.is_empty() && dir_key_excluded(&entry.file_name(), prefix) {
+                continue;
+            }
             let object = read_object(&entry.path().join("object.json"))?
                 .ok_or_else(|| missing("read object metadata"))?;
             if !object.delete_marker && object.key.starts_with(prefix) {
@@ -968,5 +983,32 @@ impl FileBucketStore {
         }
         write_atomic(&body_path, &latest_body)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod prefix_filter_tests {
+    use super::dir_key_excluded;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn excludes_only_decoded_keys_outside_prefix() {
+        let enc = |k: &str| crate::base64::raw_url_encode(k.as_bytes());
+        for (key, prefix, excluded) in [
+            ("data/0001", "data/", false),
+            ("data/0001", "data/0001", false),
+            ("logs/x", "data/", true),
+            ("da", "data/", true),
+            ("é/ü", "é/", false),
+            ("é/ü", "e", true),
+        ] {
+            assert_eq!(
+                dir_key_excluded(OsStr::new(&enc(key)), prefix),
+                excluded,
+                "{key} {prefix}"
+            );
+        }
+        // Not valid base64url: must fall through to the metadata check.
+        assert!(!dir_key_excluded(OsStr::new("not*base64"), "data/"));
     }
 }
