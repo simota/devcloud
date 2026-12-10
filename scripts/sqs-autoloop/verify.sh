@@ -106,6 +106,7 @@ server:
   s3Port: ${S3_VERIFY_PORT}
   gcsPort: ${GCS_VERIFY_PORT}
   dynamodbPort: ${DYNAMODB_VERIFY_PORT}
+  daxPort: 0
   bigQueryPort: ${BIGQUERY_VERIFY_PORT}
   sqsPort: ${SQS_VERIFY_PORT}
 

@@ -113,6 +113,7 @@ server:
   s3Port: ${S3_VERIFY_PORT}
   gcsPort: ${GCS_VERIFY_PORT}
   dynamodbPort: ${DYNAMODB_VERIFY_PORT}
+  daxPort: 0
   bigqueryPort: ${BIGQUERY_VERIFY_PORT}
   redshiftPort: ${REDSHIFT_VERIFY_PORT}
   redshiftAPIPort: ${REDSHIFT_API_VERIFY_PORT}

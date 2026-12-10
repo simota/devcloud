@@ -133,6 +133,7 @@ server:
   gcsPort: ${GCS_VERIFY_PORT}
   redisHttpPort: ${REDIS_HTTP_VERIFY_PORT}
   dynamodbPort: ${DYNAMODB_VERIFY_PORT}
+  daxPort: 0
   bigQueryPort: ${BIGQUERY_VERIFY_PORT}
   sqsPort: ${SQS_VERIFY_PORT}
   pubsubGrpcPort: ${PUBSUB_GRPC_VERIFY_PORT}
