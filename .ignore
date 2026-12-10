@@ -1,14 +1,11 @@
-# Generated autoloop runtime state and transcripts. Same list as the matching
-# section of .gitignore, so searches that skip VCS ignore files
-# (e.g. `rg --no-ignore-vcs`) still exclude them; change both together.
-scripts/**/.run-loop.lock
-scripts/**/.circuit-state
-scripts/**/runner.jsonl
-scripts/**/runner.log
-scripts/**/state.env
-scripts/**/state.env.sha256
-scripts/**/progress.md
-scripts/**/done.md
-scripts/**/iteration-*.out
-scripts/**/verify-*.out
-scripts/**/prompt-*.*
+# Default search scope for rg-based tools (agents' Grep, editors). Files stay in git and can be
+# opened by path; they are left out of searches because they are not the source of truth:
+# design-time records that README.md and the code supersede, UI design mocks, the generated
+# dashboard bundle, lockfiles, and a standalone runner that is not part of the build.
+# Search them explicitly with `rg --no-ignore-dot PATTERN docs/` when you need them.
+docs/design-*.md
+docs/spec-v0.md
+mock/
+services/dashboard/assets/react/
+**/package-lock.json
+scripts/nexus-kaizen-5x/

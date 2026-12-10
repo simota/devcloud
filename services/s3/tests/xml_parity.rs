@@ -1,6 +1,4 @@
-//! Part 7 parity: the XML response builders reproduce legacy
-//! `xml.NewEncoder(w).Encode` output byte-for-byte, against oracles captured in
-//! `/tmp/s3_oracle_xml_*`.
+//! The XML response builders' output is pinned byte-for-byte.
 
 use devcloud_s3::responses::*;
 

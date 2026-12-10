@@ -1,6 +1,6 @@
 //! Parity tests for the SQS message lifecycle: send (+FIFO dedup), receive
 //! (visibility, FIFO group blocking, DLQ redrive), delete, change-visibility,
-//! batches, and retention. Behavior captured from the legacy server.
+//! batches, and retention.
 
 use std::collections::BTreeMap;
 
@@ -168,7 +168,7 @@ fn send_basic_sets_body_md5() {
             ..Default::default()
         })
         .unwrap();
-    // md5("hello") from the legacy oracle.
+    // md5("hello").
     assert_eq!(m.body_md5, "5d41402abc4b2a76b9719d911017c592");
     assert!(m.id.starts_with("msg-"));
 }

@@ -1,7 +1,5 @@
-//! Mirrors `internal/services/sqs/sigv4.rs`.
-//!
-//! AWS SigV4 verification for the SQS service (`service = "sqs"`), with the same
-//! error codes + HTTP statuses the legacy server returns. Relaxed mode (default)
+//! AWS SigV4 verification for the SQS service (`service = "sqs"`), with the
+//! error codes + HTTP statuses clients and tests depend on. Relaxed mode (default)
 //! accepts everything; strict mode performs a full canonical-request signature
 //! comparison. The signer is exposed (`signature_for_request`) so tests can sign
 //! a request and assert round-trip acceptance. SigV4a (`AWS4-ECDSA-P256-SHA256`)
@@ -21,8 +19,7 @@ pub const STREAMING_SIGNED: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD";
 pub const STREAMING_SIGNED_TRAILER: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-TRAILER";
 pub const STREAMING_UNSIGNED_TRAILER: &str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER";
 
-/// A signature failure carrying the AWS error code + HTTP status from the legacy
-/// server.
+/// A signature failure carrying the AWS error code + HTTP status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureError {
     pub code: &'static str,
@@ -63,7 +60,6 @@ fn default_str<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-/// Mirrors `Server.verifySignature`.
 pub fn verify_signature(req: &SignedRequest, creds: &Credentials) -> Result<(), SignatureError> {
     if creds.auth_mode.is_empty() || creds.auth_mode.eq_ignore_ascii_case("relaxed") {
         return Ok(());
@@ -430,7 +426,7 @@ fn canonical_uri(path: &str) -> String {
     aws_percent_encode(path, "/~")
 }
 
-/// Mirrors `canonicalQueryString`: decode each `k=v`, sort by (key, value),
+/// Canonical query string: decode each `k=v`, sort by (key, value),
 /// re-encode. Operates on the raw query string.
 pub fn canonical_query_string(query: &str) -> String {
     if query.is_empty() {
@@ -477,12 +473,11 @@ fn canonical_headers(req: &SignedRequest, signed_headers: &str) -> String {
     out
 }
 
-/// Mirrors `normalizeHeaderValue`: collapse runs of whitespace to single spaces.
+/// Normalizes a header value: collapse runs of whitespace to single spaces.
 pub fn normalize_header_value(value: &str) -> String {
     value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Mirrors `awsPercentEncode`.
 pub fn aws_percent_encode(value: &str, safe: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for &c in value.as_bytes() {

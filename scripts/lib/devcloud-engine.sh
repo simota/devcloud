@@ -19,6 +19,8 @@ devcloud_build() {
   local dest="$1"
   local root
   root="$(_devcloud_engine_root)"
+  local target="${CARGO_TARGET_DIR:-target}"
+  [[ "${target}" == /* ]] || target="${root}/${target}"
   ( cd "${root}" && cargo build --quiet -p devcloud-orchestrator ) || return 1
-  cp "${root}/target/debug/devcloud" "${dest}"
+  cp "${target}/debug/devcloud" "${dest}"
 }

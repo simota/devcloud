@@ -2,11 +2,10 @@
 //! per-connection message loop, the simple query protocol, and SQL statement
 //! history recording.
 //!
-//! Parity: `internal/services/redshift/pgwire_conn.rs` plus `runSQL` from
-//! `server.rs`. legacy `goroutine + net.Conn` becomes `tokio::spawn` + a generic
-//! `AsyncRead + AsyncWrite` stream. Message handlers stay synchronous over
-//! byte buffers (exactly as the legacy handler-level tests exercise them); the
-//! async layer only frames reads and flushes the handlers' output.
+//! Each connection runs in `tokio::spawn` over a generic `AsyncRead +
+//! AsyncWrite` stream. Message handlers stay synchronous over byte buffers (as
+//! the handler-level tests exercise them); the async layer only frames reads
+//! and flushes the handlers' output.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -31,8 +30,8 @@ use crate::snapshot::{statement_snapshot_from_record, StatementSnapshot};
 use crate::sql_parse::split_sql_statements;
 
 impl Server {
-    /// Mirrors `runSQL`'s accept loop. Cancellation is the caller's job (drop
-    /// the future / close the listener), matching legacy ctx-driven close.
+    /// Accept loop. Cancellation is the caller's job (drop the future / close
+    /// the listener).
     pub async fn serve_sql(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
         loop {
             let (conn, _) = match listener.accept().await {
@@ -107,8 +106,7 @@ impl Server {
         }
     }
 
-    /// Mirrors `handleSQLConn`: any read/write error tears the connection down
-    /// silently, exactly like legacy bare `return`s.
+    /// Any read/write error tears the connection down silently.
     pub async fn handle_sql_conn<S: AsyncRead + AsyncWrite + Unpin>(&self, conn: S) {
         self.handle_sql_conn_secured(conn, false).await
     }
@@ -228,7 +226,6 @@ impl Server {
         }
     }
 
-    /// Mirrors `readStartup`.
     async fn read_startup<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         conn: &mut S,
@@ -255,7 +252,6 @@ impl Server {
         }
     }
 
-    /// Mirrors `handleSimpleQuery`.
     pub fn handle_simple_query(&self, w: &mut impl Write, query: &str) {
         self.handle_simple_query_in(&mut None, w, query)
     }
@@ -308,7 +304,6 @@ impl Server {
         let _ = write_ready_for_query(w);
     }
 
-    /// Mirrors `recordSQLHistory`.
     pub(crate) fn record_sql_history(
         &self,
         statement_text: &str,
@@ -347,7 +342,6 @@ impl Server {
         snapshot
     }
 
-    /// Mirrors `passwordAllowed`.
     fn password_allowed(&self, password: &str) -> bool {
         if self.shared.config.auth_mode.eq_ignore_ascii_case("strict") {
             return password == self.shared.config.password;

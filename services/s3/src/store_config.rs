@@ -1,6 +1,6 @@
 //! Bucket sub-resource persistence on `FileBucketStore`: versioning, object-lock,
-//! lifecycle (including expiration application), ACL, and policy. Notification,
-//! inventory, analytics, and replication land in a later part.
+//! lifecycle (including expiration application), ACL, policy, notification,
+//! analytics, and replication. Inventory lives in `store_inventory.rs`.
 
 use crate::cors::CorsConfiguration;
 use crate::model::{

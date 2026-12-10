@@ -1,10 +1,9 @@
 //! AWS JSON 1.0 HTTP server and operation dispatch.
 //!
-//! Mirrors `internal/services/dynamodb/{routes,server}.rs`: a single `POST /`
-//! endpoint dispatched by `X-Amz-Target` (`DynamoDB_20120810.<Op>`). Before each
+//! A single `POST /` endpoint dispatched by `X-Amz-Target` (`DynamoDB_20120810.<Op>`). Before each
 //! operation the server expires TTL items, then decodes the JSON body into the
-//! typed request, runs the op, and renders the result (or error) with legacy
-//! `writeJSON`/`writeError` headers. A hand-rolled HTTP/1.1 reader/writer on
+//! typed request, runs the op, and renders the result (or error) with the
+//! AWS JSON 1.0 headers. A hand-rolled HTTP/1.1 reader/writer on
 //! plain tokio keeps the dependency surface tiny (same pattern as the
 //! applicationautoscaling/sqs crates).
 
@@ -106,7 +105,7 @@ impl Server {
             return Outcome::error(400, "UnknownOperationException", "unknown operation");
         };
 
-        // Expire TTL items before serving (mirrors the legacy middleware).
+        // Expire TTL items before serving.
         if let Err(err) = self.expire_ttl_items(now_unix) {
             return Outcome::from_error(err);
         }
@@ -393,9 +392,9 @@ fn to_outcome(result: Result<Vec<u8>, ApiError>) -> Outcome {
 }
 
 /// Decodes the JSON request body into `T`, returning a SerializationException
-/// outcome on failure (mirroring `decodeRequest`).
+/// outcome on failure.
 fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, Outcome> {
-    // An empty body decodes to the type's default (legacy decodes `{}` to zero value).
+    // An empty body decodes to the type's default, as `{}` would.
     let bytes: &[u8] = if body.is_empty() { b"{}" } else { body };
     serde_json::from_slice::<T>(bytes)
         .map_err(|_| Outcome::error(400, "SerializationException", "invalid json request"))
@@ -486,8 +485,7 @@ async fn handle_conn(
 
 fn process(server: &Mutex<Server>, req: &Request, auth_mode: &str) -> Outcome {
     // The read-only introspection API is intercepted BEFORE the provider-protocol
-    // method/content-type checks (mirrors `handle()` in legacy routes.rs, which
-    // matches `isIntrospectPath` first). SigV4 still runs (no-op in relaxed mode),
+    // method/content-type checks. SigV4 still runs (no-op in relaxed mode),
     // using the request's real path/query for the canonical request.
     if crate::introspect::is_introspect_path(&req.path) {
         let signed = SignedRequest {

@@ -1,6 +1,6 @@
-//! Redis dashboard handler — ports `internal/dashboard/redis_handlers.rs`.
+//! Redis dashboard handler.
 //!
-//!   READS  -> the redis service's `/_introspect/` API (redis/http.rs):
+//!   READS  -> the redis service's `/_introspect/` API (redis-control/src/http.rs):
 //!             GET {redis_base}/_introspect/status
 //!             GET {redis_base}/_introspect/keys?cursor=&match=&count=
 //!             GET {redis_base}/_introspect/keys/{key}
@@ -12,13 +12,13 @@
 //!             POST   {redis_base}/_control/keys/{key}/expire {ttlSeconds}
 //!             POST   {redis_base}/_control/exec             {command,args}
 //!
-//! The redis service's `/_introspect/` + `/_control/` response bodies are already
-//! byte-identical to the legacy dashboard's (see the "match …redis_handlers.rs
-//! exactly" note in redis/http.rs), so every read/mutation relays verbatim.
+//! The redis service's `/_introspect/` + `/_control/` response bodies already
+//! have the dashboard's shape (see the response-shape note in
+//! redis-control/src/http.rs), so every read/mutation relays verbatim.
 //!
 //! The one envelope the introspection API does not carry is the dashboard
 //! `status` body's `storagePath` field; we merge it in (and synthesize the
-//! `disabled` body) to match `handleRedisStatus` byte-for-byte.
+//! `disabled` body) so the status body keeps its fixed shape.
 
 use serde_json::Value;
 
@@ -234,7 +234,7 @@ fn forward_failure(err: ForwardError) -> Response {
 }
 
 /// Splits `/api/redis/keys/{key}` or `/api/redis/keys/{key}/expire` into
-/// (key, action), mirroring legacy `redisKeyPath`. Returns `None` for an invalid key.
+/// (key, action). Returns `None` for an invalid key.
 fn parse_key_path(escaped_path: &str) -> Option<(String, String)> {
     let suffix = escaped_path.strip_prefix("/api/redis/keys/")?;
     if suffix.is_empty() {

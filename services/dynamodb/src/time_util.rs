@@ -1,9 +1,8 @@
 //! Time helpers, dependency-free.
 //!
-//! The legacy service stamps `CreationDateTime` with `time.Now().Unix()` (seconds)
-//! and stream labels with `time.Now().UTC().Format("2006-01-02T15:04:05.000")`
-//! (millisecond precision, always three fractional digits). Both are reproduced
-//! here; the server injects a fixed value in tests for byte-exact parity.
+//! `CreationDateTime` is stamped in UNIX seconds and stream labels as
+//! `2006-01-02T15:04:05.000` in UTC (millisecond precision, always three
+//! fractional digits). The server injects a fixed value in tests for byte-exact parity.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -24,8 +23,7 @@ pub fn now_millis() -> i64 {
 }
 
 /// Formats UNIX milliseconds as a DynamoDB stream label
-/// (`2006-01-02T15:04:05.000`, UTC, always three fractional digits) — matching
-/// legacy `time.Now().UTC().Format("2006-01-02T15:04:05.000")`.
+/// (`2006-01-02T15:04:05.000`, UTC, always three fractional digits).
 pub fn stream_label(unix_millis: i64) -> String {
     let secs = unix_millis.div_euclid(1000);
     let millis = unix_millis.rem_euclid(1000);

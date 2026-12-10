@@ -1,12 +1,12 @@
-//! UTC RFC3339Nano formatting, matching legacy
-//! `time.Now().UTC().Format(time.RFC3339Nano)` used for `createdAt`/`updatedAt`/
-//! `publishTime`. Dependency-free (Hinnant civil-date algorithm). A whole-second
-//! instant renders without a fraction (`2026-05-30T12:00:00Z`); otherwise the
-//! fraction is trailing-zero-trimmed (legacy drops all trailing zero digits).
+//! UTC RFC3339Nano formatting used for `createdAt`/`updatedAt`/`publishTime`,
+//! the format existing on-disk metadata uses. Dependency-free (Hinnant
+//! civil-date algorithm). A whole-second instant renders without a fraction
+//! (`2026-05-30T12:00:00Z`); otherwise the fraction is trailing-zero-trimmed
+//! (all trailing zero digits are dropped).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// legacy `time.Time` zero value, as rendered by `encoding/json`. Object metadata
+/// The zero timestamp as stored in existing metadata files. Object metadata
 /// fields left unset (e.g. a delete marker's `createdAt`) serialize to this.
 pub const GO_ZERO_TIME: &str = "0001-01-01T00:00:00Z";
 
@@ -87,8 +87,7 @@ pub fn time_after(a: &str, b: &str) -> bool {
     parse_rfc3339(a).unwrap_or((i64::MIN, 0)) > parse_rfc3339(b).unwrap_or((i64::MIN, 0))
 }
 
-/// Formats UNIX seconds as RFC3339 (second precision, no fraction), matching
-/// legacy `t.Format(time.RFC3339)` for a UTC instant.
+/// Formats UNIX seconds as RFC3339 (second precision, no fraction, `Z` zone).
 pub fn rfc3339_seconds_from_unix(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let sod = secs.rem_euclid(86_400);
@@ -102,7 +101,7 @@ pub fn rfc3339_seconds_from_unix(secs: i64) -> String {
 }
 
 /// Adds `years` calendar years to an RFC3339(/Nano) timestamp, normalizing
-/// day overflow like legacy `time.Time.AddDate(years, 0, 0)`, and returns RFC3339
+/// day overflow (Feb 29 + 1 year → Mar 1), and returns RFC3339
 /// (second precision). `None` if `value` does not parse.
 pub fn add_calendar_years_rfc3339(value: &str, years: i64) -> Option<String> {
     let (secs, _) = parse_rfc3339(value)?;
@@ -114,7 +113,7 @@ pub fn add_calendar_years_rfc3339(value: &str, years: i64) -> Option<String> {
 }
 
 /// Parses a lifecycle expiration date — either RFC3339 or a bare `YYYY-MM-DD`
-/// (midnight UTC) — to UNIX seconds. Mirrors legacy `parseLifecycleExpirationDate`.
+/// (midnight UTC) — to UNIX seconds.
 pub fn parse_lifecycle_date(value: &str) -> Option<i64> {
     if let Some((secs, _)) = parse_rfc3339(value) {
         return Some(secs);

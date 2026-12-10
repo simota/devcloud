@@ -2,7 +2,7 @@
 name = "devcloud-s3"
 version = "0.1.0"
 edition = "2021"
-description = "Rust reimplementation of the devcloud S3 service — strangler-fig increment #7 (the hub: owns the BucketStore boundary shared with gcs/bigquery/redshift). Passes the repo S3 full acceptance gate with HTTP parity, persistence parity, SigV4, daemon seam, and dashboard event bridging."
+description = "devcloud S3-compatible service"
 
 [lib]
 name = "devcloud_s3"
@@ -14,8 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-# serde_json's default Map is a BTreeMap (sorted keys), matching legacy sorted-key
-# map marshaling. Do NOT enable preserve_order.
+# serde_json's default Map is a BTreeMap (sorted keys); on-disk metadata depends
+# on sorted-key output. Do NOT enable preserve_order.
 serde_json = "1"
 md-5 = "0.10"
 sha2 = "0.10"

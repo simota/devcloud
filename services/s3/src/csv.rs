@@ -1,7 +1,7 @@
-//! A minimal CSV writer matching legacy `encoding/csv` (default comma, `\n`
-//! terminator) byte-for-byte, used for the inventory report. A field is quoted
-//! iff it is non-empty and either equals `\.`, contains `"`/`,`/`\n`/`\r`, or
-//! begins with a whitespace rune; quotes inside a quoted field are doubled.
+//! A minimal CSV writer (comma separator, `\n` terminator) with byte-stable
+//! output, used for the inventory report. A field is quoted iff it is non-empty
+//! and either equals `\.`, contains `"`/`,`/`\n`/`\r`, or begins with a
+//! whitespace rune; quotes inside a quoted field are doubled.
 
 pub fn write_csv(records: &[Vec<String>]) -> Vec<u8> {
     let mut out = Vec::new();

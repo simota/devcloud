@@ -1,15 +1,14 @@
-//! Read-only introspection API, ported from `internal/services/s3/introspect.rs`.
+//! Read-only introspection API.
 //!
-//! CONVENTION (reused verbatim across every service — see the legacy `introspect.rs`):
+//! CONVENTION (reused verbatim across every service):
 //!   - All introspection routes live under the "/_introspect/" prefix and are
 //!     intercepted at the top of the service's HTTP router, BEFORE the
 //!     provider-protocol dispatch (`parse_path_style`).
 //!   - Methods are GET-only and read-only. No mutation endpoints here; the
 //!     dashboard performs mutations through the S3 provider protocol.
 //!   - Each response body reproduces, field-for-field and tag-for-tag, the
-//!     summary structs the legacy dashboard serialized in-process from the
-//!     BucketStore — so the Rust dashboard reconstructs byte-identical
-//!     `/api/s3/*` envelopes.
+//!     dashboard's summary structs, so the dashboard reconstructs
+//!     byte-identical `/api/s3/*` envelopes.
 //!   - A missing resource returns 404; an unsupported method returns 405.
 //!   - Auth gating matches the rest of the server (`verify_signature` runs
 //!     before this in `route_with_auth`), so relaxed mode stays open and
@@ -24,9 +23,8 @@ use crate::store::{FileBucketStore, StoreError};
 pub const INTROSPECT_PREFIX: &str = "/_introspect/";
 
 // The summary structs below reproduce, field-for-field and tag-for-tag, the
-// dashboard's `s3BucketSummary` / `s3ObjectSummary` / `s3MultipartUploadSummary`
-// (internal/dashboard/s3_handlers.rs). serde serializes struct fields in
-// declaration order, matching legacy struct marshaling exactly.
+// dashboard's bucket / object / multipart-upload summaries. serde serializes
+// struct fields in declaration order, which is part of that contract.
 
 #[derive(Serialize)]
 struct BucketSummary {
@@ -82,8 +80,7 @@ pub fn is_introspect_path(path: &str) -> bool {
 /// ```
 ///
 /// `req.path` is already percent-decoded by `parse_target`, so the bucket and
-/// object key arrive here in their literal form — matching how the legacy handler
-/// reconstructs them off the escaped path.
+/// object key arrive here in their literal form.
 pub fn handle_introspect(store: &FileBucketStore, req: &Request) -> Response {
     if req.method != "GET" {
         let mut r = error_response(405, "introspection endpoints are read-only");
@@ -193,10 +190,10 @@ fn introspect_objects(store: &FileBucketStore, req: &Request, bucket: &str) -> R
 }
 
 fn introspect_object_detail(store: &FileBucketStore, bucket: &str, key: &str) -> Response {
-    // legacy parity: `GetObject` returns an *error* ("bucket does not exist") when
-    // the bucket is absent, which the legacy handler surfaces as 500 — the error
-    // branch is checked before the not-found branch. Only a missing *object*
-    // (found=false) yields 404 "object does not exist".
+    // `get_object` returns an *error* ("bucket does not exist") when the bucket
+    // is absent, which surfaces as 500 — the error branch is checked before the
+    // not-found branch. Only a missing *object* (found=false) yields 404
+    // "object does not exist".
     match store.get_object(bucket, key) {
         Ok(Some((object, _body))) => json_response(200, &object_summary(bucket, object)),
         Ok(None) => error_response(404, "object does not exist"),
@@ -222,9 +219,9 @@ fn introspect_multipart(store: &FileBucketStore, bucket: &str) -> Response {
     )
 }
 
-/// Mirrors the dashboard's `s3ObjectResponse`: same `s3Uri` / `downloadUrl`
-/// construction, so the Rust dashboard can re-wrap verbatim. Object body
-/// content is never included — only read-only metadata.
+/// Same `s3Uri` / `downloadUrl` construction as the dashboard's object
+/// response, so the Rust dashboard can re-wrap verbatim. Object body content is
+/// never included — only read-only metadata.
 fn object_summary(bucket: &str, object: Object) -> ObjectSummary {
     ObjectSummary {
         key: object.key.clone(),
@@ -260,10 +257,9 @@ fn multipart_upload_summary(upload: MultipartUpload) -> MultipartUploadSummary {
     }
 }
 
-/// Faithful port of legacy `url.PathEscape` (encodePathSegment mode): keeps
-/// unreserved bytes `A-Za-z0-9-_.~` plus the segment-permitted sub-delims
-/// `$ & + ! * ' ( ) = : @`; escapes everything else (including `/ ; , ?` and
-/// space) as uppercase `%XX`.
+/// Path-segment escaping: keeps unreserved bytes `A-Za-z0-9-_.~` plus the
+/// segment-permitted sub-delims `$ & + ! * ' ( ) = : @`; escapes everything
+/// else (including `/ ; , ?` and space) as uppercase `%XX`.
 fn path_escape(value: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(value.len());
@@ -314,7 +310,7 @@ fn internal_error(err: &StoreError) -> Response {
 
 /// Renders a `StoreError` into the read-only 500 body message. The introspect
 /// API only reaches this path on unexpected I/O failures; the dashboard never
-/// exercises it in the parity goldens.
+/// exercises it in the parity tests.
 fn store_error_message(err: &StoreError) -> String {
     match err {
         StoreError::Io(e) => e.to_string(),

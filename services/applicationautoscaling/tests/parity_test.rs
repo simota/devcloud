@@ -1,5 +1,5 @@
-//! 1:1 parity port of `internal/services/applicationautoscaling/server_test.rs`,
-//! plus byte-exact golden-oracle assertions captured from the legacy server.
+//! End-to-end tests of the AWS JSON 1.1 surface, plus byte-exact assertions on
+//! error bodies and `state.json` that existing clients and data depend on.
 
 use devcloud_applicationautoscaling::http::serve_for_test;
 use devcloud_applicationautoscaling::{Config, Server};
@@ -27,8 +27,7 @@ fn new_server(tag: &str) -> Server {
     })
 }
 
-/// Mirrors the legacy test helper `doRequest`: POST with the AWS JSON content-type
-/// and the `AnyScaleFrontendService.<action>` target. Returns (status, body).
+/// POST with the AWS JSON content-type and the `AnyScaleFrontendService.<action>` target. Returns (status, body).
 fn do_request(server: &Server, action: &str, body: &str) -> (u16, String) {
     let target = format!("AnyScaleFrontendService.{action}");
     let resp = serve_for_test(
@@ -210,7 +209,7 @@ fn method_not_allowed() {
     assert_eq!(resp.allow.as_deref(), Some("POST"));
 }
 
-// --- Byte-exact golden oracle (captured from the legacy server) ---
+// --- Byte-exact wire and on-disk formats ---
 
 #[test]
 fn error_body_matches_legacy_byte_for_byte() {
@@ -228,8 +227,8 @@ fn error_body_matches_legacy_byte_for_byte() {
         ],
         br#"{"ServiceNamespace":"ec2"}"#,
     );
-    // legacy writeError marshals a map (sorted keys) → __type before message, then
-    // json.Encoder appends '\n'. serde_json::Map (BTreeMap) sorts the same way.
+    // Sorted keys (__type before message) followed by a trailing '\n'.
+    // serde_json::Map (BTreeMap) sorts the same way.
     let want = concat!(
         r#"{"__type":"com.amazonaws.application-autoscaling.v20160206#ValidationException","message":"only dynamodb namespace is supported"}"#,
         "\n"
@@ -265,9 +264,8 @@ fn state_json_matches_legacy_byte_for_byte() {
     );
     let got = std::fs::read_to_string(format!("{dir}/state.json")).unwrap();
     // CreationTime is volatile; blank it for the comparison. Everything else must
-    // match the legacy server byte-for-byte — note `"SuspendedState":{}` is present
-    // (legacy omitempty does not drop struct values) and there is no trailing
-    // newline (legacy uses json.Marshal + os.WriteFile, not an Encoder).
+    // match byte-for-byte so existing state files stay compatible — note
+    // `"SuspendedState":{}` is always present and there is no trailing newline.
     let normalized = blank_creation_time(&got);
     let want = r#"{"ScalableTargets":{"dynamodb|table/Orders|dynamodb:table:WriteCapacityUnits":{"ServiceNamespace":"dynamodb","ResourceId":"table/Orders","ScalableDimension":"dynamodb:table:WriteCapacityUnits","MinCapacity":1,"MaxCapacity":10,"SuspendedState":{},"CreationTime":"X"}},"ScalingPolicies":{},"ScheduledActions":{},"Tags":{}}"#;
     assert_eq!(normalized, want);
@@ -289,7 +287,7 @@ fn blank_creation_time(s: &str) -> String {
     out
 }
 
-// --- SigV4 strict mode (exercises the ported signer end-to-end) ---
+// --- SigV4 strict mode (exercises the signer end-to-end) ---
 
 #[test]
 fn strict_mode_rejects_missing_authorization() {

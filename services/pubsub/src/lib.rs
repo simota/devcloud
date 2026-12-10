@@ -1,8 +1,7 @@
-//! Rust reimplementation of the devcloud Pub/Sub **REST** service (strangler-fig
-//! increment #5). The gRPC protocol stays on the legacy engine; this crate ports the
-//! REST protocol — topics, subscriptions, snapshots, schemas, messages
-//! (publish/pull/ack), IAM, seek — plus the shared in-memory resource state and
-//! byte-compatible `resources.json` / `pubsub.json` persistence, served over an
+//! The devcloud Pub/Sub service: the REST and gRPC protocols — topics,
+//! subscriptions, snapshots, schemas, messages (publish/pull/ack), IAM, seek —
+//! plus the shared in-memory resource state and byte-compatible
+//! `resources.json` / `pubsub.json` persistence. REST is served over an
 //! AWS-style hand-rolled HTTP/1.1 server.
 
 pub mod dashboard;

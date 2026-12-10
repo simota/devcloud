@@ -1,5 +1,5 @@
 //! Parity tests for the SQS SigV4 verifier. The canonical-encoding and SHA-256
-//! values are captured from the legacy implementation; the accept/reject paths are
+//! values are fixed known-good outputs; the accept/reject paths are
 //! exercised by signing a request with the crate's own signer (round-trip) and
 //! by tampering with each field.
 
@@ -11,7 +11,7 @@ use devcloud_sqs::sigv4::{
     SignedRequest, SIGV4_ALGORITHM,
 };
 
-// --- canonicalization oracle (values captured from legacy) ---
+// --- canonicalization (known-good values) ---
 
 #[test]
 fn sha256_matches_legacy() {

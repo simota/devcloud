@@ -1,10 +1,9 @@
-//! Redis control/introspection HTTP surface — Rust port of
-//! `internal/services/redis` (`http.rs` + `server.rs`).
+//! Redis control/introspection HTTP surface.
 //!
-//! The legacy server is a CLIENT of the upstream `redis-server` via Redis client; here
-//! the RESP client is hand-rolled over tokio TCP with optional rustls transport.
+//! It is a CLIENT of the upstream `redis-server`; the RESP client is hand-rolled
+//! over tokio TCP with optional rustls transport.
 //!
-//! IMPORTANT asymmetry (carried from the legacy comment): this listener stays in the
+//! IMPORTANT asymmetry: this listener stays in the
 //! single binary even under the Rust redis engine — the redis *data plane* is
 //! the upstream `redis-server` process, and this surface is only its dashboard
 //! control client. It binds loopback only (the orchestrator passes a loopback
@@ -34,8 +33,7 @@ mod server;
 pub use command_allowlist::CommandClass;
 pub use resp::Upstream;
 
-/// Configuration for the redis control surface, mirroring the inputs legacy
-/// `HTTPConfig` + `Config` carry. The orchestrator builds this from its own
+/// Configuration for the redis control surface. The orchestrator builds this from its own
 /// `Config`:
 ///
 /// | field            | orchestrator source                                  |
@@ -65,8 +63,8 @@ pub struct Config {
     /// Database count; 0 probes the upstream (`CONFIG GET databases`, default 16).
     pub database_count: i64,
     /// Optional in-process dashboard event sink. When set, mutation events are
-    /// forwarded as `{"type","service","payload"}` JSON strings (parity with
-    /// the legacy `redis.command.mutation` events emitted by Server mutations).
+    /// forwarded as `{"type","service","payload"}` JSON strings
+    /// (`redis.command.mutation` events emitted by Server mutations).
     pub event_sink: Option<UnboundedSender<String>>,
 }
 
@@ -113,10 +111,9 @@ pub async fn run(
         emit,
     ));
 
-    // Best-effort: probe the upstream database count + warm the db-0 connection,
-    // mirroring legacy Run (which pings + CONFIG GET databases at startup). A dead
-    // upstream is not fatal here — reads/mutations surface 502 per request, same
-    // as the legacy listener which always runs regardless of upstream liveness.
+    // Best-effort: probe the upstream database count + warm the db-0 connection.
+    // A dead upstream is not fatal here — reads/mutations surface 502 per request;
+    // the listener always runs regardless of upstream liveness.
     server.refresh_database_count().await;
     if cfg.initial_db != 0 {
         server.set_initial_db(cfg.initial_db).await.map_err(|_| {
@@ -129,9 +126,8 @@ pub async fn run(
         .map_err(|e| format!("redis control listener: {e}"))
 }
 
-/// Builds the mutation event emitter. Mirrors legacy `emitMutation`: the payload
-/// carries `command` and (when non-empty) `key`, NEVER a value. When no sink is
-/// installed it is a no-op (the legacy path also only emits when a publisher is set).
+/// Builds the mutation event emitter: the payload carries `command` and (when
+/// non-empty) `key`, NEVER a value. When no sink is installed it is a no-op.
 fn build_emitter(sink: Option<UnboundedSender<String>>) -> Box<dyn Fn(&str, &str) + Send + Sync> {
     Box::new(move |command: &str, key: &str| {
         let Some(tx) = sink.as_ref() else {

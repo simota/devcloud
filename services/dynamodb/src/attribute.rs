@@ -1,18 +1,15 @@
 //! Attribute-value helpers: validation, type detection, comparison, equality,
 //! size, key extraction, and projection.
 //!
-//! Mirrors the corresponding logic in
-//! `internal/services/dynamodb/{item_handlers,expression_attributes,query_scan}.rs`.
 //! Attribute values are `serde_json::Value` objects (`{"S": "x"}`, `{"N": "1"}`,
-//! `{"M": {...}}`, …). Numbers (`N`) compare as arbitrary-precision rationals to
-//! match legacy `big.Rat`.
+//! `{"M": {...}}`, …). Numbers (`N`) compare as arbitrary-precision decimals.
 
 use serde_json::Value;
 
 use crate::model::{Item, TableDescription};
 
-/// Validates a single attribute value, mirroring `validateAttributeValue`. The
-/// `path` is woven into error messages exactly as legacy does.
+/// Validates a single attribute value. The `path` is woven into error messages,
+/// whose exact wording clients and tests match.
 pub fn validate_attribute_value(value: &Value, path: &str) -> Result<(), String> {
     let obj = match value.as_object() {
         Some(obj) if obj.len() == 1 => obj,
@@ -130,7 +127,7 @@ pub fn validate_attribute_value(value: &Value, path: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Validates every attribute in an item, mirroring `validateItemAttributeValues`.
+/// Validates every attribute in an item.
 pub fn validate_item_attribute_values(item: &Item) -> Result<(), String> {
     for (name, attr) in item {
         if name.is_empty() {
@@ -141,8 +138,7 @@ pub fn validate_item_attribute_values(item: &Item) -> Result<(), String> {
     Ok(())
 }
 
-/// The DynamoDB type name of a value (first matching key), mirroring
-/// `attributeTypeName`.
+/// The DynamoDB type name of a value (first matching key).
 pub fn attribute_type_name(value: &Value) -> &'static str {
     const ORDER: [&str; 10] = ["S", "N", "B", "BOOL", "NULL", "M", "L", "SS", "NS", "BS"];
     if let Some(obj) = value.as_object() {
@@ -155,8 +151,8 @@ pub fn attribute_type_name(value: &Value) -> &'static str {
     ""
 }
 
-/// Builds the internal item-key string: `json.Marshal` of the key attribute
-/// values in key-schema order. Mirrors `itemKey`.
+/// Builds the internal item-key string: the compact JSON (no trailing newline)
+/// of the key attribute values in key-schema order.
 pub fn item_key(description: &TableDescription, values: &Item) -> Result<String, String> {
     let mut key_values: Vec<&Value> = Vec::with_capacity(description.key_schema.len());
     for element in &description.key_schema {
@@ -169,7 +165,7 @@ pub fn item_key(description: &TableDescription, values: &Item) -> Result<String,
     Ok(crate::wire_json::marshal_string(&key_values))
 }
 
-/// Extracts the primary-key attributes from an item, mirroring `extractKey`.
+/// Extracts the primary-key attributes from an item.
 pub fn extract_key(description: &TableDescription, value: &Item) -> Result<Item, String> {
     let mut key = Item::new();
     for element in &description.key_schema {
@@ -181,7 +177,7 @@ pub fn extract_key(description: &TableDescription, value: &Item) -> Result<Item,
     Ok(key)
 }
 
-/// Applies a `ProjectionExpression` to an item, mirroring `projectItem`.
+/// Applies a `ProjectionExpression` to an item.
 pub fn project_item(
     value: &Item,
     expression: &str,
@@ -201,8 +197,7 @@ pub fn project_item(
     projected
 }
 
-/// Applies an index projection then a `ProjectionExpression`, mirroring
-/// `projectResultItem`.
+/// Applies an index projection then a `ProjectionExpression`.
 pub fn project_result_item(
     description: &TableDescription,
     index_name: &str,
@@ -214,9 +209,8 @@ pub fn project_result_item(
     project_item(&projected, expression, names)
 }
 
-/// Restricts an item to the attributes an index projects, mirroring
-/// `projectIndexItem`. A missing index, or an `ALL`/empty projection type,
-/// returns the item unchanged.
+/// Restricts an item to the attributes an index projects. A missing index, or an
+/// `ALL`/empty projection type, returns the item unchanged.
 pub fn project_index_item(description: &TableDescription, index_name: &str, value: &Item) -> Item {
     let Some((projection, schema)) = index_projection_for_name(description, index_name) else {
         return value.clone();
@@ -245,8 +239,7 @@ pub fn project_index_item(description: &TableDescription, index_name: &str, valu
     projected
 }
 
-/// Returns the projection + key schema for a named index, mirroring
-/// `indexProjectionForName`.
+/// Returns the projection + key schema for a named index.
 fn index_projection_for_name(
     description: &TableDescription,
     index_name: &str,
@@ -270,8 +263,7 @@ fn index_projection_for_name(
     None
 }
 
-/// Resolves a `#name` placeholder against the expression-attribute-names map,
-/// mirroring `resolveAttributeName`.
+/// Resolves a `#name` placeholder against the expression-attribute-names map.
 pub fn resolve_attribute_name(
     token: &str,
     names: &std::collections::BTreeMap<String, String>,
@@ -284,15 +276,14 @@ pub fn resolve_attribute_name(
     token.to_string()
 }
 
-/// Deep value equality used by `=`/`<>` and IN, mirroring
-/// `attributeValuesEqual` (a structural compare; `serde_json::Value` equality
-/// already matches legacy `reflect.DeepEqual` + JSON fallback for these shapes).
+/// Deep value equality used by `=`/`<>` and IN (a structural compare via
+/// `serde_json::Value` equality).
 pub fn attribute_values_equal(left: &Value, right: &Value) -> bool {
     left == right
 }
 
-/// Ordered comparison of two attribute values, mirroring `compareAttributeValues`
-/// (numbers as rationals; strings/binary lexicographically; otherwise by JSON).
+/// Ordered comparison of two attribute values (numbers as rationals; strings/binary
+/// lexicographically; otherwise by JSON).
 pub fn compare_attribute_values(left: &Value, right: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     let (lo, ro) = (left.as_object(), right.as_object());
@@ -342,9 +333,8 @@ fn has_duplicate(values: &[String]) -> bool {
     false
 }
 
-/// Validates standard base64 (the encoding legacy `base64.StdEncoding` accepts),
-/// returning the decoded bytes on success. Implemented locally to avoid a
-/// dependency.
+/// Validates standard padded base64, returning the decoded bytes on success.
+/// Implemented locally to avoid a dependency.
 fn base64_decode(input: &str) -> Option<Vec<u8>> {
     const PAD: u8 = b'=';
     let bytes = input.as_bytes();
@@ -476,7 +466,7 @@ mod tests {
         item.insert("sk".to_string(), json!({"N": "7"}));
         item.insert("other".to_string(), json!({"S": "ignored"}));
         let key = item_key(&desc, &item).unwrap();
-        // legacy json.Marshal HTML-escapes `<`/`>` even in the internal key string.
+        // `<`/`>` are HTML-escaped even in the internal key string.
         assert_eq!(key, "[{\"S\":\"u\\u003c1\\u003e\"},{\"N\":\"7\"}]");
     }
 

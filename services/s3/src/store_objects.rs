@@ -1,6 +1,6 @@
 //! The object data plane on `FileBucketStore`: put/get/update/delete objects,
 //! versioning (versions directory, delete markers, null version, current-object
-//! rebuild), and prefix listings. Ported 1:1 from the legacy `store_objects.rs`.
+//! rebuild), and prefix listings.
 
 use crate::hashes::{crc32c_base64, md5_etag, validate_content_md5, ContentMd5Error};
 use crate::model::{Object, NULL_VERSION_ID};
@@ -45,7 +45,7 @@ fn missing(what: &str) -> StoreError {
 }
 
 /// Reads object metadata for a version listing, defaulting an empty version ID
-/// to `default_vid`. Mirrors the legacy `readObjectMetadataForVersionList`.
+/// to `default_vid`.
 fn read_object_metadata_for_version_list(path: &Path, default_vid: &str) -> Result<Option<Object>> {
     match read_object(path)? {
         Some(mut object) => {
@@ -519,7 +519,7 @@ impl FileBucketStore {
     }
 
     /// Reads the current object (body included); `None` if absent or a delete
-    /// marker (matching the legacy `GetObject`).
+    /// marker.
     pub fn get_object(&self, bucket: &str, key: &str) -> Result<Option<(Object, Vec<u8>)>> {
         if !valid_bucket_name(bucket) {
             return Err(StoreError::InvalidBucketName);

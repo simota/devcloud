@@ -2,7 +2,7 @@
 name = "devcloud-dashboard"
 version = "0.1.0"
 edition = "2021"
-description = "Rust reimplementation of the devcloud dashboard — Phase 2 of the legacy-to-Rust dashboard migration (docs/CHARTER.md §4). Hand-rolled HTTP server: embeds the React SPA, serves /dashboard/* with the legacy cache/redirect/fallback behavior, and forwards /api/<svc>/* to each service's Phase-1 /_introspect/ + /_control/ network endpoints."
+description = "devcloud dashboard: hand-rolled HTTP server that embeds the React SPA, serves /dashboard/*, and forwards /api/<svc>/* to each service's /_introspect/ + /_control/ endpoints."
 
 [lib]
 name = "devcloud_dashboard"
@@ -14,8 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-# BTreeMap default (sorted keys) matches legacy map JSON marshaling — do NOT enable
-# preserve_order.
+# BTreeMap default (sorted keys) keeps the /api/* JSON key order clients expect —
+# do NOT enable preserve_order.
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "signal", "time"] }
 # include_dir embeds the already-built Vite output at

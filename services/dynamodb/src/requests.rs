@@ -1,8 +1,7 @@
 //! Request payload shapes for the table-management operations.
 //!
-//! Mirrors the request structs in `internal/services/dynamodb/types.rs`. Fields
-//! use `#[serde(default)]` so absent keys decode to zero values (matching legacy
-//! decode-into-zero-value behavior), and integer fields tolerate the JSON
+//! Fields use `#[serde(default)]` so absent keys decode to zero values, and
+//! integer fields tolerate the JSON
 //! numbers AWS SDKs send.
 
 use std::collections::BTreeMap;
@@ -546,7 +545,7 @@ pub struct QueryRequest {
     pub exclusive_start_key: Item,
     #[serde(rename = "Limit")]
     pub limit: i64,
-    // legacy uses `*bool` (absent => default ascending); model it as Option.
+    // Absent => default ascending, so absence must be distinguishable.
     #[serde(rename = "ScanIndexForward")]
     pub scan_index_forward: Option<bool>,
     #[serde(rename = "ReturnConsumedCapacity")]

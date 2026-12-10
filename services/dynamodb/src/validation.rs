@@ -1,5 +1,5 @@
-//! Table-request validation — error wording verbatim from
-//! `internal/services/dynamodb/{table_handlers,streams}.rs`.
+//! Table-request validation. Error wording is kept verbatim because clients and
+//! tests match on it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,7 +7,6 @@ use crate::model::{AttributeDefinition, KeySchemaElement, StreamSpecification};
 use crate::requests::CreateTableRequest;
 
 /// Validates a `StreamSpecification`. Returns `Ok` when the stream is disabled.
-/// Mirrors `validateStreamSpecification`.
 pub fn validate_stream_specification(spec: &StreamSpecification) -> Result<(), String> {
     if !spec.stream_enabled {
         return Ok(());
@@ -22,8 +21,7 @@ pub fn validate_stream_specification(spec: &StreamSpecification) -> Result<(), S
     }
 }
 
-/// Returns the table HASH key attribute name (empty if none). Mirrors
-/// `tableHashKey`.
+/// Returns the table HASH key attribute name (empty if none).
 pub fn table_hash_key(schema: &[KeySchemaElement]) -> &str {
     for element in schema {
         if element.key_type == "HASH" {
@@ -33,7 +31,7 @@ pub fn table_hash_key(schema: &[KeySchemaElement]) -> &str {
     ""
 }
 
-/// Validates a `CreateTable` request, mirroring `validateCreateTableRequest`
+/// Validates a `CreateTable` request
 /// branch-for-branch (including error message text and ordering).
 pub fn validate_create_table_request(request: &CreateTableRequest) -> Result<(), String> {
     if request.table_name.is_empty() {
@@ -170,8 +168,7 @@ fn projection_type_ok(projection_type: &str) -> bool {
     matches!(projection_type, "" | "ALL" | "KEYS_ONLY" | "INCLUDE")
 }
 
-/// Validates attribute-definition updates for `UpdateTable`, mirroring
-/// `validateAttributeDefinitionUpdates`.
+/// Validates attribute-definition updates for `UpdateTable`.
 pub fn validate_attribute_definition_updates(
     existing: &[AttributeDefinition],
     updates: &[AttributeDefinition],

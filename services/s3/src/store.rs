@@ -1,8 +1,7 @@
-//! The on-disk `FileBucketStore` — the `BucketStore` boundary the legacy S3 service
-//! (and GCS/BigQuery/Redshift) share. Part 2 covers the storage root layout,
-//! object-key path encoding, byte-compatible metadata persistence, and the bucket
-//! CRUD plane (create / get / list / delete). The object and multipart data
-//! planes and the bucket sub-resources land in later parts.
+//! The on-disk `FileBucketStore` — the `BucketStore` boundary S3 (and
+//! GCS/BigQuery/Redshift) share. This module covers the storage root layout,
+//! object-key path encoding, byte-compatible metadata persistence, and the
+//! bucket CRUD plane (create / get / list / delete).
 
 use crate::base64;
 use crate::model::Bucket;
@@ -19,7 +18,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The metadata sidecar files (and `inventory`/`analytics` directories) that do
 /// not count toward bucket emptiness — a bucket carrying only these is deletable.
-/// Mirrors the allowlist in the legacy `DeleteBucket`.
 const SIDECAR_FILES: &[&str] = &[
     "bucket.json",
     "versioning.json",
@@ -34,9 +32,8 @@ const SIDECAR_FILES: &[&str] = &[
 ];
 const SIDECAR_DIRS: &[&str] = &["inventory", "analytics", "gcs"];
 
-/// A `FileBucketStore` error. The legacy store returns `error`; callers distinguish
-/// only a few cases (invalid name, non-empty bucket), so we model those plus a
-/// catch-all I/O variant.
+/// A `FileBucketStore` error. Callers distinguish only a few cases (invalid
+/// name, non-empty bucket), so we model those plus a catch-all I/O variant.
 #[derive(Debug)]
 pub enum StoreError {
     InvalidBucketName,
@@ -146,7 +143,7 @@ impl FileBucketStore {
     }
 
     /// A new 32-hex version/upload ID. Uses the test queue when primed, otherwise
-    /// 16 random bytes (matching the legacy `newUploadID`/`newVersionID` format).
+    /// 16 random bytes, hex-encoded.
     pub(crate) fn new_version_id(&self) -> String {
         if let Some(id) = self.fixed_version_ids.lock().unwrap().pop_front() {
             return id;

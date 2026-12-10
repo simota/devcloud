@@ -2,10 +2,8 @@
 //! mask (from the `updateMask` query param, a body `updateMask` string/`{paths}`,
 //! or the present body fields), and normalize field names.
 //!
-//! Mirrors `decodeTopicPatch` / `topicUpdateMaskFields` / `normalizeTopicPatchField`
-//! in `internal/services/pubsub/patch_masks.rs`. Returns the parsed `Topic`
-//! patch + the normalized field set, or an error (rendered by legacy as
-//! `"invalid json request"`).
+//! Returns the parsed `Topic` patch + the normalized field set, or an error
+//! (rendered as `"invalid json request"`).
 
 use serde_json::{Map, Value};
 
@@ -84,7 +82,7 @@ fn parse_update_mask(mask: &str) -> Option<Vec<String>> {
 }
 
 /// Normalizes a topic patch field (stripping a `topic.` prefix, accepting both
-/// camelCase and snake_case), mirroring `normalizeTopicPatchField`. Returns
+/// camelCase and snake_case). Returns
 /// `None` for an unsupported field.
 fn normalize_field(field: &str) -> Option<String> {
     let field = field.strip_prefix("topic.").unwrap_or(field);
@@ -105,7 +103,7 @@ pub struct SubscriptionPatch {
     pub fields: Vec<String>,
 }
 
-/// Decodes a subscription PATCH, mirroring `decodeSubscriptionPatch`.
+/// Decodes a subscription PATCH.
 pub fn decode_subscription_patch(
     body: &[u8],
     update_mask_query: &str,
@@ -172,7 +170,7 @@ fn parse_mask_generic(mask: &str, normalize: fn(&str) -> Option<String>) -> Opti
     Some(fields)
 }
 
-/// Normalizes a subscription patch field, mirroring `normalizeSubscriptionPatchField`.
+/// Normalizes a subscription patch field.
 fn normalize_sub_field(field: &str) -> Option<String> {
     let field = field.strip_prefix("subscription.").unwrap_or(field);
     let n = match field {

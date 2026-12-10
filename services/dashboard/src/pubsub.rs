@@ -1,22 +1,20 @@
-//! Pub/Sub dashboard handler — ports `internal/dashboard/pubsub_handlers.rs`.
+//! Pub/Sub dashboard handler.
 //!
 //!   READS  -> the Pub/Sub REST service's `/_introspect/` API (pubsub/introspect.rs):
 //!             GET {pubsub_base}/_introspect/snapshot          (full Snapshot)
 //!             GET {pubsub_base}/_introspect/messages/{id}     (MessageSnapshot)
 //!
-//!   MUTATIONS -> the Pub/Sub REST PROVIDER PROTOCOL. The legacy dashboard forwarded
-//!             these via `s.pubsub.ServeHTTP` to the real REST paths under
-//!             `/v1/projects/{project}/...`:
+//!   MUTATIONS -> the Pub/Sub REST PROVIDER PROTOCOL, forwarded to the real REST
+//!             paths under `/v1/projects/{project}/...`:
 //!               PUT  .../topics/{id}                      (create topic)
 //!               POST .../topics/{id}:publish
 //!               PUT  .../subscriptions/{id}               (create subscription)
 //!               POST .../subscriptions/{id}:pull|acknowledge|modifyAckDeadline
 //!
-//! The project id used in those paths is read from `Snapshot().Project` (the legacy
-//! dashboard's `pubSubProject()`); single-topic / single-subscription reads are
-//! resolved by scanning the snapshot, matching the legacy handlers. Every dashboard
-//! envelope (`{project, topics}`, `{project, topic}`, `{message}`, …) is
-//! reproduced exactly.
+//! The project id used in those paths is read from `Snapshot().Project`;
+//! single-topic / single-subscription reads are resolved by scanning the
+//! snapshot. Every dashboard envelope (`{project, topics}`, `{project, topic}`,
+//! `{message}`, …) has a fixed shape the SPA depends on.
 
 use serde_json::Value;
 
@@ -354,7 +352,7 @@ pub async fn handle_message(config: &Config, req: &Request) -> Response {
 // ── helpers ─────────────────────────────────────────────────────────────────
 
 /// The project id used in REST forward paths — `Snapshot().Project`, falling back
-/// to the default when the snapshot is unavailable (mirrors `pubSubProject()`).
+/// to the default when the snapshot is unavailable.
 async fn project_for(config: &Config) -> String {
     if let Ok(snap) = try_snapshot(config).await {
         if let Some(p) = snap.get("project").and_then(Value::as_str) {
@@ -464,7 +462,7 @@ fn first_non_empty(body: &Value, keys: &[&str]) -> String {
     String::new()
 }
 
-/// Mirrors `dashboardPubSubResourceID`: trims, and if the value is a full
+/// Trims, and if the value is a full
 /// resource path returns the last segment.
 fn resource_id(value: String) -> String {
     let value = value.trim();

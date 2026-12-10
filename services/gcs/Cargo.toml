@@ -2,7 +2,7 @@
 name = "devcloud-gcs"
 version = "0.1.0"
 edition = "2021"
-description = "Rust reimplementation of the devcloud GCS JSON API service, sharing the S3 FileBucketStore object core."
+description = "devcloud GCS-compatible service, sharing the S3 FileBucketStore object core"
 
 [lib]
 name = "devcloud_gcs"

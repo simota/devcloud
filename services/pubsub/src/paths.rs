@@ -1,13 +1,11 @@
 //! URL path parsing + resource-id validation.
 //!
-//! Mirrors `internal/services/pubsub/{path_parsing,validation}.rs`. Paths are
-//! `/v1/projects/<project>/<collection>/<id>` with optional `:action` suffixes
-//! and sub-collections. Segments are percent-decoded and trimmed, matching legacy
-//! `pathParts`.
+//! Paths are `/v1/projects/<project>/<collection>/<id>` with optional `:action`
+//! suffixes and sub-collections. Segments are percent-decoded and trimmed.
 
-/// Splits a path into percent-decoded, trimmed segments, mirroring `pathParts`.
+/// Splits a path into percent-decoded, trimmed segments.
 /// A segment that fails to decode becomes `"\0"` (so it never matches a valid
-/// id), exactly as legacy does.
+/// id).
 pub fn path_parts(path: &str) -> Vec<String> {
     path.trim_matches('/')
         .split('/')
@@ -33,7 +31,7 @@ fn percent_decode(input: &str) -> Option<String> {
                 out.push((hi * 16 + lo) as u8);
                 i += 3;
             }
-            // `+` is NOT space in path decoding (legacy url.PathUnescape).
+            // `+` is NOT space in path decoding.
             b => {
                 out.push(b);
                 i += 1;
@@ -43,7 +41,7 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// `^[A-Za-z0-9][A-Za-z0-9._~+%-]{0,254}$`, mirroring `resourceIDPattern`. Used
+/// `^[A-Za-z0-9][A-Za-z0-9._~+%-]{0,254}$`. Used
 /// for both project ids and resource ids.
 pub fn valid_resource_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -63,7 +61,7 @@ pub fn valid_project_id(id: &str) -> bool {
     valid_resource_id(id)
 }
 
-/// `projects/<project>/topics/<id>` validity, mirroring `validFullTopicName`.
+/// `projects/<project>/topics/<id>` validity.
 pub fn valid_full_topic_name(name: &str) -> bool {
     let parts: Vec<&str> = name.split('/').collect();
     parts.len() == 4
@@ -112,8 +110,7 @@ pub fn valid_full_snapshot_name(name: &str) -> bool {
         && valid_resource_id(parts[3])
 }
 
-/// The project component of a resource name (`projects/<p>/...`), mirroring
-/// `resourceProject`.
+/// The project component of a resource name (`projects/<p>/...`).
 pub fn resource_project(name: &str) -> String {
     let parts: Vec<&str> = name.split('/').collect();
     if parts.len() >= 2 && parts[0] == "projects" {

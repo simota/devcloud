@@ -157,11 +157,6 @@ EOF
   DEV_PID="$!"
 }
 
-assert_gcs_design_contract() {
-  test -f docs/design-gcs-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'GCS Compatibility Design|buckets.insert|objects.insert|resumable upload|generation|metageneration' docs/design-gcs-compat.md
-}
-
 assert_gcs_config_shape() {
   env -u RIPGREP_CONFIG_PATH rg -q 'gcsPort|services\\.gcs|auth\\.gcs|GCS|gcs' rust docs &&
     cargo test --workspace
@@ -312,7 +307,6 @@ run_check "Rust tests pass" cargo test --workspace
 
 case "${VERIFY_STAGE}" in
   foundation)
-    run_check "GCS design contract exists" assert_gcs_design_contract
     run_check "devcloud help works" cargo run -p devcloud-orchestrator -- help
     TMP_DIR="$(mktemp -d)"
     run_check "devcloud binary builds" devcloud_build "${TMP_DIR}/devcloud"

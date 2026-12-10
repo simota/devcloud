@@ -1,9 +1,8 @@
 //! Redshift Data API request/response models and pure helpers.
 //!
-//! Parity: `internal/services/redshift/dataapi.rs`. The handler wiring lives in
-//! `http_api.rs`; this module holds the typed AWS-JSON request/response structs
-//! and the value/metadata conversion helpers (`dataAPIField`,
-//! `columnMetadataFromPGField`, pagination, CSV records, redaction).
+//! The handler wiring lives in `http_api.rs`; this module holds the typed
+//! AWS-JSON request/response structs and the value/metadata conversion helpers
+//! (fields, column metadata, pagination, CSV records, redaction).
 
 use serde::{Deserialize, Serialize};
 
@@ -222,8 +221,8 @@ pub struct StatementListItem {
     pub has_result_set: bool,
 }
 
-/// Mirrors `dataAPIResultField`. legacy uses pointers + omitempty so exactly one of
-/// the value fields (or `isNull`) is present; `Option` + skip mirrors that.
+/// Exactly one of the value fields (or `isNull`) is serialized; `Option` +
+/// skip enforces that.
 #[derive(Debug, Default, Serialize)]
 pub struct DataApiResultField {
     #[serde(rename = "isNull", skip_serializing_if = "is_false")]
@@ -272,7 +271,6 @@ fn is_false(value: &bool) -> bool {
 
 // --- conversions -----------------------------------------------------------
 
-/// Mirrors `executeStatementResponseFromStatement`.
 pub fn execute_statement_response_from_statement(
     stmt: &StatementRecord,
 ) -> ExecuteStatementResponse {
@@ -286,7 +284,6 @@ pub fn execute_statement_response_from_statement(
     }
 }
 
-/// Mirrors `describeStatementResponseFromStatement`.
 pub fn describe_statement_response_from_statement(
     stmt: &StatementRecord,
 ) -> DescribeStatementResponse {
@@ -309,7 +306,7 @@ pub fn describe_statement_response_from_statement(
     }
 }
 
-/// Mirrors `getStatementResultResponse` as an ordered JSON object.
+/// The GetStatementResult response as an ordered JSON object.
 pub fn get_statement_result_response(
     result: &QueryResult,
     rows: &[Vec<String>],
@@ -343,7 +340,6 @@ pub fn get_statement_result_response(
     })
 }
 
-/// Mirrors `getStatementResultV2Response`.
 pub fn get_statement_result_v2_response(
     result: &QueryResult,
     rows: &[Vec<String>],
@@ -367,8 +363,7 @@ pub fn get_statement_result_v2_response(
     }))
 }
 
-/// Mirrors `csvRecord` (legacy encoding/csv: comma-separated, quote on need,
-/// doubled inner quotes, no trailing newline).
+/// Comma-separated, quote on need, doubled inner quotes, no trailing newline.
 pub fn csv_record(row: &[String]) -> Result<String, SqlError> {
     let mut out = String::new();
     for (i, field) in row.iter().enumerate() {
@@ -386,8 +381,8 @@ pub fn csv_record(row: &[String]) -> Result<String, SqlError> {
     Ok(out)
 }
 
-/// legacy encoding/csv quotes a field that contains a comma, quote, CR, LF, or
-/// that begins with a space, and quotes a field equal to a lone `﻿` BOM.
+/// Quotes a field that contains a comma, quote, CR, LF, or that begins with a
+/// space, and quotes a field equal to a lone `﻿` BOM.
 fn csv_field_needs_quoting(field: &str) -> bool {
     if field.is_empty() {
         return false;
@@ -398,7 +393,6 @@ fn csv_field_needs_quoting(field: &str) -> bool {
     field.starts_with(' ')
 }
 
-/// Mirrors `dataAPIField`.
 pub fn data_api_field(value: &str, type_oid: i32) -> DataApiResultField {
     match type_oid {
         PG_TYPE_INT2_OID | PG_TYPE_INT4_OID | PG_TYPE_INT8_OID => {
@@ -433,7 +427,7 @@ pub fn data_api_field(value: &str, type_oid: i32) -> DataApiResultField {
     }
 }
 
-/// legacy `strconv.ParseBool` accepts 1,t,T,TRUE,true,True,0,f,F,FALSE,false,False.
+/// Accepts 1,t,T,TRUE,true,True,0,f,F,FALSE,false,False (callers lowercase).
 fn parse_go_bool(value: &str) -> Option<bool> {
     match value {
         "1" | "t" | "true" => Some(true),
@@ -442,13 +436,12 @@ fn parse_go_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// legacy `strconv.ParseFloat` (64-bit). Rust's `f64::from_str` is compatible for
-/// the decimal forms devcloud emits.
+/// 64-bit float parse; `f64::from_str` handles the decimal forms devcloud
+/// emits.
 fn parse_go_float(value: &str) -> Result<f64, ()> {
     value.parse::<f64>().map_err(|_| ())
 }
 
-/// Mirrors `columnMetadataFromPGField`.
 pub fn column_metadata_from_pg_field(field: &PgField, _ordinal: usize) -> ColumnMetadata {
     let (type_name, precision, signed) = match field.type_oid {
         PG_TYPE_INT2_OID => ("int2", 5, true),
@@ -472,7 +465,6 @@ pub fn column_metadata_from_pg_field(field: &PgField, _ordinal: usize) -> Column
     }
 }
 
-/// Mirrors `columnMetadataFromColumn`.
 pub fn column_metadata_from_column(column: &Column, ordinal: usize) -> ColumnMetadata {
     column_metadata_from_pg_field(
         &PgField {
@@ -484,7 +476,6 @@ pub fn column_metadata_from_column(column: &Column, ordinal: usize) -> ColumnMet
     )
 }
 
-/// Mirrors `approximateResultSize`.
 pub fn approximate_result_size(result: &QueryResult) -> i64 {
     let mut size = 0;
     for row in &result.rows {
@@ -495,7 +486,6 @@ pub fn approximate_result_size(result: &QueryResult) -> i64 {
     size
 }
 
-/// Mirrors `safeStatementQueryString`.
 pub fn safe_statement_query_string(sql: &str) -> String {
     let (preview, redacted, _) = safe_sql_preview(sql, sql.len());
     if redacted {
@@ -507,7 +497,6 @@ pub fn safe_statement_query_string(sql: &str) -> String {
 
 // --- pagination ------------------------------------------------------------
 
-/// Mirrors `paginationStart`.
 pub fn pagination_start(next_token: &str) -> Result<usize, SqlError> {
     if next_token.is_empty() {
         return Ok(0);
@@ -518,7 +507,6 @@ pub fn pagination_start(next_token: &str) -> Result<usize, SqlError> {
     }
 }
 
-/// Mirrors `paginationEnd`.
 pub fn pagination_end(start: usize, total: usize, max_results: i64) -> usize {
     if max_results <= 0 || start + (max_results as usize) > total {
         return total;
@@ -526,8 +514,7 @@ pub fn pagination_end(start: usize, total: usize, max_results: i64) -> usize {
     start + (max_results as usize)
 }
 
-/// Mirrors the `paginate*` family: returns (page, next_token). The page is a
-/// borrowed slice of `values`.
+/// Returns (page, next_token). The page is a borrowed slice of `values`.
 pub fn paginate<'a, T>(
     values: &'a [T],
     max_results: i64,

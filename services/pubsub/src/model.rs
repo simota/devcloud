@@ -1,10 +1,10 @@
 //! Pub/Sub resource model — the persisted, byte-compatible shapes.
 //!
-//! Field declaration order and `omitempty` mirror the legacy structs in
-//! `internal/services/pubsub/types.rs`, because `resources.json` / `pubsub.json`
-//! and the REST response bodies are reproduced byte-for-byte. Free-form
-//! sub-objects (schema settings, push config, dead-letter/retry policy, …) are
-//! `serde_json::Value` (sorted-key objects), matching legacy `map[string]any`.
+//! Field declaration order and the omit-when-empty rules are fixed because
+//! existing `resources.json` / `pubsub.json` files and the REST response bodies
+//! depend on them byte-for-byte. Free-form sub-objects (schema settings, push
+//! config, dead-letter/retry policy, …) are `serde_json::Value` (sorted-key
+//! objects).
 
 use std::collections::BTreeMap;
 
@@ -219,10 +219,8 @@ pub struct PubsubMessage {
     pub ordering_key: String,
 }
 
-/// A per-subscription delivery record. legacy has **no** JSON tags on
-/// `deliveryRecord`, so the field names are PascalCase and times are RFC3339
-/// strings (legacy marshals `time.Time` as RFC3339). The legacy zero time marshals as
-/// `0001-01-01T00:00:00Z`.
+/// A per-subscription delivery record. The persisted field names are PascalCase
+/// and times are RFC3339 strings; the zero time is `0001-01-01T00:00:00Z`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeliveryRecord {
     #[serde(rename = "MessageID")]
@@ -252,5 +250,5 @@ impl Default for DeliveryRecord {
     }
 }
 
-/// legacy zero `time.Time` RFC3339 rendering.
+/// RFC3339 rendering of the zero time.
 pub const ZERO_TIME: &str = "0001-01-01T00:00:00Z";

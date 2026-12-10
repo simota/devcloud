@@ -1,4 +1,4 @@
-//! Shared helpers for the parity test suites (legacy: server_test.rs helpers).
+//! Shared helpers for the parity test suites.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use devcloud_redshift::snapshot::TableColumnSnapshot;
 use devcloud_redshift::Server;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Mirrors `redshiftDataAPIRequest`: a `RedshiftData.<op>` POST.
+/// A `RedshiftData.<op>` POST.
 pub fn data_api_request(server: &Server, operation: &str, body: &str) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert(
@@ -26,7 +26,7 @@ pub fn data_api_request(server: &Server, operation: &str, body: &str) -> HttpRes
     server.dispatch_http("POST", "/", "", &headers, body.as_bytes())
 }
 
-/// Mirrors `redshiftServerlessRequest`: a `RedshiftServerless.<op>` POST.
+/// A `RedshiftServerless.<op>` POST.
 pub fn serverless_request(server: &Server, operation: &str, body: &str) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert(
@@ -40,7 +40,7 @@ pub fn serverless_request(server: &Server, operation: &str, body: &str) -> HttpR
     server.dispatch_http("POST", "/", "", &headers, body.as_bytes())
 }
 
-/// Mirrors a form-encoded AWS Query POST to `/` (the control plane).
+/// A form-encoded AWS Query POST to `/` (the control plane).
 pub fn query_request(server: &Server, form_body: &str) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert(
@@ -50,8 +50,8 @@ pub fn query_request(server: &Server, form_body: &str) -> HttpResponse {
     server.dispatch_http("POST", "/", "", &headers, form_body.as_bytes())
 }
 
-/// Mirrors `writeTestStartup` (params as a slice — legacy iterates a map in
-/// random order; the order is not part of the protocol contract).
+/// Writes a startup message (params as a slice; parameter order is not part
+/// of the protocol contract).
 pub async fn write_test_startup<S: AsyncWrite + Unpin>(
     conn: &mut S,
     params: &[(&str, &str)],
@@ -66,7 +66,6 @@ pub async fn write_test_startup<S: AsyncWrite + Unpin>(
     write_test_typed_message(conn, 0, &body).await
 }
 
-/// Mirrors `writeTestTypedMessage`.
 pub async fn write_test_typed_message<S: AsyncWrite + Unpin>(
     conn: &mut S,
     message_type: u8,
@@ -78,7 +77,6 @@ pub async fn write_test_typed_message<S: AsyncWrite + Unpin>(
     conn.flush().await
 }
 
-/// Mirrors `readTestMessage`.
 pub async fn read_test_message<S: AsyncRead + Unpin>(conn: &mut S) -> (u8, Vec<u8>) {
     let mut message_type = [0u8; 1];
     conn.read_exact(&mut message_type)
@@ -97,7 +95,6 @@ pub async fn read_test_message<S: AsyncRead + Unpin>(conn: &mut S) -> (u8, Vec<u
     (message_type[0], payload)
 }
 
-/// Mirrors `waitForReady`.
 pub async fn wait_for_ready<S: AsyncRead + Unpin>(conn: &mut S) {
     loop {
         let (message_type, _) = read_test_message(conn).await;
@@ -107,7 +104,6 @@ pub async fn wait_for_ready<S: AsyncRead + Unpin>(conn: &mut S) {
     }
 }
 
-/// Mirrors `readTestBufferMessageTypes`.
 pub fn read_test_buffer_message_types(buffer: &[u8]) -> Vec<u8> {
     let mut reader = buffer;
     let mut message_types = Vec::new();
@@ -120,7 +116,6 @@ pub fn read_test_buffer_message_types(buffer: &[u8]) -> Vec<u8> {
     message_types
 }
 
-/// Mirrors legacy `bytes.Contains`.
 pub fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
     needle.is_empty()
         || haystack
@@ -128,8 +123,7 @@ pub fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
-/// Mirrors legacy `resultContainsRow`: true when any row contains `values` as a
-/// contiguous subsequence.
+/// True when any row contains `values` as a contiguous subsequence.
 pub fn result_contains_row(result: &QueryResult, values: &[&str]) -> bool {
     for row in &result.rows {
         if row.len() < values.len() {
@@ -148,7 +142,6 @@ pub fn result_contains_row(result: &QueryResult, values: &[&str]) -> bool {
     false
 }
 
-/// Mirrors legacy `columnSnapshotHas`.
 pub fn column_snapshot_has(
     columns: &[TableColumnSnapshot],
     name: &str,

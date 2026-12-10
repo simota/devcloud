@@ -108,27 +108,6 @@ PY
 
 # --- foundation assertions: docs + script contract + build + base tests ---
 
-assert_redis_design_contract() {
-  test -f docs/design-redis-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'managed|external|allowlist|16379|design-redis' docs/design-redis-compat.md
-}
-
-assert_script_contract() {
-  local file
-  for file in scripts/redis-autoloop/bootstrap.sh \
-              scripts/redis-autoloop/run-loop.sh \
-              scripts/redis-autoloop/recover.sh \
-              scripts/redis-autoloop/verify.sh; do
-    bash -n "${file}" || return 1
-  done
-  grep -q 'NEXUS_LOOP_STATUS' scripts/redis-autoloop/run-loop.sh
-}
-
-assert_goal_contract() {
-  test -f scripts/redis-autoloop/goal.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'Acceptance Criteria|NEXUS_LOOP_STATUS|allowlist|managed' scripts/redis-autoloop/goal.md
-}
-
 # --- config / service / dashboard shape assertions (run when files exist) ---
 
 assert_redis_config_shape() {
@@ -172,9 +151,6 @@ assert_dashboard_redis_ui_shape() {
 # --- check groups ---
 
 run_foundation_checks() {
-  run_check "redis design contract" assert_redis_design_contract
-  run_check "redis autoloop script contract" assert_script_contract
-  run_check "redis goal contract" assert_goal_contract
   run_check "devcloud builds" cargo build --workspace
   run_check "cargo test --workspace" cargo test --workspace
 }

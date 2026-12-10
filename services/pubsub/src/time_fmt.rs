@@ -1,8 +1,7 @@
-//! UTC RFC3339Nano formatting, matching legacy
-//! `time.Now().UTC().Format(time.RFC3339Nano)` used for `createdAt`/`updatedAt`/
-//! `publishTime`. Dependency-free (Hinnant civil-date algorithm). A whole-second
-//! instant renders without a fraction (`2026-05-30T12:00:00Z`); otherwise the
-//! fraction is trailing-zero-trimmed (legacy drops all trailing zero digits).
+//! UTC RFC3339Nano formatting used for `createdAt`/`updatedAt`/`publishTime`.
+//! Dependency-free (Hinnant civil-date algorithm). A whole-second instant renders
+//! without a fraction (`2026-05-30T12:00:00Z`); otherwise the fraction is
+//! trailing-zero-trimmed (all trailing zero digits are dropped).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

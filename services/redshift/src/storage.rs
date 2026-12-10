@@ -1,8 +1,8 @@
 //! state.json persistence.
 //!
 //! The stored JSON shape (field names, omitempty behavior, RFC3339Nano
-//! timestamps, 2-space indent) matches `json.MarshalIndent` output, so state
-//! files remain a stable on-disk contract. Clusters and cluster snapshots are
+//! timestamps, 2-space indent) matches what earlier devcloud versions wrote, so
+//! state files remain a stable on-disk contract. Clusters and cluster snapshots are
 //! persisted as typed control-plane models (`ClusterSnapshot` /
 //! `ClusterSnapshotMetadata` from [`crate::cluster`]); on restore, cluster
 //! endpoints are rewritten to the current config via `normalize_cluster_endpoints`.
@@ -22,7 +22,6 @@ use crate::server::{default_str, ServerState, StatementRecord};
 
 const STATE_FILE_NAME: &str = "state.json";
 
-/// Mirrors `storedState`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredState {
@@ -40,21 +39,18 @@ struct StoredState {
     next_statement_id: i64,
 }
 
-/// Mirrors `storedDatabase`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredDatabase {
     schemas: BTreeMap<String, StoredSchema>,
 }
 
-/// Mirrors `storedSchema`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredSchema {
     tables: BTreeMap<String, StoredTable>,
 }
 
-/// Mirrors `storedTable`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredTable {
@@ -74,7 +70,6 @@ struct StoredTable {
     sort_keys: Vec<String>,
 }
 
-/// Mirrors `storedQualifiedName`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredQualifiedName {
@@ -82,7 +77,6 @@ struct StoredQualifiedName {
     table: String,
 }
 
-/// Mirrors `storedColumn`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredColumn {
@@ -97,7 +91,6 @@ struct StoredColumn {
     identity: bool,
 }
 
-/// Mirrors `storedStatement`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredStatement {
@@ -122,12 +115,10 @@ struct StoredStatement {
     error: String,
     #[serde(rename = "hasResultSet")]
     has_result_set: bool,
-    // legacy tags this omitempty, but a non-pointer struct is never omitted by
-    // encoding/json, so it is always serialized here too.
+    // Always serialized, even when empty: existing state files carry it.
     result: StoredQueryResult,
 }
 
-/// Mirrors `storedQueryResult`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredQueryResult {
@@ -139,7 +130,6 @@ struct StoredQueryResult {
     tag: String,
 }
 
-/// Mirrors `storedPGField`.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct StoredPgField {
@@ -158,7 +148,7 @@ fn bool_is_false(value: &bool) -> bool {
     !*value
 }
 
-/// The legacy `loadState` multi-return, bundled.
+/// Everything restored from state.json, bundled.
 #[derive(Default)]
 pub(crate) struct LoadedState {
     pub database: Option<Database>,
@@ -169,7 +159,7 @@ pub(crate) struct LoadedState {
     pub next_statement_id: i64,
 }
 
-/// Mirrors `loadState` (empty path / missing file → empty state, no error).
+/// Empty path / missing file → empty state, no error.
 pub(crate) fn load_state(storage_path: &str) -> Result<LoadedState, SqlError> {
     let Some(path) = state_file_path(storage_path) else {
         return Ok(LoadedState::default());
@@ -198,8 +188,8 @@ pub(crate) fn load_state(storage_path: &str) -> Result<LoadedState, SqlError> {
     })
 }
 
-/// Mirrors `Server.persistLocked` (the file-writing half; the lock is held by
-/// the caller via `&ServerState`).
+/// The file-writing half of persistence; the lock is held by the caller via
+/// `&ServerState`.
 pub(crate) fn persist_state(storage_path: &str, state: &ServerState) -> Result<(), SqlError> {
     let Some(path) = state_file_path(storage_path) else {
         return Ok(());
@@ -238,7 +228,7 @@ pub(crate) fn persist_state(storage_path: &str, state: &ServerState) -> Result<(
     Ok(())
 }
 
-/// Mirrors legacy `os.WriteFile(path, data, 0o600)`.
+/// Writes `data` with mode 0o600.
 fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::write(path, data)?;
     #[cfg(unix)]
@@ -249,7 +239,6 @@ fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Mirrors `stateFilePath`.
 fn state_file_path(storage_path: &str) -> Option<PathBuf> {
     if storage_path.is_empty() {
         return None;
@@ -257,7 +246,6 @@ fn state_file_path(storage_path: &str) -> Option<PathBuf> {
     Some(Path::new(storage_path).join(STATE_FILE_NAME))
 }
 
-/// Mirrors `databaseToStored`.
 fn database_to_stored(db: &Database) -> StoredDatabase {
     let mut stored = StoredDatabase::default();
     for (schema_name, schema_state) in &db.schemas {
@@ -285,7 +273,7 @@ fn database_to_stored(db: &Database) -> StoredDatabase {
     stored
 }
 
-/// Mirrors `databaseFromStored` (name fallbacks from map keys + public schema).
+/// Name fallbacks from map keys + public schema.
 fn database_from_stored(stored: StoredDatabase) -> Database {
     let mut db = Database::default();
     for (schema_name, stored_schema) in stored.schemas {
@@ -321,7 +309,6 @@ fn database_from_stored(stored: StoredDatabase) -> Database {
     db
 }
 
-/// Mirrors `columnsToStored`.
 fn columns_to_stored(columns: &[Column]) -> Vec<StoredColumn> {
     columns
         .iter()
@@ -335,7 +322,6 @@ fn columns_to_stored(columns: &[Column]) -> Vec<StoredColumn> {
         .collect()
 }
 
-/// Mirrors `columnsFromStored`.
 fn columns_from_stored(columns: Vec<StoredColumn>) -> Vec<Column> {
     columns
         .into_iter()
@@ -350,7 +336,7 @@ fn columns_from_stored(columns: Vec<StoredColumn>) -> Vec<Column> {
         .collect()
 }
 
-/// Mirrors `statementsToStored` (nil when empty → omitted from the JSON).
+/// `None` when empty → omitted from the JSON.
 fn statements_to_stored(
     statements: &BTreeMap<String, StatementRecord>,
 ) -> Option<BTreeMap<String, StoredStatement>> {
@@ -383,7 +369,7 @@ fn statements_to_stored(
     Some(stored)
 }
 
-/// Mirrors `snapshotsFromStored` (identifier fallback from the map key).
+/// Identifier fallback from the map key.
 fn snapshots_from_stored(
     stored: BTreeMap<String, ClusterSnapshotMetadata>,
 ) -> BTreeMap<String, ClusterSnapshotMetadata> {
@@ -396,7 +382,6 @@ fn snapshots_from_stored(
         .collect()
 }
 
-/// Mirrors `statementsFromStored`.
 fn statements_from_stored(
     stored: BTreeMap<String, StoredStatement>,
 ) -> BTreeMap<String, StatementRecord> {
@@ -431,7 +416,6 @@ fn statements_from_stored(
         .collect()
 }
 
-/// Mirrors `queryResultToStored`.
 fn query_result_to_stored(result: &QueryResult) -> StoredQueryResult {
     StoredQueryResult {
         fields: result
@@ -448,7 +432,6 @@ fn query_result_to_stored(result: &QueryResult) -> StoredQueryResult {
     }
 }
 
-/// Mirrors `queryResultFromStored`.
 fn query_result_from_stored(stored: StoredQueryResult) -> QueryResult {
     QueryResult {
         fields: stored
@@ -465,7 +448,6 @@ fn query_result_from_stored(stored: StoredQueryResult) -> QueryResult {
     }
 }
 
-/// Mirrors `maxStoredStatementSequence`.
 fn max_stored_statement_sequence(statements: &BTreeMap<String, StatementRecord>) -> i64 {
     let mut max_id = 0;
     for stmt in statements.values() {
@@ -483,30 +465,29 @@ fn max_stored_statement_sequence(statements: &BTreeMap<String, StatementRecord>)
 
 // --- time helpers -----------------------------------------------------------
 //
-// legacy stores timestamps as RFC3339Nano (`2006-01-02T15:04:05.999999999Z07:00`:
-// trailing fraction zeros trimmed, "Z" for UTC) and parses them back with
-// `time.Parse`, falling back to the zero time (0001-01-01T00:00:00Z) on error.
+// Timestamps are stored as RFC3339Nano (trailing fraction zeros trimmed, "Z"
+// for UTC), the format existing state files use, and parse back falling back
+// to the zero time (0001-01-01T00:00:00Z) on error.
 
-/// Seconds from legacy zero time (year 1) to the Unix epoch.
+/// Seconds from the zero time (year 1) to the Unix epoch.
 const GO_ZERO_TIME_SECONDS_BEFORE_EPOCH: u64 = 62_135_596_800;
 
-/// Mirrors legacy `time.Time{}` as a `SystemTime`.
+/// The zero time (0001-01-01T00:00:00Z) as a `SystemTime`.
 pub(crate) fn legacy_zero_time() -> SystemTime {
     UNIX_EPOCH - Duration::from_secs(GO_ZERO_TIME_SECONDS_BEFORE_EPOCH)
 }
 
-/// Mirrors `parseStoredTime` (zero time on empty/invalid input).
+/// Zero time on empty/invalid input.
 fn parse_stored_time(value: &str) -> SystemTime {
     parse_rfc3339_nano(value).unwrap_or_else(legacy_zero_time)
 }
 
-/// Mirrors `time.Time.Unix()`.
 pub(crate) fn unix_seconds(time: SystemTime) -> i64 {
     let (secs, _) = unix_parts(time);
     secs
 }
 
-/// (seconds, nanos) since the Unix epoch with floored seconds (legacy semantics).
+/// (seconds, nanos) since the Unix epoch with floored seconds.
 fn unix_parts(time: SystemTime) -> (i64, u32) {
     match time.duration_since(UNIX_EPOCH) {
         Ok(after) => (after.as_secs() as i64, after.subsec_nanos()),
@@ -557,8 +538,8 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { y + 1 } else { y }, month, day)
 }
 
-/// Formats a `SystemTime` like legacy `t.UTC().Format(time.RFC3339)` (no
-/// fractional seconds, `Z` zone). Used for cluster-snapshot timestamps.
+/// Formats a `SystemTime` as RFC3339 (no fractional seconds, `Z` zone). Used
+/// for cluster-snapshot timestamps.
 pub(crate) fn format_rfc3339(time: SystemTime) -> String {
     let (secs, _) = unix_parts(time);
     let days = secs.div_euclid(86_400);
@@ -572,7 +553,8 @@ pub(crate) fn format_rfc3339(time: SystemTime) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-/// Formats a `SystemTime` like legacy `t.UTC().Format(time.RFC3339Nano)`.
+/// Formats a `SystemTime` as RFC3339Nano (trailing fraction zeros trimmed, `Z`
+/// zone).
 pub(crate) fn format_rfc3339_nano(time: SystemTime) -> String {
     let (secs, nanos) = unix_parts(time);
     let days = secs.div_euclid(86_400);
@@ -596,8 +578,7 @@ pub(crate) fn format_rfc3339_nano(time: SystemTime) -> String {
     out
 }
 
-/// Parses RFC3339(Nano) (`Z` or `±HH:MM` offsets). Mirrors what
-/// `time.Parse(time.RFC3339Nano, ...)` accepts for stored state.
+/// Parses RFC3339(Nano) (`Z` or `±HH:MM` offsets).
 pub(crate) fn parse_rfc3339_nano(value: &str) -> Option<SystemTime> {
     let bytes = value.as_bytes();
     if bytes.len() < 20 {
@@ -699,7 +680,6 @@ mod tests {
 
     #[test]
     fn legacy_zero_time_matches_legacy_unix_seconds() {
-        // legacy: time.Time{}.Unix() == -62135596800.
         assert_eq!(unix_seconds(legacy_zero_time()), -62_135_596_800);
         assert_eq!(
             format_rfc3339_nano(legacy_zero_time()),
@@ -707,10 +687,7 @@ mod tests {
         );
     }
 
-    /// The part-3 slice of legacy `TestStatePersistsCatalogRowsAndClusterMetadata`
-    /// / `TestStatePersistsDataAPIStatementHistoryAndResults` (the full tests
-    /// need the cluster control plane + Data API and are ported in part 4):
-    /// catalog rows and statement history survive a state.json reload.
+    /// Catalog rows and statement history survive a state.json reload.
     #[test]
     fn state_persists_catalog_rows_and_statement_history() {
         use crate::{Config, Server};

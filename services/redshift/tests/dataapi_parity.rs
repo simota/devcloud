@@ -1,6 +1,5 @@
-//! 1:1 port of `internal/services/redshift/dataapi_test.rs` and
-//! `state_test.rs` (Data API statement lifecycle, pagination, redaction, and
-//! state.json persistence of catalog rows + cluster metadata + statement
+//! Data API statement lifecycle, pagination, redaction, and state.json
+//! persistence of catalog rows + cluster metadata + statement
 //! history/results).
 
 mod common;
@@ -587,7 +586,7 @@ fn statement_metadata_redacts_sensitive_sql() {
     }
 }
 
-// --- state_test.rs ---------------------------------------------------------
+// --- state.json persistence ------------------------------------------------
 
 #[test]
 fn state_persists_catalog_rows_and_cluster_metadata() {

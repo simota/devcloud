@@ -60,6 +60,10 @@ check: ## Check the Rust workspace.
 test: ## Run Rust workspace tests.
 	$(CARGO) test --workspace
 
+.PHONY: check-repo
+check-repo: ## Check repository rules (gate stages, tracked state, raw HTML, cited paths).
+	scripts/check-repo.sh
+
 # ---- Dashboard (React / Vite) ------------------------------------------------
 .PHONY: dashboard-install dashboard-dev dashboard-build dashboard-typecheck
 

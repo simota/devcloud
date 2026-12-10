@@ -1,6 +1,6 @@
-//! Standalone Application Auto Scaling server binary for the strangler-fig seam.
+//! Standalone Application Auto Scaling server binary.
 //!
-//! Config via environment (set by the legacy daemon):
+//! Config via environment:
 //!   DEVCLOUD_AAS_ADDR        listen address, e.g. 127.0.0.1:18030 (required)
 //!   DEVCLOUD_AAS_STORAGE     state.json directory                (required)
 //!   DEVCLOUD_AAS_REGION      AWS region (default us-east-1)

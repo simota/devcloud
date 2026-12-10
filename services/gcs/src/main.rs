@@ -1,5 +1,5 @@
-//! `devcloud-gcs` binary: serves the GCS JSON API on the loopback address the legacy
-//! daemon would have used, reading/writing the shared S3 bucket store.
+//! `devcloud-gcs` binary: serves the GCS JSON API on a loopback address,
+//! reading/writing the shared S3 bucket store.
 //!
 //! Configuration comes from environment variables:
 //!

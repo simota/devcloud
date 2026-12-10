@@ -1,10 +1,9 @@
 //! Typed success-response envelopes for the table-management operations.
 //!
-//! legacy builds these as `map[string]any{...}` wrapping typed descriptions, and
-//! `json.NewEncoder` keeps struct fields in declaration order while sorting map
+//! The wire format keeps struct fields in declaration order while sorting map
 //! keys. Routing a struct through `serde_json::Value` would re-sort every field
 //! (its object is a `BTreeMap`), so the operations serialize *these structs*
-//! directly via `wire_json::to_vec` to preserve legacy field order.
+//! directly via `wire_json::to_vec` to preserve field order.
 
 use serde::Serialize;
 
@@ -36,9 +35,8 @@ pub struct ListTablesResponse {
     pub last_evaluated_table_name: Option<String>,
 }
 
-/// `DescribeLimits` — static numeric limits (map in legacy, so keys are sorted; a
-/// `BTreeMap`/`map[string]int` matches, but we keep an explicit struct in sorted
-/// field order for clarity).
+/// `DescribeLimits` — static numeric limits (keys are sorted on the wire; we keep
+/// an explicit struct in sorted field order for clarity).
 #[derive(Debug, Serialize)]
 pub struct DescribeLimitsResponse {
     #[serde(rename = "AccountMaxReadCapacityUnits")]
@@ -67,8 +65,7 @@ pub struct DescribeEndpointsResponse {
     pub endpoints: Vec<EndpointEntry>,
 }
 
-/// A PartiQL batch/transaction statement error, mirroring legacy
-/// `batchStatementError` (field order `Code`, `Message`).
+/// A PartiQL batch/transaction statement error (field order `Code`, `Message`).
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchStatementError {
     #[serde(rename = "Code")]
@@ -77,9 +74,8 @@ pub struct BatchStatementError {
     pub message: String,
 }
 
-/// One PartiQL batch/transaction statement result, mirroring legacy
-/// `batchStatementResponse`. Field declaration order is `Error`, `Item`,
-/// `TableName`; all three are `omitempty`.
+/// One PartiQL batch/transaction statement result. Field declaration order is
+/// `Error`, `Item`, `TableName`; all three are omitted when empty.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BatchStatementResponse {
     #[serde(rename = "Error", skip_serializing_if = "Option::is_none")]
@@ -90,8 +86,7 @@ pub struct BatchStatementResponse {
     pub table_name: String,
 }
 
-/// A stream summary in `ListStreams`, mirroring legacy `streamSummary`
-/// (`StreamArn`, `StreamLabel`, `TableName`).
+/// A stream summary in `ListStreams` (`StreamArn`, `StreamLabel`, `TableName`).
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamSummary {
     #[serde(rename = "StreamArn")]
@@ -121,8 +116,8 @@ pub struct ShardDescription {
     pub shard_id: String,
 }
 
-/// The `StreamDescription` body of `DescribeStream`, mirroring legacy
-/// `streamDescription` field order. `LastEvaluatedShardId` is omitempty.
+/// The `StreamDescription` body of `DescribeStream`; field order is part of the
+/// wire format. `LastEvaluatedShardId` is omitted when empty.
 #[derive(Debug, Clone, Serialize)]
 pub struct StreamDescription {
     #[serde(rename = "CreationRequestDateTime")]
@@ -158,7 +153,7 @@ pub struct GetRecordsResponse {
     pub records: Vec<crate::model::StreamRecord>,
 }
 
-/// Serializes any response envelope to the legacy wire bytes.
+/// Serializes any response envelope to the wire bytes.
 pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     crate::wire_json::to_vec(value)
 }

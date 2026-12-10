@@ -1,7 +1,7 @@
-//! Byte-compatibility tests for the persistence layer and response encoding
-//! against golden oracles captured from the legacy bigquery service (the fixtures
-//! under `tests/fixtures/` are verbatim files/bodies produced by
-//! `internal/services/bigquery` driven over ServeHTTP).
+//! Byte-compatibility tests for the persistence layer and response encoding.
+//! The fixtures under `tests/fixtures/` are verbatim files and response bodies
+//! written by earlier devcloud versions; existing `.devcloud` data and clients
+//! depend on these bytes.
 
 use devcloud_bigquery::model::{DatasetResource, IamPolicy};
 use devcloud_bigquery::responses::ApiResponse;
@@ -75,8 +75,8 @@ fn iam_policy_round_trips_byte_for_byte() {
     let rewritten = std::fs::read(&path).expect("reread iam-policy.json");
     assert_bytes_eq(&rewritten, IAM_POLICY_JSON, "iam-policy.json");
 
-    // The legacy setIamPolicy handler responds with the same struct through
-    // writeJSON (compact + newline).
+    // The setIamPolicy handler responds with the same struct, compact +
+    // newline.
     assert_bytes_eq(
         &wire_json::to_vec(&policy),
         RESPONSE_SET_IAM,
@@ -127,7 +127,7 @@ fn streaming_buffer_round_trips_byte_for_byte() {
         .expect("read rows");
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].insert_id, "row-1");
-    // legacy preserves the raw number literal "1.50".
+    // The raw number literal "1.50" is preserved.
     assert_eq!(rows[0].json.get("score").expect("score").get(), "1.50");
     assert_eq!(rows[1].insert_id, "");
 
@@ -182,7 +182,7 @@ fn legacy_query_job_file_reads_and_rewrites_without_unused_configuration() {
 
 #[test]
 fn create_dataset_response_encodes_like_legacy() {
-    // The captured legacy HTTP body re-encodes byte-for-byte through the model +
+    // The captured HTTP body re-encodes byte-for-byte through the model +
     // wire_json (declaration-ordered fields, sorted labels, HTML escaping,
     // compact + trailing newline).
     let created: DatasetResource =

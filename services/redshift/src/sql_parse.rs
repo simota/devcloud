@@ -1,15 +1,15 @@
 //! SQL statement tokenizing/parsing helpers.
 //!
-//! Parity: `internal/services/redshift/sql_parse.rs`, quirks included — these
-//! are byte-scanning helpers (single-quote string awareness, paren depth), not
-//! a real SQL grammar. All scans index bytes exactly like legacy; slicing only ever
-//! happens at positions whose byte is ASCII, so `&str` boundaries are safe.
+//! These are byte-scanning helpers (single-quote string awareness, paren
+//! depth), not a real SQL grammar, quirks included. All scans index bytes;
+//! slicing only ever happens at positions whose byte is ASCII, so `&str`
+//! boundaries are safe.
 
 use crate::errors::SqlError;
 use crate::model::Column;
 
-/// Mirrors `parseSelectLiteral`: parses one `SELECT <literal> [AS] [alias]`
-/// expression, returning (value, alias).
+/// Parses one `SELECT <literal> [AS] [alias]` expression, returning (value,
+/// alias).
 pub fn parse_select_literal(
     expression: &str,
     ordinal: usize,
@@ -57,7 +57,6 @@ pub fn parse_select_literal(
     Ok((value, alias))
 }
 
-/// Mirrors `parseSelectAlias`.
 pub fn parse_select_alias(rest: &str) -> String {
     let rest = rest.trim();
     if rest.is_empty() {
@@ -73,9 +72,8 @@ pub fn parse_select_alias(rest: &str) -> String {
     String::new()
 }
 
-/// Mirrors `splitTopLevelClause`: splits at the first occurrence of
-/// `separator` (matched case-insensitively) that is outside string literals
-/// and at paren depth zero.
+/// Splits at the first occurrence of `separator` (matched case-insensitively)
+/// that is outside string literals and at paren depth zero.
 pub fn split_top_level_clause(value: &str, separator: &str) -> (String, String) {
     let lower = value.to_ascii_lowercase();
     let bytes = value.as_bytes();
@@ -121,8 +119,8 @@ pub fn split_top_level_clause(value: &str, separator: &str) -> (String, String) 
     (value.trim().to_string(), String::new())
 }
 
-/// Mirrors `splitClause`: splits at the first case-insensitive occurrence of
-/// `separator` anywhere (no string/paren awareness).
+/// Splits at the first case-insensitive occurrence of `separator` anywhere (no
+/// string/paren awareness).
 pub fn split_clause(value: &str, separator: &str) -> (String, String) {
     let lower = value.to_ascii_lowercase();
     match lower.find(separator) {
@@ -134,8 +132,8 @@ pub fn split_clause(value: &str, separator: &str) -> (String, String) {
     }
 }
 
-/// Mirrors `splitSQLStatements`: splits on `;` outside string literals; each
-/// emitted statement keeps its trailing semicolon (legacy appends before checking).
+/// Splits on `;` outside string literals; each emitted statement keeps its
+/// trailing semicolon.
 pub fn split_sql_statements(query: &str) -> Vec<String> {
     let mut statements = Vec::new();
     let bytes = query.as_bytes();
@@ -174,8 +172,8 @@ pub fn split_sql_statements(query: &str) -> Vec<String> {
     statements
 }
 
-/// Mirrors `parseQualifiedName`: `a.b` → (a, b); bare `t` → (public, t). Extra
-/// dotted segments beyond the second are ignored, as in legacy.
+/// `a.b` → (a, b); bare `t` → (public, t). Extra dotted segments beyond the
+/// second are ignored.
 pub fn parse_qualified_name(value: &str) -> crate::model::QualifiedName {
     let token = first_identifier_token(value);
     let parts: Vec<&str> = token.split('.').collect();
@@ -191,7 +189,6 @@ pub fn parse_qualified_name(value: &str) -> crate::model::QualifiedName {
     }
 }
 
-/// Mirrors `firstIdentifierToken`.
 pub fn first_identifier_token(value: &str) -> &str {
     let value = value.trim();
     for (i, r) in value.char_indices() {
@@ -202,12 +199,12 @@ pub fn first_identifier_token(value: &str) -> &str {
     value
 }
 
-/// Mirrors `cleanIdentifier`: trim whitespace then surrounding double quotes.
+/// Trim whitespace then surrounding double quotes.
 pub fn clean_identifier(value: &str) -> String {
     value.trim().trim_matches('"').to_string()
 }
 
-/// Mirrors `cleanColumnIdentifier`: drops any `alias.` qualifier.
+/// Drops any `alias.` qualifier.
 pub fn clean_column_identifier(value: &str) -> String {
     let mut cleaned = clean_identifier(value);
     if let Some(dot) = cleaned.rfind('.') {
@@ -216,7 +213,7 @@ pub fn clean_column_identifier(value: &str) -> String {
     clean_identifier(&cleaned)
 }
 
-/// Mirrors `matchingParen`: index of the `)` matching the `(` at `open`.
+/// Index of the `)` matching the `(` at `open`.
 pub fn matching_paren(value: &str, open: usize) -> Option<usize> {
     let bytes = value.as_bytes();
     if open >= bytes.len() || bytes[open] != b'(' {
@@ -253,7 +250,7 @@ pub fn matching_paren(value: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// Mirrors `parseColumns` (CREATE TABLE column list).
+/// Parses a CREATE TABLE column list.
 pub fn parse_columns(value: &str) -> Result<Vec<Column>, SqlError> {
     let definitions = split_comma_separated(value);
     let mut columns = Vec::with_capacity(definitions.len());
@@ -276,8 +273,8 @@ pub fn parse_columns(value: &str) -> Result<Vec<Column>, SqlError> {
     Ok(columns)
 }
 
-/// Mirrors `parseColumnDefinition`: scans column attributes (ENCODE, DEFAULT,
-/// IDENTITY, GENERATED ... AS IDENTITY, DISTKEY, SORTKEY) by token.
+/// Scans column attributes (ENCODE, DEFAULT, IDENTITY, GENERATED ... AS
+/// IDENTITY, DISTKEY, SORTKEY) by token.
 pub fn parse_column_definition(name: String, data_type: &str, attributes: &[&str]) -> Column {
     let mut column = Column {
         name,
@@ -318,8 +315,8 @@ pub fn parse_column_definition(name: String, data_type: &str, attributes: &[&str
     column
 }
 
-/// Mirrors `applyColumnTableAttributes`: column-level DISTKEY/SORTKEY markers
-/// flow into the table-level attributes when not already set.
+/// Column-level DISTKEY/SORTKEY markers flow into the table-level attributes
+/// when not already set.
 pub fn apply_column_table_attributes(
     columns: &[Column],
     dist_style: &mut String,
@@ -339,13 +336,12 @@ pub fn apply_column_table_attributes(
     }
 }
 
-/// Mirrors `containsIdentifier`.
 pub fn contains_identifier(values: &[String], value: &str) -> bool {
     values.iter().any(|item| item.eq_ignore_ascii_case(value))
 }
 
-/// Mirrors `parseTableAttributes`: extracts DISTSTYLE / DISTKEY(...) /
-/// SORTKEY(...) from the trailing CREATE TABLE attribute text.
+/// Extracts DISTSTYLE / DISTKEY(...) / SORTKEY(...) from the trailing CREATE
+/// TABLE attribute text.
 pub fn parse_table_attributes(value: &str) -> (String, String, Vec<String>) {
     let fields: Vec<&str> = value.split_whitespace().collect();
     let mut dist_style = String::new();
@@ -378,13 +374,12 @@ pub fn parse_table_attributes(value: &str) -> (String, String, Vec<String>) {
     (dist_style, dist_key, sort_keys)
 }
 
-/// Mirrors `parseParenthesizedIdentifier` (first identifier or none).
+/// First identifier or none.
 pub fn parse_parenthesized_identifier(value: &str, prefix: &str) -> Option<String> {
     let values = parse_parenthesized_identifier_list(value, prefix);
     values.into_iter().next()
 }
 
-/// Mirrors `parseParenthesizedIdentifierList`.
 pub fn parse_parenthesized_identifier_list(value: &str, prefix: &str) -> Vec<String> {
     let mut value = value.trim();
     if !prefix.is_empty() {
@@ -406,9 +401,9 @@ pub fn parse_parenthesized_identifier_list(value: &str, prefix: &str) -> Vec<Str
         .collect()
 }
 
-/// Mirrors `splitCommaSeparated`: splits on commas outside string literals at
-/// paren depth zero. Parts are trimmed; only the trailing part is dropped when
-/// empty (intermediate empty parts are kept, as in legacy).
+/// Splits on commas outside string literals at paren depth zero. Parts are
+/// trimmed; only the trailing part is dropped when empty (intermediate empty
+/// parts are kept).
 pub fn split_comma_separated(value: &str) -> Vec<String> {
     let bytes = value.as_bytes();
     let mut parts = Vec::new();
@@ -447,7 +442,6 @@ pub fn split_comma_separated(value: &str) -> Vec<String> {
     parts
 }
 
-/// Mirrors `parseCSVishValues`.
 pub fn parse_csvish_values(value: &str) -> Result<Vec<String>, SqlError> {
     let parts = split_comma_separated(value);
     let mut values = Vec::with_capacity(parts.len());
@@ -457,7 +451,7 @@ pub fn parse_csvish_values(value: &str) -> Result<Vec<String>, SqlError> {
     Ok(values)
 }
 
-/// Mirrors `parseValuesTuples`: parses `(...), (...), ...` row value lists.
+/// Parses `(...), (...), ...` row value lists.
 pub fn parse_values_tuples(value: &str) -> Result<Vec<Vec<String>>, SqlError> {
     let mut rows = Vec::new();
     let mut value = value.trim();
@@ -491,8 +485,8 @@ pub fn parse_values_tuples(value: &str) -> Result<Vec<Vec<String>>, SqlError> {
     Ok(rows)
 }
 
-/// Mirrors `parseLiteral`: unquotes `'...'` (with `''` escapes) or passes the
-/// trimmed token through; empty unquoted tokens are an error.
+/// Unquotes `'...'` (with `''` escapes) or passes the trimmed token through;
+/// empty unquoted tokens are an error.
 pub fn parse_literal(value: &str) -> Result<String, SqlError> {
     let value = value.trim();
     let bytes = value.as_bytes();
@@ -515,8 +509,8 @@ pub fn split_typed_literal(value: &str) -> Option<(String, &str)> {
         .then_some((keyword, rest))
 }
 
-/// Mirrors `parseLeadingSQLStringLiteral`: consumes a leading `'...'` literal
-/// and returns (unquoted value, trimmed remainder).
+/// Consumes a leading `'...'` literal and returns (unquoted value, trimmed
+/// remainder).
 pub fn parse_leading_sql_string_literal(value: &str) -> Result<(String, String), SqlError> {
     let value = value.trim();
     let bytes = value.as_bytes();

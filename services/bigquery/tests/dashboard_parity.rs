@@ -1,8 +1,5 @@
-//! 1:1 port of `internal/services/bigquery/dashboard_test.rs`.
-
 use devcloud_bigquery::server::{Config, Server};
 
-// legacy: TestSnapshotsExposeDatasetsTablesRowsAndJobs
 #[test]
 fn snapshots_expose_datasets_tables_rows_and_jobs() {
     let dir = tempdir();

@@ -1,7 +1,8 @@
 //! Differential-parity tests for TTL, continuous backups, and backups
 //! (DescribeTimeToLive / UpdateTimeToLive / Describe+UpdateContinuousBackups /
 //! CreateBackup / DescribeBackup / ListBackups / DeleteBackup /
-//! RestoreTableFromBackup) against golden oracles captured from the legacy service.
+//! RestoreTableFromBackup) against recorded fixtures that pin the exact response
+//! and state.json bytes.
 
 use devcloud_dynamodb::model::{AttributeDefinition, Item, KeySchemaElement};
 use devcloud_dynamodb::requests::{
@@ -68,7 +69,7 @@ fn matches(got: &[u8], fixture: &[u8], label: &str) {
     );
 }
 
-/// Reproduces the full legacy oracle scenario (TTL + continuous backups + backups +
+/// Runs the full recorded scenario (TTL + continuous backups + backups +
 /// restore + delete) and checks each response plus the final state.json.
 #[test]
 fn ttl_backups_scenario_matches_legacy_oracle() {

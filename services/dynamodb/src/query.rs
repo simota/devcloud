@@ -1,12 +1,11 @@
 //! Query / Scan item collection: sorting, key/filter matching, projection,
 //! pagination, and `Select`.
 //!
-//! Mirrors `internal/services/dynamodb/query_scan.rs`. Items are sorted by the
-//! relevant key schema (table or index), then optionally reversed, then walked
-//! from an exclusive start key, collecting matches up to `Limit` and emitting a
-//! `LastEvaluatedKey` when more remain. The matcher closure differs between Query
-//! (key condition) and Scan (filter), and Scan counts unmatched items toward the
-//! limit (`limit_counts_unmatched`).
+//! Items are sorted by the relevant key schema (table or index), then optionally
+//! reversed, then walked from an exclusive start key, collecting matches up to `Limit`
+//! and emitting a `LastEvaluatedKey` when more remain. The matcher closure differs
+//! between Query (key condition) and Scan (filter), and Scan counts unmatched items
+//! toward the limit (`limit_counts_unmatched`).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -16,8 +15,8 @@ use serde_json::{Map, Value};
 use crate::attribute::{extract_key, item_key, project_result_item};
 use crate::model::{Item, KeySchemaElement, TableDescription};
 
-/// An item paired with its internal key string (the `json.Marshal` of its key
-/// attributes), mirroring legacy `keyedItem`. Borrows from the table so that
+/// An item paired with its internal key string (the compact JSON of its key
+/// attributes). Borrows from the table so that
 /// sorting a large table does not deep-clone every item.
 #[derive(Clone, Copy)]
 pub struct KeyedItem<'a> {
@@ -25,8 +24,7 @@ pub struct KeyedItem<'a> {
     pub value: &'a Item,
 }
 
-/// Sorts items by the given key schema, then by key string, mirroring
-/// `sortedItemsForQuery`.
+/// Sorts items by the given key schema, then by key string.
 pub fn sorted_items_for_query<'a>(
     items: &'a BTreeMap<String, Item>,
     description: &TableDescription,
@@ -99,7 +97,7 @@ pub fn partition_key_prefix(
 }
 
 /// Like `sorted_items_for_query` but, for an index, drops items missing any of
-/// the index key attributes. Mirrors `sortedItemsForScan`.
+/// the index key attributes.
 pub fn sorted_items_for_scan<'a>(
     items: &'a BTreeMap<String, Item>,
     description: &TableDescription,
@@ -121,7 +119,7 @@ fn item_has_all_keys(value: &Item, schema: &[KeySchemaElement]) -> bool {
 }
 
 /// Returns the key schema for an index (or the table when `index_name` is empty
-/// or unknown). Mirrors `queryKeySchema`.
+/// or unknown).
 fn query_key_schema<'a>(
     description: &'a TableDescription,
     index_name: &str,
@@ -154,8 +152,7 @@ fn compare_items_by_schema(left: &Item, right: &Item, schema: &[KeySchemaElement
     Ordering::Equal
 }
 
-/// Compares two optional attribute values, mirroring legacy nil-aware
-/// `compareAttributeValues`: nil == nil, nil < present, present > nil.
+/// Compares two optional attribute values: absent == absent, absent < present.
 fn compare_optional_values(left: Option<&Value>, right: Option<&Value>) -> Ordering {
     match (left, right) {
         (None, None) => Ordering::Equal,
@@ -165,13 +162,12 @@ fn compare_optional_values(left: Option<&Value>, right: Option<&Value>) -> Order
     }
 }
 
-/// Reverses the item order in place, mirroring `reverseItems`.
+/// Reverses the item order in place.
 pub fn reverse_items(items: &mut [KeyedItem]) {
     items.reverse();
 }
 
-/// Computes the start-key string for pagination, mirroring `startKeyString`
-/// (empty key => no start filter).
+/// Computes the start-key string for pagination (empty key => no start filter).
 pub fn start_key_string(description: &TableDescription, start: &Item) -> Result<String, String> {
     if start.is_empty() {
         return Ok(String::new());
@@ -179,9 +175,8 @@ pub fn start_key_string(description: &TableDescription, start: &Item) -> Result<
     item_key(description, start)
 }
 
-/// Walks the (already-sorted) source collecting matches, mirroring
-/// `collectItems`. Returns the response object (`Items`/`Count`/`ScannedCount`
-/// and optionally `LastEvaluatedKey`).
+/// Walks the (already-sorted) source collecting matches. Returns the response
+/// object (`Items`/`Count`/`ScannedCount` and optionally `LastEvaluatedKey`).
 #[allow(clippy::too_many_arguments)]
 pub fn collect_items(
     description: &TableDescription,
@@ -301,7 +296,7 @@ fn has_more_matches(
     Ok(false)
 }
 
-/// Validates the `Select` value, mirroring `validateSelect`.
+/// Validates the `Select` value.
 pub fn validate_select(select_value: &str, projection_expression: &str) -> Result<(), String> {
     match select_value.trim().to_uppercase().as_str() {
         "" | "ALL_ATTRIBUTES" | "ALL_PROJECTED_ATTRIBUTES" | "SPECIFIC_ATTRIBUTES" => Ok(()),
@@ -316,7 +311,7 @@ pub fn validate_select(select_value: &str, projection_expression: &str) -> Resul
     }
 }
 
-/// Drops `Items` when `Select=COUNT`, mirroring `applySelect`.
+/// Drops `Items` when `Select=COUNT`.
 pub fn apply_select(response: &mut Map<String, Value>, select_value: &str) {
     if select_value.trim().eq_ignore_ascii_case("COUNT") {
         response.remove("Items");

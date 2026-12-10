@@ -1,16 +1,15 @@
-//! legacy `time.ParseDuration` reproduction, used to validate `messageRetentionDuration`,
+//! Duration-string parsing, used to validate `messageRetentionDuration`,
 //! `expirationPolicy.ttl`, etc.
 //!
-//! Mirrors `parseGoogleDuration` in `internal/services/pubsub/validation.rs`,
-//! which calls `time.ParseDuration` and rejects negatives. legacy accepts a signed
-//! sequence of decimal numbers each with a unit suffix (`ns`, `us`/`µs`, `ms`,
-//! `s`, `m`, `h`), e.g. `"3600s"`, `"1h30m"`, `"1.5h"`. We only need accept/reject
-//! parity (the parsed value is just checked for validity + non-negativity), but
-//! we compute the total nanoseconds to mirror the overflow/negative checks.
+//! Accepted input is a signed sequence of decimal numbers each with a unit
+//! suffix (`ns`, `us`/`µs`, `ms`, `s`, `m`, `h`), e.g. `"3600s"`, `"1h30m"`,
+//! `"1.5h"`; negatives are rejected by the caller. Only accept/reject matters
+//! (the parsed value is just checked for validity + non-negativity), but we
+//! compute the total nanoseconds to apply the overflow/negative checks.
 
-/// Parses a legacy duration string, returning the total nanoseconds. Returns `None`
-/// for anything `time.ParseDuration` rejects. (The caller additionally rejects
-/// negative results, matching `parseGoogleDuration`.)
+/// Parses a duration string, returning the total nanoseconds. Returns `None` for
+/// malformed or overflowing input. (The caller additionally rejects negative
+/// results.)
 pub fn parse_go_duration(value: &str) -> Option<i128> {
     let s = value.trim();
     if s.is_empty() {
@@ -94,8 +93,7 @@ pub fn parse_go_duration(value: &str) -> Option<i128> {
     Some(if neg { -total } else { total })
 }
 
-/// True when `value` is a valid non-negative legacy duration (the
-/// `parseGoogleDuration` contract).
+/// True when `value` is a valid non-negative duration.
 pub fn valid_google_duration(value: &str) -> bool {
     matches!(parse_go_duration(value.trim()), Some(n) if n >= 0)
 }

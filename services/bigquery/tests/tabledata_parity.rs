@@ -1,10 +1,8 @@
-//! 1:1 port of `internal/services/bigquery/tabledata_test.rs`.
+//! insertAll and tabledata.list tests.
 //!
-//! The legacy tests drive `server.routes().ServeHTTP`; the routing layer arrives
-//! in part 4, so these call the insertAll/list handlers with the
-//! already-routed parameters — same scenarios, same expected statuses and
-//! JSON. The legacy `TableSnapshot` assertion (dashboard.rs, part 4) is checked
-//! through the storage layer the snapshot reads from.
+//! These call the insertAll/list handlers with already-routed parameters.
+//! Snapshot-level assertions are checked through the storage layer the
+//! dashboard snapshot reads from.
 
 use devcloud_bigquery::model::{InsertAllResponse, TableDataListResponse, TableResource};
 use devcloud_bigquery::server::{Config, Server};
@@ -31,7 +29,6 @@ fn create_dataset_for_test(server: &Server, project_id: &str, dataset_id: &str) 
     );
 }
 
-/// legacy `createTableForTest` (server_test.rs).
 fn create_table_for_test(server: &Server, project_id: &str, dataset_id: &str, table_id: &str) {
     let body = format!(
         "{{\"tableReference\":{{\"tableId\":\"{table_id}\"}},\"schema\":{{\"fields\":[{{\"name\":\"id\",\"type\":\"STRING\",\"mode\":\"REQUIRED\"}},{{\"name\":\"name\",\"type\":\"STRING\"}},{{\"name\":\"age\",\"type\":\"INTEGER\"}},{{\"name\":\"active\",\"type\":\"BOOLEAN\"}}]}}}}"
@@ -46,7 +43,6 @@ fn create_table_for_test(server: &Server, project_id: &str, dataset_id: &str, ta
     );
 }
 
-// legacy: TestTableDataInsertAllPersistsRowsAndListReturnsBigQueryShape
 #[test]
 fn tabledata_insert_all_persists_rows_and_list_returns_bigquery_shape() {
     let dir = tempdir();
@@ -185,7 +181,6 @@ fn insert_all_can_retry_after_table_metadata_write_fails() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-// legacy: TestTableDataInsertAllReturnsPartialErrorsAndHonorsSkipInvalidRows
 #[test]
 fn tabledata_insert_all_returns_partial_errors_and_honors_skip_invalid_rows() {
     let dir = tempdir();
@@ -248,7 +243,6 @@ fn tabledata_insert_all_returns_partial_errors_and_honors_skip_invalid_rows() {
     );
 }
 
-// legacy: TestTableDataInsertAllBestEffortDeduplicatesInsertIDs
 #[test]
 fn tabledata_insert_all_best_effort_deduplicates_insert_ids() {
     let dir = tempdir();
@@ -313,10 +307,7 @@ fn tabledata_insert_all_best_effort_deduplicates_insert_ids() {
     );
 }
 
-// legacy: TestTableDataInsertAllHonorsConfiguredRequestAndRowLimits
-//
-// The legacy test mutates server.config.MaxRequestBytes between requests; Server
-// owns its config here, so each phase uses a server with the same storage
+// Server owns its config, so each phase uses a server with the same storage
 // path and the limit that phase expects.
 #[test]
 fn tabledata_insert_all_honors_configured_request_and_row_limits() {
@@ -404,7 +395,6 @@ fn tabledata_insert_all_honors_configured_request_and_row_limits() {
     );
 }
 
-// legacy: TestTableDataInsertAllValidatesNestedRepeatedAndFloatFields
 #[test]
 fn tabledata_insert_all_validates_nested_repeated_and_float_fields() {
     let dir = tempdir();
@@ -441,7 +431,6 @@ fn tabledata_insert_all_validates_nested_repeated_and_float_fields() {
         "insert errors = {:?}",
         response.insert_errors
     );
-    // legacy asserts via server.TableSnapshot (dashboard seam, part 4):
     // 1 persisted row whose decoded JSON["score"] is "12.5".
     let rows = server
         .read_rows("local-project", "analytics", "metrics")

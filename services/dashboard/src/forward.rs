@@ -1,7 +1,6 @@
 //! Hand-rolled HTTP/1.1 forwarding client — the core primitive every
-//! `/api/<svc>/*` handler uses to reach a service's Phase-1 `/_introspect/` and
-//! `/_control/` endpoints (and the providers' own protocols, where the legacy
-//! dashboard forwards via `ServeHTTP`).
+//! `/api/<svc>/*` handler uses to reach a service's `/_introspect/` and
+//! `/_control/` endpoints (and the providers' own protocols).
 //!
 //! It is deliberately minimal (plain tokio TCP, no client framework, matching
 //! the crate's hand-rolled server) because the dashboard only ever talks to

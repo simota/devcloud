@@ -1,9 +1,7 @@
 //! In-memory database model: schemas, tables, columns.
 //!
-//! Parity: `internal/services/redshift/types.rs`. legacy stores schemas/tables in
-//! `map[string]*...` and sorts the names whenever catalog output is produced
-//! (`sortedSchemaNames` / `sortedTableNames`, byte-wise `sort.Strings`);
-//! `BTreeMap<String, _>` gives the same byte-wise ordering directly.
+//! Catalog output lists schema and table names in byte-wise order, which
+//! `BTreeMap<String, _>` gives directly.
 
 use std::collections::BTreeMap;
 
@@ -63,7 +61,7 @@ impl Table {
     }
 }
 
-/// Mirrors `tableSnapshotType` (dashboard snapshot type strings).
+/// Dashboard snapshot type strings.
 pub fn table_snapshot_type(table: &Table) -> &'static str {
     if table.is_materialized_view() {
         return "MATERIALIZED_VIEW";
@@ -74,7 +72,6 @@ pub fn table_snapshot_type(table: &Table) -> &'static str {
     "TABLE"
 }
 
-/// Mirrors `informationSchemaTableType`.
 pub fn information_schema_table_type(table: &Table) -> &'static str {
     if table.is_materialized_view() {
         return "MATERIALIZED VIEW";
@@ -85,7 +82,6 @@ pub fn information_schema_table_type(table: &Table) -> &'static str {
     "BASE TABLE"
 }
 
-/// Mirrors `pgClassRelKind`.
 pub fn pg_class_rel_kind(table: &Table) -> &'static str {
     if table.is_materialized_view() {
         return "m";
@@ -96,13 +92,13 @@ pub fn pg_class_rel_kind(table: &Table) -> &'static str {
     "r"
 }
 
-/// Mirrors `ensurePublicSchema` (storage.rs): `public` always exists.
+/// `public` always exists.
 pub fn ensure_public_schema(db: &mut Database) {
     db.schemas.entry("public".to_string()).or_default();
 }
 
-/// Mirrors `columnsFromFields` (types.rs): result fields become columns whose
-/// declared type is the short PG type name ("int4", "varchar", ...).
+/// Result fields become columns whose declared type is the short PG type name
+/// ("int4", "varchar", ...).
 pub fn columns_from_fields(fields: &[PgField]) -> Vec<Column> {
     fields
         .iter()

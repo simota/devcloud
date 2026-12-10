@@ -1,5 +1,5 @@
 //! Parity tests for IAM, Seek, health, auth, and the HTTP routing layer against
-//! golden oracles captured from the legacy Pub/Sub REST service.
+//! recorded fixtures that pin the exact REST response and persisted-state bytes.
 
 use devcloud_pubsub::http::{route, Request};
 use devcloud_pubsub::model::Subscription;

@@ -1,18 +1,18 @@
-//! legacy-compatible JSON encoding for the Pub/Sub REST service.
+//! Wire-compatible JSON encoding for the Pub/Sub REST service.
 //!
-//! The legacy service writes HTTP responses via `json.NewEncoder(w).Encode`
-//! (compact, trailing `\n`) and the persisted `resources.json` / `pubsub.json`
-//! via `json.MarshalIndent(v, "", "  ")` (2-space indent, **no** trailing
-//! newline). Both apply legacy `encoding/json` HTML escaping (`<`, `>`, `&` and
-//! U+2028/U+2029 inside string values). serde leaves those raw, so a post-pass
-//! byte rewrite over the already-valid JSON reproduces legacy exactly. Struct fields
-//! keep declaration order; `BTreeMap` keys (and `serde_json::Value` objects, with
-//! `preserve_order` off) come out sorted, matching legacy map marshaling.
+//! HTTP responses are compact with a trailing `\n`; the persisted
+//! `resources.json` / `pubsub.json` use 2-space indentation with **no** trailing
+//! newline, the layout earlier devcloud versions wrote, so existing data still
+//! loads byte-for-byte. Both apply HTML escaping (`<`, `>`, `&` and U+2028/U+2029
+//! inside string values). serde leaves those raw, so a post-pass byte rewrite
+//! over the already-valid JSON adds them. Struct fields keep declaration order;
+//! `BTreeMap` keys (and `serde_json::Value` objects, with `preserve_order` off)
+//! come out sorted.
 
 use serde::Serialize;
 
 /// Rewrites `<`, `>`, `&` and the U+2028/U+2029 line separators to their `\uXXXX`
-/// escapes, matching legacy `encoding/json` HTML escaping.
+/// escapes.
 fn html_escape(input: Vec<u8>) -> Vec<u8> {
     if !input
         .iter()
@@ -44,16 +44,14 @@ fn html_escape(input: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// Compact JSON + HTML escaping + trailing `\n`, matching
-/// `json.NewEncoder(w).Encode` (HTTP responses).
+/// Compact JSON + HTML escaping + trailing `\n` (HTTP responses).
 pub fn to_vec<T: Serialize>(value: &T) -> Vec<u8> {
     let mut buf = html_escape(serde_json::to_vec(value).expect("serialize json"));
     buf.push(b'\n');
     buf
 }
 
-/// 2-space-indented JSON + HTML escaping, **no** trailing newline, matching
-/// `json.MarshalIndent(v, "", "  ")` (state files).
+/// 2-space-indented JSON + HTML escaping, **no** trailing newline (state files).
 pub fn to_vec_indent<T: Serialize>(value: &T) -> Vec<u8> {
     html_escape(serde_json::to_vec_pretty(value).expect("serialize json"))
 }

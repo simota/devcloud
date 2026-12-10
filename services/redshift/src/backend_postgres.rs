@@ -1,22 +1,20 @@
 //! PostgreSQL `SqlBackend` over a hand-rolled wire-protocol client.
 //!
-//! Parity: `internal/services/redshift/backend/postgres/postgres.rs`. legacy uses
-//! `database/sql` + `lib/pq` against a real PostgreSQL that the daemon manages
-//! (`internal/app/managed_postgres.rs`); the legacy server connects to the DSN the
-//! daemon provides. Here we connect to that same DSN over a minimal hand-rolled
-//! PostgreSQL frontend protocol (startup, cleartext/md5 auth, simple query,
-//! row decode, error parse) on tokio TCP — no external pg crate.
+//! Connects to the DSN of a PostgreSQL that the daemon manages (or an external
+//! one) over a minimal hand-rolled PostgreSQL frontend protocol (startup,
+//! cleartext/md5 auth, simple query, row decode, error parse) on tokio TCP — no
+//! external pg crate.
 //!
-//! The byte-level framing mirrors the part-3 pgwire SERVER codec
-//! (`pgwire_codec.rs`); the client is its complement: it sends StartupMessage /
-//! PasswordMessage / Query / Terminate and reads Authentication* /
-//! ParameterStatus / BackendKeyData / RowDescription / DataRow /
-//! CommandComplete / ErrorResponse / ReadyForQuery.
+//! The byte-level framing mirrors the pgwire SERVER codec (`pgwire_codec.rs`);
+//! the client is its complement: it sends StartupMessage / PasswordMessage /
+//! Query / Terminate and reads Authentication* / ParameterStatus /
+//! BackendKeyData / RowDescription / DataRow / CommandComplete / ErrorResponse
+//! / ReadyForQuery.
 //!
 //! The command tag is PostgreSQL's CommandComplete tag (clients such as
 //! redshift_connector read the row count from `INSERT 0 n`), falling back to
 //! [`command_tag`] when none arrives; errors never echo the DSN, and a
-//! nil/closed backend reports a clear error.
+//! closed backend reports a clear error.
 
 use std::future::Future;
 use std::sync::Mutex;
@@ -82,7 +80,6 @@ impl Drop for SafeRuntime {
     }
 }
 
-/// Mirrors `postgres.Backend`.
 pub struct Backend {
     runtime: SafeRuntime,
     conn: Mutex<Option<PgConn>>,
@@ -90,8 +87,7 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// Mirrors `Open`: requires a DSN, connects, and performs a startup/auth
-    /// handshake (legacy `db.PingContext`).
+    /// Requires a DSN, connects, and performs a startup/auth handshake.
     pub fn open(cfg: Config) -> Result<Backend, SqlError> {
         if cfg.dsn.trim().is_empty() {
             return Err(wrap_error(
@@ -132,7 +128,6 @@ impl Backend {
 }
 
 impl SqlBackend for Backend {
-    /// Mirrors `Backend.Exec`.
     fn exec(&self, statement: &str) -> Result<ExecResult, SqlError> {
         if self.conn.lock().unwrap().is_none() {
             return Err(SqlError::new("postgres redshift backend is not open"));
@@ -148,8 +143,7 @@ impl SqlBackend for Backend {
             .map_err(|err| wrap_error("exec", err))
     }
 
-    /// Mirrors `Backend.Begin`: opens a fresh connection for the transaction and
-    /// issues `BEGIN` (legacy `database/sql` reserves a connection per `*sql.Tx`).
+    /// Opens a fresh connection for the transaction and issues `BEGIN`.
     fn begin(&self) -> Result<Box<dyn SqlTransaction>, SqlError> {
         if self.conn.lock().unwrap().is_none() {
             return Err(SqlError::new("postgres redshift backend is not open"));
@@ -189,7 +183,6 @@ impl SqlBackend for Backend {
         })))
     }
 
-    /// Mirrors `Backend.Catalog`.
     fn catalog(&self) -> Result<CatalogSnapshot, SqlError> {
         if self.conn.lock().unwrap().is_none() {
             return Err(SqlError::new("postgres redshift backend is not open"));
@@ -200,7 +193,7 @@ impl SqlBackend for Backend {
         Ok(catalog_from_rows(&result.rows))
     }
 
-    /// Mirrors `Backend.Close` (idempotent; nil-safe at the daemon level).
+    /// Idempotent.
     fn close(&self) -> Result<(), SqlError> {
         if let Some(mut conn) = self.conn.lock().unwrap().take() {
             let _ = drive(&self.runtime, conn.terminate());
@@ -244,7 +237,6 @@ impl Drop for Session {
     }
 }
 
-/// Mirrors `transaction`.
 struct Transaction {
     runtime: SafeRuntime,
     conn: Option<PgConn>,
@@ -462,8 +454,8 @@ impl PgConn {
     }
 
     /// Simple query protocol: send `Q`, accumulate one result set up to
-    /// ReadyForQuery. Mirrors `queryRows`: the returned tag is derived from the
-    /// statement (not the wire CommandComplete).
+    /// ReadyForQuery. The returned tag is derived from the statement (not the
+    /// wire CommandComplete).
     async fn simple_query(&mut self, statement: &str) -> Result<ExecResult, SqlError> {
         self.simple_query_nullable(statement)
             .await
@@ -585,8 +577,8 @@ fn drive<F: Future>(runtime: &Runtime, future: F) -> F::Output {
     }
 }
 
-/// Mirrors `queryCatalog`: builds the schema/table/column tree from the catalog
-/// query rows (insertion order preserved, same as legacy index maps).
+/// Builds the schema/table/column tree from the catalog query rows (insertion
+/// order preserved).
 fn catalog_from_rows(rows: &[Vec<String>]) -> CatalogSnapshot {
     let mut catalog = CatalogSnapshot::default();
     for row in rows {
@@ -692,8 +684,8 @@ fn parse_error_response(payload: &[u8]) -> String {
     }
 }
 
-/// Mirrors `commandTag`: `SELECT n` for SELECTs, otherwise the uppercased first
-/// word; empty when the statement is blank.
+/// `SELECT n` for SELECTs, otherwise the uppercased first word; empty when the
+/// statement is blank.
 pub fn command_tag(statement: &str, rows: usize) -> String {
     let mut fields = statement.trim().split_whitespace();
     let Some(first) = fields.next() else {
@@ -707,9 +699,9 @@ pub fn command_tag(statement: &str, rows: usize) -> String {
     }
 }
 
-/// Mirrors `postgresTypeOID`: maps a database type name to a PG OID. The wire
-/// client reads OIDs directly from RowDescription, so this exists only for the
-/// `TestHelpers` parity case and any name-based callers.
+/// Maps a database type name to a PG OID. The wire client reads OIDs directly
+/// from RowDescription, so this exists only for the helper tests and any
+/// name-based callers.
 pub fn postgres_type_oid(database_type: &str) -> i32 {
     match database_type.to_uppercase().as_str() {
         "BOOL" | "BOOLEAN" => 16,
@@ -728,8 +720,8 @@ pub fn postgres_type_oid(database_type: &str) -> i32 {
     }
 }
 
-/// Mirrors `wrapError` / `Error.Error()`: `postgres redshift backend <op>: <err>`
-/// (and never leaks the DSN — callers pass only the underlying error text).
+/// Formats `postgres redshift backend <op>: <err>` (and never leaks the DSN —
+/// callers pass only the underlying error text).
 pub fn wrap_error(operation: &str, err: impl ToString) -> SqlError {
     let err = err.to_string();
     if operation.is_empty() {

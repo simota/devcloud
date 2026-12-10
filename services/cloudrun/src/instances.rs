@@ -94,7 +94,7 @@ impl LaunchSpec {
                 secret_env.insert(name.to_string(), secret);
             } else {
                 secret_env.remove(name);
-                // Legacy state may contain an empty valueSource.
+                // State written by earlier versions may contain an empty valueSource.
                 env.insert(
                     name.to_string(),
                     entry["value"].as_str().unwrap_or("").to_string(),

@@ -1,8 +1,7 @@
 //! REST API error type and the JSON error-body shape.
 //!
-//! Mirrors `writeError` in `internal/services/pubsub/responses.rs`: the body is
-//! `{"error":{"code":<status>,"message":...,"status":<CODE>}}` (a sorted-key
-//! `map[string]any`, so `code` < `message` < `status`). The HTTP status carries
+//! The body is `{"error":{"code":<status>,"message":...,"status":<CODE>}}`
+//! (sorted keys, so `code` < `message` < `status`). The HTTP status carries
 //! the same numeric code.
 
 use serde_json::{json, Value};
@@ -41,7 +40,7 @@ impl ApiError {
         ApiError::new(500, "INTERNAL", message)
     }
 
-    /// The JSON error body legacy emits (sorted-key object).
+    /// The JSON error body (sorted-key object).
     pub fn body(&self) -> Value {
         json!({
             "error": {
@@ -52,7 +51,7 @@ impl ApiError {
         })
     }
 
-    /// The encoded legacy-wire error body (compact, HTML-escaped, trailing newline).
+    /// The encoded wire error body (compact, HTML-escaped, trailing newline).
     pub fn body_bytes(&self) -> Vec<u8> {
         crate::wire_json::to_vec(&self.body())
     }

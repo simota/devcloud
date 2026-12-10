@@ -1,12 +1,11 @@
 //! Typed list-response envelopes.
 //!
-//! legacy builds list bodies as `map[string]any{"<collection>": [...],
-//! "nextPageToken": ...}`. `json.Encoder` sorts the **map** keys but keeps each
-//! element struct's fields in declaration order. Routing the element structs
-//! through `serde_json::Value` would re-sort their fields, so these envelopes
-//! serialize the typed structs directly. `nextPageToken` sorts before every
-//! collection name (`snapshots`/`subscriptions`/`topics`), so declaring it first
-//! reproduces legacy sorted-key output.
+//! List bodies are `{"<collection>": [...], "nextPageToken": ...}` with sorted
+//! top-level keys, while each element struct keeps its fields in declaration order.
+//! Routing the element structs through `serde_json::Value` would re-sort their
+//! fields, so these envelopes serialize the typed structs directly. `nextPageToken`
+//! sorts before every collection name (`snapshots`/`subscriptions`/`topics`), so
+//! declaring it first reproduces the sorted-key output.
 
 use serde::Serialize;
 

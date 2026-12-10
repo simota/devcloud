@@ -1,9 +1,8 @@
 //! SQL-layer error type.
 //!
-//! The legacy implementation uses ad-hoc `errors.New` / `fmt.Errorf` strings for
-//! every SQL parsing/execution failure; parity code (pgwire error responses,
-//! Data API error fields, tests) compares the messages. `SqlError` is a plain
-//! message wrapper that keeps those strings byte-identical.
+//! pgwire error responses, Data API error fields, and tests compare SQL error
+//! messages verbatim. `SqlError` is a plain message wrapper that keeps those
+//! strings byte-identical.
 
 use std::fmt;
 

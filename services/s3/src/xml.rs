@@ -1,7 +1,7 @@
-//! A minimal XML serializer matching legacy `encoding/xml` `Encoder.Encode`
-//! byte-for-byte for the S3 response shapes: compact (no indentation), **no**
+//! A minimal XML serializer whose output is kept byte-for-byte stable for the S3
+//! response shapes (clients and tests match it): compact (no indentation), **no**
 //! XML declaration, empty elements rendered as `<Name></Name>` (never
-//! self-closing), and legacy text/attr escaping (`&`→`&amp;`, `<`→`&lt;`,
+//! self-closing), and text/attr escaping (`&`→`&amp;`, `<`→`&lt;`,
 //! `>`→`&gt;`, `"`→`&#34;`, `'`→`&#39;`, and `\t`/`\n`/`\r` as numeric refs).
 //!
 //! Responses build an [`Element`] tree (children in struct-field order, with
@@ -88,7 +88,7 @@ pub fn encode(root: &Element) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// legacy `xml` text/attribute escaping.
+/// Text/attribute escaping.
 fn escape_into(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {

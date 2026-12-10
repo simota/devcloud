@@ -1,7 +1,7 @@
-//! On-disk persistence — port of `internal/services/bigquery/storage.rs`.
+//! On-disk persistence.
 //!
-//! Layout under the storage root (default `.devcloud/data/bigquery`), byte
-//! compatible with the legacy service so state survives switching engines:
+//! Layout under the storage root (default `.devcloud/data/bigquery`). It is
+//! kept byte-for-byte because existing `.devcloud` data depends on it:
 //!
 //! ```text
 //! projects/<project>/datasets/<dataset>/dataset.json          (indent 2 + \n)
@@ -13,9 +13,9 @@
 //! projects/<project>/jobs/<job>.json                          (indent 2 + \n)
 //! ```
 //!
-//! Resource files are written atomically (`<path>.tmp` + rename), exactly like
-//! the legacy implementation; the streaming buffer is append-only JSONL with one
-//! compact `json.Encoder`-style row per line.
+//! Resource files are written atomically (`<path>.tmp` + rename); the
+//! streaming buffer is append-only JSONL with one compact, newline-terminated
+//! row per line.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -32,8 +32,7 @@ use crate::responses::{
 use crate::server::{now_unix_nanos, Server};
 use crate::wire_json;
 
-/// Persistence failure: any I/O or JSON error maps to the legacy handlers' 500
-/// `backendError`.
+/// Persistence failure: any I/O or JSON error maps to a 500 `backendError`.
 #[derive(Debug)]
 pub enum StorageError {
     Io(std::io::Error),
@@ -64,7 +63,7 @@ impl std::fmt::Display for StorageError {
 pub type StorageResult<T> = Result<T, StorageError>;
 
 impl Server {
-    // --- paths (legacy storage.rs path helpers) --------------------------------
+    // --- paths ----------------------------------------------------------------
 
     pub fn storage_root(&self) -> PathBuf {
         if self.config.storage_path.trim().is_empty() {
@@ -420,9 +419,8 @@ impl Server {
 
     // --- streaming buffer ---------------------------------------------------
 
-    /// Appends rows to the streaming buffer, one compact `json.Encoder`-style
-    /// line per row. Raw values are compacted on write, exactly as legacy
-    /// encoder does for `json.RawMessage`.
+    /// Appends rows to the streaming buffer, one compact line per row. Raw
+    /// values are compacted on write.
     pub fn append_rows(
         &self,
         project_id: &str,
@@ -520,7 +518,7 @@ impl Server {
         lock.read()
     }
 
-    /// legacy `readQueryJobRecords`: every `<job>.json` under the project's jobs
+    /// Every `<job>.json` under the project's jobs
     /// dir, sorted by job id.
     pub fn read_query_job_records(&self, project_id: &str) -> StorageResult<Vec<QueryJobRecord>> {
         let root = self
@@ -551,8 +549,8 @@ impl Server {
 
     // --- row stats ----------------------------------------------------------
 
-    /// legacy `refreshTableRowStats`: recomputes `numRows`/`numBytes` (bytes =
-    /// `len(json.Marshal(row.JSON))` summed) and bumps etag/lastModifiedTime.
+    /// Recomputes `numRows`/`numBytes` (bytes = summed length of each row's
+    /// compact JSON encoding) and bumps etag/lastModifiedTime.
     pub fn refresh_table_row_stats(&self, table: &TableResource) -> StorageResult<()> {
         let rows = self.read_rows(
             &table.table_reference.project_id,
@@ -607,8 +605,7 @@ impl Server {
     }
 }
 
-/// Reads one JSON resource file; missing file → `None` (legacy
-/// `(resource, false, nil)`).
+/// Reads one JSON resource file; missing file → `None`.
 pub(crate) fn read_json_resource<T: serde::de::DeserializeOwned>(
     path: &Path,
 ) -> StorageResult<Option<T>> {
@@ -620,9 +617,8 @@ pub(crate) fn read_json_resource<T: serde::de::DeserializeOwned>(
     Ok(Some(serde_json::from_slice(&data)?))
 }
 
-/// Lists immediate subdirectory names. The legacy code iterates `os.ReadDir`
-/// output (sorted by filename) and skips non-directories; the final ordering
-/// comes from the explicit resource-id sort in each caller.
+/// Lists immediate subdirectory names, skipping non-directories; the final
+/// ordering comes from the explicit resource-id sort in each caller.
 fn read_subdir_names(root: &Path) -> StorageResult<Vec<String>> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -640,8 +636,7 @@ fn read_subdir_names(root: &Path) -> StorageResult<Vec<String>> {
     Ok(names)
 }
 
-/// legacy tmp-file + rename atomic write (`MkdirAll` + `O_CREATE|O_TRUNC` +
-/// `Rename`).
+/// Atomic write: create parent dirs, write `<path>.tmp`, then rename.
 pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> StorageResult<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -661,8 +656,7 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> StorageResult<()> {
     Ok(())
 }
 
-/// Re-creates a row with every raw JSON value compacted, matching what legacy
-/// `json.Encoder` does to `json.RawMessage` on write.
+/// Re-creates a row with every raw JSON value compacted.
 fn compact_row(row: &StoredRow) -> StorageResult<StoredRow> {
     let mut json: BTreeMap<String, RawJson> = BTreeMap::new();
     for (key, value) in &row.json {

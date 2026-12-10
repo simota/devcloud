@@ -1,9 +1,7 @@
-//! Rust reimplementation of the devcloud DynamoDB service (strangler-fig
-//! increment #4). A behavior-preserving port of `internal/services/dynamodb`:
-//! the legacy-compatible JSON encoder, the attribute-value / table model,
-//! `state.json` persistence, all 39 operations (tables, items, expressions,
-//! queries, batch/transact, PartiQL, streams, TTL/backups, tags/policy), the
-//! SigV4 verifier, and the AWS JSON 1.0 HTTP server.
+//! The devcloud DynamoDB service: the wire-compatible JSON encoder, the attribute-value
+//! / table model, `state.json` persistence, all 39 operations (tables, items,
+//! expressions, queries, batch/transact, PartiQL, streams, TTL/backups, tags/policy),
+//! the SigV4 verifier, and the AWS JSON 1.0 HTTP server.
 
 pub mod attribute;
 pub mod dax;

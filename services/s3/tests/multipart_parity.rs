@@ -1,7 +1,6 @@
-//! Part 4 parity: the multipart plane (create/upload-part/list/complete/abort)
-//! reproduces the legacy store's `upload.json`/`part.json` byte format, part-path
-//! encoding, completion ETag/body, and listing order, against the oracle in
-//! `/tmp/s3_oracle_multipart.txt`.
+//! The multipart plane (create/upload-part/list/complete/abort): pins the
+//! `upload.json`/`part.json` byte format, part-path encoding, completion
+//! ETag/body, and listing order.
 
 use devcloud_s3::model::{MultipartPart, MultipartUpload, ServerSideEncryption};
 use devcloud_s3::objops::CreateMultipartUploadInput;

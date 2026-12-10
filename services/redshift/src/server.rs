@@ -1,9 +1,5 @@
 //! Server wiring: config, shared state, and the SQL execution entry point.
-//!
-//! Parity: the SQL-foundation slice of `internal/services/redshift/server.rs`
-//! and `sql_execute.rs`, plus part 3's state.json restore in `NewServer` and
-//! `executeSQLBatch`. The HTTP control plane and Data API land in later parts
-//! of increment #10; the pgwire listener lives in `pgwire.rs`.
+//! The pgwire listener lives in `pgwire.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -26,7 +22,6 @@ use crate::translator::{
     MetadataEffect, MetadataEffectKind, Passthrough, RedshiftTranslator, Session,
 };
 
-/// Mirrors legacy `Config`.
 #[derive(Default)]
 pub struct Config {
     pub sql_addr: String,
@@ -45,13 +40,12 @@ pub struct Config {
     pub account_id: String,
     pub backend_kind: String,
     pub backend_mode: String,
-    /// Mirrors `Config.ObjectStore`: shared S3 `FileBucketStore` used by
-    /// COPY/UNLOAD over `s3://` URIs. `None` mirrors legacy nil ObjectStore.
+    /// Shared S3 `FileBucketStore` used by COPY/UNLOAD over `s3://` URIs.
     pub object_store: Option<Arc<FileBucketStore>>,
     pub sql_backend: Option<Arc<dyn SqlBackend>>,
     pub translator: Option<Arc<dyn RedshiftTranslator>>,
     /// Daemon seam only: when true, Data API mutations print `DEVCLOUD_EVENT`
-    /// lines on stdout. legacy tests run with a nil publisher (off).
+    /// lines on stdout.
     pub events_enabled: bool,
     /// TLS for the SQL endpoint; `None` answers every SSLRequest with `N`.
     pub sql_tls: Option<crate::tls::SqlTls>,
@@ -91,28 +85,24 @@ pub(crate) struct SharedConfig {
 
 pub(crate) struct ServerState {
     pub db: Database,
-    /// Provisioned-cluster control plane. legacy uses `map[string]ClusterSnapshot`
-    /// and sorts ids on output (`sort.Strings`); a BTreeMap gives the same
-    /// byte-wise ordering directly.
+    /// Provisioned-cluster control plane. Ids are listed in byte-wise order,
+    /// which the BTreeMap gives directly.
     pub clusters: BTreeMap<String, ClusterSnapshot>,
-    /// Cluster-snapshot control plane (`map[string]ClusterSnapshotMetadata`).
+    /// Cluster-snapshot control plane.
     pub snapshots: BTreeMap<String, ClusterSnapshotMetadata>,
-    /// Statement history (Data API / pgwire). legacy uses a `map[string]*statement`.
+    /// Statement history (Data API / pgwire).
     pub statements: BTreeMap<String, StatementRecord>,
-    /// Data API session metadata (`map[string]*session`).
+    /// Data API session metadata.
     pub sessions: BTreeMap<String, SessionRecord>,
-    /// Mirrors `Server.nextStatementID`.
     pub next_statement_id: i64,
-    /// Mirrors `Server.nextSessionID`.
     pub next_session_id: i64,
-    /// Mirrors `Server.clientTokenIndex` (Data API idempotency).
+    /// Data API idempotency index.
     pub client_token_index: BTreeMap<String, String>,
     /// Snapshot of `db` taken by a live BEGIN; restored by ROLLBACK and
     /// discarded by COMMIT. `None` means no transaction is in progress.
     pub tx_snapshot: Option<Database>,
 }
 
-/// Mirrors legacy `statement` struct (dataapi.rs).
 #[derive(Debug, Clone)]
 pub struct StatementRecord {
     pub id: String,
@@ -130,7 +120,6 @@ pub struct StatementRecord {
     pub result: QueryResult,
 }
 
-/// Mirrors legacy `session` struct (dataapi.rs).
 #[derive(Debug, Clone)]
 pub struct SessionRecord {
     pub id: String,
@@ -141,9 +130,9 @@ pub struct SessionRecord {
 }
 
 impl Server {
-    /// Mirrors `NewServer`: restores state.json (errors ignored exactly like
-    /// legacy), seeds the `public` schema and the default cluster, normalizes
-    /// restored cluster endpoints, and wires the memory backend unless injected.
+    /// Restores state.json (errors ignored), seeds the `public` schema and the
+    /// default cluster, normalizes restored cluster endpoints, and wires the
+    /// memory backend unless injected.
     pub fn new(cfg: Config) -> Server {
         let sql_tls = cfg.sql_tls.clone();
         let config = SharedConfig {
@@ -239,9 +228,9 @@ impl Server {
         }
     }
 
-    /// Mirrors `Server.executeSQL`: runs the statement through the configured
-    /// `RedshiftTranslator` (default: passthrough), executes the backend SQL,
-    /// then applies any translator metadata effects.
+    /// Runs the statement through the configured `RedshiftTranslator` (default:
+    /// passthrough), executes the backend SQL, then applies any translator
+    /// metadata effects.
     pub fn execute_sql(&self, statement: &str) -> Result<QueryResult, SqlError> {
         self.execute_sql_in(&mut None, statement)
     }
@@ -344,11 +333,10 @@ impl Server {
         Ok(result)
     }
 
-    /// Mirrors `Server.executeSQLBatch`: runs the statements in order and
-    /// rolls the in-memory catalog back to its prior state when any fails.
+    /// Runs the statements in order and rolls the in-memory catalog back to its
+    /// prior state when any fails.
     pub fn execute_sql_batch(&self, statements: &[String]) -> Result<QueryResult, SqlError> {
-        // legacy deep-copies via databaseFromStored(databaseToStored(s.db));
-        // `Database` owns all of its data, so a clone is the same copy.
+        // `Database` owns all of its data, so a clone is a deep copy.
         let previous = self.shared.lock_state().db.clone();
 
         let mut result = QueryResult::default();
@@ -371,7 +359,7 @@ impl Server {
         &self.backend
     }
 
-    /// Mirrors `Server.CatalogSnapshot` (dashboard catalog snapshot).
+    /// Dashboard catalog snapshot.
     pub fn catalog_snapshot(&self) -> crate::snapshot::CatalogSnapshot {
         self.shared.catalog_snapshot()
     }
@@ -382,8 +370,7 @@ impl ServerShared {
         self.state.lock().unwrap()
     }
 
-    /// Mirrors `executeSQLMemoryBackend` (the exec function handed to the
-    /// memory backend).
+    /// The exec function handed to the memory backend.
     fn execute_sql_memory_backend(
         self: &Arc<Self>,
         statement: &str,
@@ -392,7 +379,6 @@ impl ServerShared {
         Ok(query_result_to_backend(result))
     }
 
-    /// Mirrors `memoryCatalogSnapshot`.
     fn memory_catalog_snapshot(&self) -> Result<backend::CatalogSnapshot, SqlError> {
         let state = self.lock_state();
         let mut schemas = Vec::with_capacity(state.db.schemas.len());
@@ -429,7 +415,6 @@ impl ServerShared {
         Ok(backend::CatalogSnapshot { schemas })
     }
 
-    /// Mirrors `Server.applyTranslationMetadataEffects`.
     fn apply_translation_metadata_effects(
         &self,
         effects: &[MetadataEffect],
@@ -485,8 +470,8 @@ impl ServerShared {
         self.persist_locked(&state)
     }
 
-    /// Mirrors `persistLocked`. Storage is keyed off StoragePath exactly like
-    /// legacy (empty path → no-op, which is what most tests use).
+    /// Storage is keyed off the storage path (empty path → no-op, which is what
+    /// most tests use).
     pub(crate) fn persist_locked(&self, state: &ServerState) -> Result<(), SqlError> {
         storage::persist_state(&self.config.storage_path, state)
     }
@@ -531,24 +516,23 @@ impl ServerShared {
         Ok(QueryResult::tag_only("ROLLBACK"))
     }
 
-    /// Mirrors `nextStatementIDValue`. Like legacy, this takes the lock on its own
-    /// (callers re-lock afterwards to insert the record).
+    /// Takes the lock on its own (callers re-lock afterwards to insert the
+    /// record).
     pub(crate) fn next_statement_id_value(&self) -> String {
         let mut state = self.lock_state();
         state.next_statement_id += 1;
         format!("devcloud-redshift-{}", state.next_statement_id)
     }
 
-    /// Mirrors `nextSessionIDValue`.
     pub(crate) fn next_session_id_value(&self) -> String {
         let mut state = self.lock_state();
         state.next_session_id += 1;
         format!("devcloud-redshift-session-{}", state.next_session_id)
     }
 
-    /// Mirrors `sessionIDForRequest`: validates keep-alive, allocates a session
-    /// id when needed, and upserts the session record. Returns the session id
-    /// (empty string when no session is implied).
+    /// Validates keep-alive, allocates a session id when needed, and upserts
+    /// the session record. Returns the session id (empty string when no session
+    /// is implied).
     pub(crate) fn session_id_for_request(
         &self,
         session_id: &str,
@@ -592,7 +576,6 @@ impl ServerShared {
         Ok(session_id)
     }
 
-    /// Mirrors `validateStatementSize`.
     pub(crate) fn validate_statement_size(&self, statement: &str) -> Result<(), SqlError> {
         let max_bytes = self.config.max_statement_bytes;
         if max_bytes <= 0 {
@@ -607,7 +590,6 @@ impl ServerShared {
     }
 }
 
-/// Mirrors `compactSQLStatements`.
 pub fn compact_sql_statements(statements: &[String]) -> Vec<String> {
     statements
         .iter()
@@ -617,7 +599,6 @@ pub fn compact_sql_statements(statements: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Mirrors `defaultString`.
 pub(crate) fn default_str(value: &str, fallback: &str) -> String {
     if value.is_empty() {
         fallback.to_string()
@@ -626,7 +607,6 @@ pub(crate) fn default_str(value: &str, fallback: &str) -> String {
     }
 }
 
-/// Mirrors `queryResultToBackend`.
 pub(crate) fn query_result_to_backend(result: QueryResult) -> backend::ExecResult {
     backend::ExecResult {
         fields: result
@@ -643,7 +623,6 @@ pub(crate) fn query_result_to_backend(result: QueryResult) -> backend::ExecResul
     }
 }
 
-/// Mirrors `queryResultFromBackend`.
 pub(crate) fn query_result_from_backend(result: backend::ExecResult) -> QueryResult {
     QueryResult {
         fields: result

@@ -1,5 +1,5 @@
-//! Differential-parity tests for snapshot + schema operations against golden
-//! oracles captured from the legacy Pub/Sub REST service.
+//! Differential-parity tests for snapshot + schema operations against recorded
+//! fixtures that pin the exact REST response and persisted-state bytes.
 
 use devcloud_pubsub::model::{Schema, Subscription, Topic};
 use devcloud_pubsub::server::{Config, Server};

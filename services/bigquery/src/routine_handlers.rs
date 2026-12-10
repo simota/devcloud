@@ -1,5 +1,4 @@
-//! Routine CRUD handlers — port of
-//! `internal/services/bigquery/routine_handlers.rs`.
+//! Routine CRUD handlers.
 
 use crate::model::{RoutineReference, RoutineResource, RoutinesListResponse};
 use crate::responses::{dataset_etag, unix_millis_string, ApiResponse};
@@ -10,8 +9,7 @@ use crate::validation::{
 };
 
 impl Server {
-    /// `POST /bigquery/v2/projects/{p}/datasets/{d}/routines`
-    /// (legacy `createRoutine`).
+    /// `POST /bigquery/v2/projects/{p}/datasets/{d}/routines`.
     pub fn create_routine(&self, project_id: &str, dataset_id: &str, body: &[u8]) -> ApiResponse {
         match self.read_dataset(project_id, dataset_id) {
             Err(_) => return ApiResponse::error(500, "backendError", "internal error"),
@@ -76,8 +74,7 @@ impl Server {
         ApiResponse::json(200, &resource)
     }
 
-    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/routines/{r}`
-    /// (legacy `getRoutine`).
+    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/routines/{r}`.
     pub fn get_routine(&self, project_id: &str, dataset_id: &str, routine_id: &str) -> ApiResponse {
         match self.read_routine(project_id, dataset_id, routine_id) {
             Err(_) => ApiResponse::error(500, "backendError", "internal error"),
@@ -90,8 +87,7 @@ impl Server {
         }
     }
 
-    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/routines`
-    /// (legacy `listRoutines`).
+    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/routines`.
     pub fn list_routines(&self, project_id: &str, dataset_id: &str, query: &Query) -> ApiResponse {
         match self.read_dataset(project_id, dataset_id) {
             Err(_) => return ApiResponse::error(500, "backendError", "internal error"),
@@ -133,7 +129,7 @@ impl Server {
     }
 
     /// `PATCH`/`PUT /bigquery/v2/projects/{p}/datasets/{d}/routines/{r}`
-    /// (legacy `patchRoutine`; `replace` distinguishes PUT from PATCH).
+    /// (`replace` distinguishes PUT from PATCH).
     pub fn patch_routine(
         &self,
         project_id: &str,
@@ -191,8 +187,8 @@ impl Server {
             if !request.language.is_empty() {
                 existing.language = request.language;
             }
-            // legacy gates on `!= nil`; with plain Vecs, an explicit `[]` patch
-            // (which clears in legacy) is indistinguishable from an absent field.
+            // With plain Vecs, an explicit `[]` patch is indistinguishable from
+            // an absent field, so it does not clear the arguments.
             if !request.arguments.is_empty() {
                 existing.arguments = request.arguments;
             }
@@ -223,8 +219,7 @@ impl Server {
         ApiResponse::json(200, &existing)
     }
 
-    /// `DELETE /bigquery/v2/projects/{p}/datasets/{d}/routines/{r}`
-    /// (legacy `deleteRoutine`).
+    /// `DELETE /bigquery/v2/projects/{p}/datasets/{d}/routines/{r}`.
     pub fn delete_routine(
         &self,
         project_id: &str,

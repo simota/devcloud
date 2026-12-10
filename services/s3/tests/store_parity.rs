@@ -1,8 +1,7 @@
-//! Part 2 parity: the `FileBucketStore` bucket-CRUD plane reproduces the legacy
-//! store's on-disk layout, object-key path encoding, list ordering, and
-//! delete-emptiness rules. The exact byte format of `bucket.json` is pinned in
-//! `foundation_parity.rs`; here we verify structure and behavior against the legacy
-//! oracle (`/tmp/s3_oracle_store.txt`).
+//! The `FileBucketStore` bucket-CRUD plane: pins the on-disk layout, object-key
+//! path encoding, list ordering, and delete-emptiness rules. The exact byte
+//! format of `bucket.json` is pinned in `foundation_parity.rs`; here we verify
+//! structure and behavior.
 
 use devcloud_s3::store::{FileBucketStore, StoreError};
 use std::collections::BTreeSet;
@@ -19,8 +18,7 @@ fn tempdir() -> std::path::PathBuf {
     dir
 }
 
-/// Sorted set of paths under `root`, dirs suffixed with `/` (matches the legacy
-/// oracle's `relTree`).
+/// Sorted set of paths under `root`, dirs suffixed with `/`.
 fn rel_tree(root: &Path) -> Vec<String> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeSet<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -72,7 +70,8 @@ fn bucket_crud_matches_oracle() {
         vec!["alpha/", "alpha/bucket.json", "bravo/", "bravo/bucket.json",]
     );
 
-    // Object-path encodings (relative to root), pinned to the legacy oracle.
+    // Object-path encodings (relative to root), pinned because existing data
+    // uses them.
     let cases = [
         ("simple.txt", "alpha/objects/c2ltcGxlLnR4dA"),
         (

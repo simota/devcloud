@@ -2,7 +2,7 @@
 //! `services/gcs/src/http.rs` / `services/s3/src/http.rs`.
 //!
 //! Reads one request per connection, dispatches through [`crate::routes`],
-//! and writes the legacy-shaped response (`Server: devcloud-bigquery`, JSON
+//! and writes the response (`Server: devcloud-bigquery`, JSON
 //! content type, `WWW-Authenticate` on 401, `Allow` on 405, `Location` on
 //! resource creation).
 

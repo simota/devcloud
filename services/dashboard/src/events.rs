@@ -1,9 +1,7 @@
 //! `/api/events` WebSocket proxy.
 //!
-//! The legacy dashboard (`internal/dashboard/events_handler.rs`) upgrades the
-//! browser request to a WebSocket and streams events from the in-process bus.
-//! The Rust dashboard runs out-of-process and cannot reach the bus directly, so
-//! it instead acts as a **transparent relay proxy**:
+//! The dashboard does not read the event bus directly; it acts as a
+//! **transparent relay proxy**:
 //!
 //! ```text
 //!   browser  ⇄  dashboard /api/events  ⇄  daemon event relay (/_events)
@@ -33,12 +31,12 @@
 //!      handshake I/O since we already wrote the 101), and
 //!   4. opens the upstream client and runs the bidirectional pump.
 //!
-//! ## Keepalive / cadence parity
+//! ## Keepalive / cadence
 //!
-//! `events_handler.rs` sends a WS ping every 15s. Here the keepalive is covered
-//! two ways: (a) the daemon relay emits its own `{"type":"ping","seq":N}` text
-//! frame every 15s, which we forward to the browser verbatim (this is the frame
-//! the dashboard UI actually consumes), and (b) tungstenite answers any
+//! The keepalive is covered two ways: (a) the daemon relay emits its own
+//! `{"type":"ping","seq":N}` text frame every 15s, which we forward to the
+//! browser verbatim (this is the frame the dashboard UI actually consumes), and
+//! (b) tungstenite answers any
 //! control-level WS Ping with a Pong automatically on both legs. We do not
 //! synthesize additional pings — doing so would diverge from the relay's
 //! authoritative cadence and double up frames.
@@ -57,7 +55,7 @@ use crate::http::Request;
 
 /// Returns true when the request is a WebSocket upgrade for `/api/events`.
 ///
-/// Mirrors `events_handler.rs`: only `GET` is accepted, and the standard
+/// Only `GET` is accepted, and the standard
 /// RFC6455 upgrade headers must be present (`Upgrade: websocket`,
 /// `Connection: …Upgrade…`, a `Sec-WebSocket-Key`).
 pub fn is_events_upgrade(req: &Request) -> bool {

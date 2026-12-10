@@ -1,5 +1,5 @@
-//! Differential-parity tests for the table-management operations against golden
-//! oracles captured from the legacy service (`internal/services/dynamodb`).
+//! Differential-parity tests for the table-management operations against recorded
+//! fixtures that pin the exact response and state.json bytes.
 
 use devcloud_dynamodb::requests::{
     CreateTableRequest, GlobalSecondaryIndexRequest, IndexProjectionRequest, ListTablesRequest,
@@ -31,7 +31,7 @@ fn key(name: &str, kt: &str) -> devcloud_dynamodb::model::KeySchemaElement {
     }
 }
 
-/// Builds the same `Orders` table the legacy oracle test created.
+/// Builds the `Orders` table the fixtures were recorded against.
 fn orders_request() -> CreateTableRequest {
     CreateTableRequest {
         table_name: "Orders".to_string(),

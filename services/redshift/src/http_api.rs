@@ -1,13 +1,10 @@
-//! HTTP control plane + Data API dispatch (`ServeHTTP` parity).
+//! HTTP control plane + Data API dispatch.
 //!
-//! Parity: `internal/services/redshift/server.rs` (`routes`/`handleAPI`/
-//! `handleHealth`/`handleServerlessTarget`/`handleDataAPITarget`),
-//! `cluster_handlers.rs`, `dataapi_handlers.rs`, and `serverless_handlers.rs`.
-//! The legacy control plane speaks the AWS Query protocol (form-encoded request,
-//! `text/xml` response); the Data API and serverless control planes speak AWS
-//! JSON 1.1 dispatched by `X-Amz-Target`. This module exposes a synchronous
-//! `Server::dispatch_http` that the daemon HTTP seam (part 5) and the parity
-//! tests drive directly, exactly as legacy tests drive `ServeHTTP`.
+//! The cluster control plane speaks the AWS Query protocol (form-encoded
+//! request, `text/xml` response); the Data API and serverless control planes
+//! speak AWS JSON 1.1 dispatched by `X-Amz-Target`. This module exposes a
+//! synchronous `Server::dispatch_http` that the daemon HTTP seam and the parity
+//! tests drive directly.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -113,7 +110,7 @@ fn method_not_allowed() -> HttpResponse {
 }
 
 impl Server {
-    /// Mirrors `ServeHTTP` → `routes` → handlers. `headers` keys are lowercased.
+    /// `headers` keys are lowercased.
     pub fn dispatch_http(
         &self,
         method: &str,
@@ -495,12 +492,11 @@ impl Server {
         response
     }
 
-    /// Mirrors the legacy `events.Emit(s.eventPublisher, …)` calls: prints a
-    /// `DEVCLOUD_EVENT {json}` line on stdout for the daemon's dashboard bridge
-    /// when enabled (binary only). Never logs credentials or payloads.
-    /// In single-binary mode the orchestrator installs an EVENT_SINK so events
-    /// reach the dashboard relay without stdout. The sink path runs regardless
-    /// of `events_enabled`; stdout is gated by that flag as before.
+    /// Prints a `DEVCLOUD_EVENT {json}` line on stdout for the daemon's
+    /// dashboard bridge when enabled (binary only). Never logs credentials or
+    /// payloads. In single-binary mode the orchestrator installs an EVENT_SINK
+    /// so events reach the dashboard relay without stdout. The sink path runs
+    /// regardless of `events_enabled`; stdout is gated by that flag as before.
     pub(crate) fn emit_event(&self, event_type: &str, payload: serde_json::Value) {
         let json = serde_json::json!({
             "type": event_type,
@@ -516,7 +512,7 @@ impl Server {
         }
     }
 
-    /// Mirrors the post-execution statement insert + idempotency persist.
+    /// Post-execution statement insert + idempotency persist.
     fn store_statement(&self, stmt: StatementRecord, client_token: &str) -> HttpResponse {
         let response = execute_statement_response_from_statement(&stmt);
         let mut state = self.shared.lock_state();
@@ -701,7 +697,6 @@ impl Server {
         HttpResponse::data_api_value(200, serde_json::json!({ "Statements": statements }))
     }
 
-    /// Mirrors `statementByID`.
     fn statement_by_id(&self, id: &str) -> Result<StatementRecord, HttpResponse> {
         if id.is_empty() {
             return Err(data_api_error(400, "ValidationException", "Id is required"));
@@ -1286,7 +1281,6 @@ impl Server {
         empty_query_xml("DeleteTagsResponse")
     }
 
-    /// Mirrors `clusterByResourceNameLocked`.
     fn cluster_by_resource_name(
         &self,
         state: &crate::server::ServerState,
@@ -1301,16 +1295,15 @@ impl Server {
         })
     }
 
-    /// Test seam mirroring legacy tests that write directly into `server.statements`
-    /// to stage a non-terminal statement (e.g. CancelStatement on a STARTED
-    /// statement). Not part of the production control plane.
+    /// Test seam that writes directly into the statement history to stage a
+    /// non-terminal statement (e.g. CancelStatement on a STARTED statement).
+    /// Not part of the production control plane.
     #[doc(hidden)]
     pub fn seed_statement(&self, stmt: StatementRecord) {
         let mut state = self.shared.lock_state();
         state.statements.insert(stmt.id.clone(), stmt);
     }
 
-    /// Mirrors `clusterARN`.
     fn cluster_arn(&self, identifier: &str) -> String {
         format!(
             "arn:aws:redshift:{}:{}:cluster:{}",
@@ -1325,7 +1318,7 @@ impl Server {
 
 type Form = BTreeMap<String, String>;
 
-/// Mirrors `decodeDataAPIRequest`. An empty body decodes to the zero value.
+/// An empty body decodes to the zero value.
 fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, HttpResponse> {
     let bytes: &[u8] = if body.is_empty() { b"{}" } else { body };
     serde_json::from_slice(bytes)
@@ -1340,8 +1333,8 @@ fn operation_name(target: &str) -> &str {
 }
 
 /// Parses `application/x-www-form-urlencoded` / query string content. Later
-/// duplicate keys do not overwrite earlier ones (legacy `Form.Get` returns the
-/// first), which only matters for the indexed tag members handled separately.
+/// duplicate keys do not overwrite earlier ones (the first value wins), which
+/// only matters for the indexed tag members handled separately.
 fn parse_query(input: &str) -> Form {
     let mut form = Form::new();
     for pair in input.split('&') {
@@ -1400,7 +1393,7 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-/// Mirrors `parseTagMembers` (Tags.member.N.Key/Value).
+/// Parses Tags.member.N.Key/Value.
 fn parse_tag_members(form: &Form) -> Vec<Tag> {
     let mut tags = Vec::new();
     let mut i = 1;
@@ -1424,7 +1417,7 @@ fn parse_tag_members(form: &Form) -> Vec<Tag> {
     tags
 }
 
-/// Mirrors `parseTagKeyMembers` (TagKeys.member.N).
+/// Parses TagKeys.member.N.
 fn parse_tag_key_members(form: &Form) -> Vec<String> {
     let mut keys = Vec::new();
     let mut i = 1;
@@ -1442,7 +1435,6 @@ fn parse_tag_key_members(form: &Form) -> Vec<String> {
     keys
 }
 
-/// Mirrors `normalizeDataAPIResultFormat`.
 fn normalize_data_api_result_format(value: &str) -> Result<String, String> {
     if value.is_empty() {
         return Ok("JSON".to_string());
@@ -1454,7 +1446,6 @@ fn normalize_data_api_result_format(value: &str) -> Result<String, String> {
     }
 }
 
-/// Mirrors `metadataPatternMatches`.
 fn metadata_pattern_matches(value: &str, pattern: &str) -> bool {
     if pattern.is_empty() {
         return true;
@@ -1462,7 +1453,7 @@ fn metadata_pattern_matches(value: &str, pattern: &str) -> bool {
     sql_like_match(&value.to_lowercase(), &pattern.to_lowercase())
 }
 
-/// Mirrors `sqlLikeMatch` (% / _ wildcards).
+/// SQL LIKE matching with `%` / `_` wildcards.
 fn sql_like_match(value: &str, pattern: &str) -> bool {
     let value: Vec<char> = value.chars().collect();
     let pattern: Vec<char> = pattern.chars().collect();
@@ -1491,7 +1482,6 @@ fn sql_like_match(value: &str, pattern: &str) -> bool {
     pi == pattern.len()
 }
 
-/// Mirrors `tableDataAPIType`.
 fn data_api_table_type(table: &crate::model::Table) -> String {
     if table.is_materialized_view() {
         "MATERIALIZED_VIEW".to_string()
@@ -1651,7 +1641,6 @@ fn cluster_snapshot_xml(snapshot: &ClusterSnapshotMetadata) -> XmlElement {
     member
 }
 
-/// Mirrors `writeClusterActionXML`.
 fn cluster_action_xml(
     response_name: &str,
     result_name: &str,
@@ -1669,7 +1658,6 @@ fn cluster_action_xml(
     HttpResponse::xml(xml.render())
 }
 
-/// Mirrors `writeClusterSnapshotActionXML`.
 fn cluster_snapshot_action_xml(
     response_name: &str,
     result_name: &str,
@@ -1686,7 +1674,6 @@ fn cluster_snapshot_action_xml(
     HttpResponse::xml(xml.render())
 }
 
-/// Mirrors `writeEmptyQueryXML`.
 fn empty_query_xml(response_name: &str) -> HttpResponse {
     let mut xml = XmlBuilder::new(response_name);
     xml.push_child(response_metadata());

@@ -1,9 +1,7 @@
-//! Dataset/table IAM policy stubs — port of
-//! `internal/services/bigquery/iam_handlers.rs`.
+//! Dataset/table IAM policy stubs.
 //!
-//! The legacy handlers take the already-split `:action` suffix from the routing
-//! layer; these take the same parameters plus the request method (legacy checks
-//! it inside `handleIAMPolicy`).
+//! The handlers take the already-split `:action` suffix from the routing layer
+//! plus the request method.
 
 use std::path::PathBuf;
 
@@ -13,7 +11,6 @@ use crate::server::{now_unix_nanos, Server};
 use crate::validation::{decode_body, validate_resource_id};
 
 impl Server {
-    /// legacy `handleDatasetIAMPolicy`.
     pub fn handle_dataset_iam_policy(
         &self,
         method: &str,
@@ -38,7 +35,6 @@ impl Server {
         }
     }
 
-    /// legacy `handleTableIAMPolicy`.
     pub fn handle_table_iam_policy(
         &self,
         method: &str,
@@ -85,7 +81,6 @@ impl Server {
         )
     }
 
-    /// legacy `handleIAMPolicy`.
     fn handle_iam_policy(
         &self,
         method: &str,

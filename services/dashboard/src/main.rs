@@ -1,13 +1,10 @@
-//! Standalone dashboard server binary for the legacy-to-Rust dashboard migration
-//! (Phase 2 foundation). Opt-in: launched by the legacy daemon seam
-//! (`internal/app/dashboard_rust.rs`) only when
-//! `DEVCLOUD_DASHBOARD_ENGINE=rust`, fully replacing the in-process legacy dashboard.
+//! Standalone dashboard server binary.
 //!
-//! Config via environment (set by the legacy daemon):
+//! Config via environment:
 //!   DEVCLOUD_DASHBOARD_ADDR          listen address, e.g. 127.0.0.1:18025 (required)
 //!   DEVCLOUD_DASHBOARD_EVENT_RELAY   ws base for the event relay (e.g. ws://127.0.0.1:18027)
 //!   DEVCLOUD_DASHBOARD_SQS_BASE      SQS service HTTP base (http://127.0.0.1:19324)
-//!   DEVCLOUD_DASHBOARD_<SVC>_BASE    other service bases (later increments)
+//!   DEVCLOUD_DASHBOARD_<SVC>_BASE    other service bases
 //!   DEVCLOUD_DASHBOARD_<SVC>_ENDPOINT/_STORAGE/...  registry display metadata
 //!
 //! Exits 0 on SIGINT/SIGTERM after a graceful shutdown.

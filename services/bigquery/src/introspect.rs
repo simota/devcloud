@@ -1,5 +1,4 @@
-//! Read-only introspection API — port of
-//! `internal/services/bigquery/introspect.rs`.
+//! Read-only introspection API.
 //!
 //! CONVENTION (reused verbatim across every service):
 //!   - All introspection routes live under the `/_introspect/` prefix and are
@@ -17,16 +16,12 @@ use crate::responses::ApiResponse;
 use crate::routes::Request;
 use crate::server::Server;
 
-/// legacy `introspectPrefix`.
 const INTROSPECT_PREFIX: &str = "/_introspect/";
 
-/// legacy `isIntrospectPath`.
 pub(crate) fn is_introspect_path(path: &str) -> bool {
     path.starts_with(INTROSPECT_PREFIX)
 }
 
-/// legacy `handleIntrospect`.
-///
 /// ```text
 /// GET /_introspect/projects                                                          -> Snapshot()
 /// GET /_introspect/projects/{projectId}/datasets                                     -> Snapshot().Datasets for projectId
@@ -38,8 +33,6 @@ pub(crate) fn is_introspect_path(path: &str) -> bool {
 /// ```
 pub(crate) fn handle_introspect(server: &Server, req: &Request) -> ApiResponse {
     if req.method != "GET" {
-        // legacy: writeError(405, "methodNotAllowed", "introspection endpoints are
-        // read-only") with `Allow: GET`.
         let mut response = ApiResponse::error(
             405,
             "methodNotAllowed",
@@ -109,7 +102,7 @@ pub(crate) fn handle_introspect(server: &Server, req: &Request) -> ApiResponse {
     not_found()
 }
 
-/// legacy `handleIntrospectDatasetPath`: dataset sub-paths under
+/// Dataset sub-paths under
 /// `/_introspect/projects/{projectId}/datasets/{rest}`.
 fn handle_introspect_dataset_path(
     server: &Server,
@@ -173,7 +166,6 @@ fn handle_introspect_dataset_path(
     not_found()
 }
 
-/// legacy `writeError(w, http.StatusNotFound, "notFound", "introspection endpoint not found")`.
 fn not_found() -> ApiResponse {
     ApiResponse::error(404, "notFound", "introspection endpoint not found")
 }

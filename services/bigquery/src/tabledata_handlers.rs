@@ -1,11 +1,8 @@
-//! Streaming-insert and row-listing handlers — port of
-//! `internal/services/bigquery/tabledata_handlers.rs` (`insertRows`,
-//! `listRows`, `queryRows`, and the insertAll row validation helpers).
+//! Streaming-insert and row-listing handlers (insertAll, tabledata.list,
+//! `/queries`, and the insertAll row validation helpers).
 //!
-//! The cell-rendering helpers this file leans on (`isJSONNull`,
-//! `formatRowValues`, `rawValueForResponse`, `rawValueForFieldResponse`)
-//! landed with the SQL engine in `sql_eval`; the pagination parameters
-//! (`rowOffsetFromRequest`, `maxResultsFromRequest`) live in `validation`.
+//! The cell-rendering helpers this file leans on live in `sql_eval`; the
+//! pagination parameters live in `validation`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -27,7 +24,7 @@ use crate::validation::{
 };
 
 impl Server {
-    /// `POST .../tables/{t}/insertAll` (legacy `insertRows`).
+    /// `POST .../tables/{t}/insertAll`.
     pub fn insert_rows(
         &self,
         project_id: &str,
@@ -110,7 +107,7 @@ impl Server {
         )
     }
 
-    /// `GET .../tables/{t}/data` (legacy `listRows`).
+    /// `GET .../tables/{t}/data`.
     pub fn list_rows(
         &self,
         project_id: &str,
@@ -171,7 +168,7 @@ impl Server {
         ApiResponse::json(200, &response)
     }
 
-    /// `POST /bigquery/v2/projects/{p}/queries` (legacy `queryRows`).
+    /// `POST /bigquery/v2/projects/{p}/queries`.
     pub fn query_rows(&self, project_id: &str, body: &[u8]) -> ApiResponse {
         let request: QueryRequest = match decode_body(body, self.max_request_bytes()) {
             Ok(request) => request,
@@ -217,7 +214,7 @@ impl Server {
     }
 }
 
-/// legacy `validateRowJSON`: filters the row down to schema-known, type-valid
+/// Filters the row down to schema-known, type-valid
 /// values and reports per-field errors (plus missing REQUIRED fields).
 pub(crate) fn validate_row_json(
     row: BTreeMap<String, RawJson>,
@@ -271,7 +268,6 @@ pub(crate) fn validate_row_json(
     (values, errors)
 }
 
-/// legacy `validateFieldValue`.
 fn validate_field_value(raw: &str, field: &TableFieldSchema) -> Result<(), String> {
     if is_json_null(raw) {
         if field.mode.eq_ignore_ascii_case("REQUIRED") {
@@ -300,9 +296,8 @@ fn validate_field_value(raw: &str, field: &TableFieldSchema) -> Result<(), Strin
                 return Err(format!("field {:?} must be a string", field.name));
             }
         }
-        // legacy `isIntegerJSON`/`isFloatJSON`: a JSON string parsed with
-        // ParseInt/ParseFloat, or a JSON number whose literal parses —
-        // exactly what `raw_int`/`raw_float` implement.
+        // Accepts a JSON string that parses as a number, or a JSON number
+        // whose literal parses (`raw_int`/`raw_float`).
         "INTEGER" | "INT64" => {
             if raw_int(raw).is_none() {
                 return Err(format!("field {:?} must be an integer", field.name));
@@ -337,7 +332,6 @@ fn validate_field_value(raw: &str, field: &TableFieldSchema) -> Result<(), Strin
     Ok(())
 }
 
-/// legacy `selectedRowFields`.
 fn selected_row_fields(schema: &TableSchema, selected_fields: &str) -> Vec<TableFieldSchema> {
     if selected_fields.trim().is_empty() {
         return schema.fields.clone();
@@ -355,7 +349,7 @@ fn selected_row_fields(schema: &TableSchema, selected_fields: &str) -> Vec<Table
         .collect()
 }
 
-/// legacy `time.Now().UTC().Format(time.RFC3339Nano)`: trailing zeros trimmed
+/// RFC 3339 with nanoseconds: trailing zeros trimmed
 /// from the fraction, fraction omitted entirely when zero, `Z` suffix.
 pub(crate) fn format_rfc3339_nanos(unix_nanos: i64) -> String {
     let secs = unix_nanos.div_euclid(1_000_000_000);
@@ -384,7 +378,6 @@ mod tests {
 
     #[test]
     fn rfc3339_nano_matches_legacy_formatting() {
-        // legacy: time.Unix(0, 1700000000123450000).UTC().Format(time.RFC3339Nano)
         assert_eq!(
             format_rfc3339_nanos(1_700_000_000_123_450_000),
             "2023-11-14T22:13:20.12345Z"

@@ -1,9 +1,7 @@
-//! Mirrors `internal/storage/blob/store.rs`.
-//!
 //! Content-addressed blob store: the id is the lowercase hex SHA-256 of the
 //! content, stored at `<root>/<id[0:2]>/<id[2:4]>/<id>.blob`. Writes go through
-//! a temp file + atomic rename, matching the legacy implementation byte-for-byte
-//! (same id, same shard path), so a Rust writer and a legacy reader interoperate.
+//! a temp file + atomic rename. The id scheme and shard path are kept exactly so
+//! blobs written by earlier devcloud versions still load.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -11,12 +9,10 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// Blob identifier — the lowercase hex SHA-256 of the content. Mirrors legacy
-/// `blob.ID`.
+/// Blob identifier — the lowercase hex SHA-256 of the content.
 pub type BlobId = String;
 
-/// Content-addressed blob store backed by the filesystem. Mirrors legacy
-/// `blob.Store` / `blob.FileStore`.
+/// Content-addressed blob store backed by the filesystem.
 pub trait BlobStore: Send + Sync {
     fn put(&self, raw: &[u8]) -> io::Result<BlobId>;
     fn get(&self, id: &str) -> io::Result<Option<Vec<u8>>>;
@@ -32,7 +28,7 @@ impl FileBlobStore {
         Self { root: root.into() }
     }
 
-    /// Mirrors `FileStore.pathFor`: short ids (<4 chars) live flat at the root;
+    /// Short ids (<4 chars) live flat at the root;
     /// longer ids are sharded by their first two byte-pairs.
     fn path_for(&self, id: &str) -> PathBuf {
         if id.len() < 4 {
@@ -91,8 +87,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     s
 }
 
-/// Writes `data` to `path` via a temp file in `dir` + atomic rename, mirroring
-/// legacy `os.CreateTemp` + `os.Rename` durability pattern.
+/// Writes `data` to `path` via a temp file in `dir` + atomic rename.
 fn write_atomic(dir: &Path, path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = unique_temp(dir, "blob-");
     {

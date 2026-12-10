@@ -1,7 +1,7 @@
-//! Mail dashboard handler — ports `internal/dashboard/mail_handlers.rs`.
+//! Mail dashboard handler.
 //!
-//! The legacy dashboard routes are `/api/messages` and `/api/messages/{id}` (NOT
-//! `/api/mail/*`); they are preserved byte-for-byte.
+//! The routes are `/api/messages` and `/api/messages/{id}` (NOT `/api/mail/*`);
+//! they are kept byte-for-byte because the SPA and existing clients use them.
 //!
 //!   READS  -> the mail service's `/_introspect/` API (mail/http.rs):
 //!             GET {mail_base}/_introspect/messages?limit=N   (ListMessagesResult)
@@ -12,9 +12,9 @@
 //!             DELETE {mail_base}/_control/messages       (DeleteAll, emits mail.cleared)
 //!             DELETE {mail_base}/_control/messages/{id}  (Delete, emits mail.deleted)
 //!
-//! The legacy dashboard read List with a fixed `limit=100` and relayed the raw
-//! message bytes verbatim; both reads re-relay the introspection body so the
-//! `/api/messages` shapes stay identical.
+//! List reads use a fixed `limit=100` and the raw message bytes are relayed
+//! verbatim; both reads re-relay the introspection body so the `/api/messages`
+//! shapes stay identical.
 
 use crate::config::Config;
 use crate::forward::{basic_auth_headers, forward, ForwardError, ForwardRequest, ForwardResponse};
@@ -38,7 +38,7 @@ pub async fn handle_messages(config: &Config, req: &Request) -> Response {
     }
 }
 
-/// `/api/messages/{id}` and `/api/messages/{id}/raw` — mirrors legacy `handleMessage`.
+/// `/api/messages/{id}` and `/api/messages/{id}/raw`.
 pub async fn handle_message(config: &Config, req: &Request) -> Response {
     if config.mail_base.is_empty() {
         return Response::text_error(503, "mail service is disabled");
@@ -62,7 +62,7 @@ pub async fn handle_message(config: &Config, req: &Request) -> Response {
         }
         "DELETE" => {
             if raw {
-                // legacy returns 405 "GET" for DELETE on the /raw sub-path.
+                // DELETE on the /raw sub-path is 405 with `Allow: GET`.
                 return Response::method_not_allowed("GET");
             }
             let path = format!("/_control/messages/{}", encode_segment(&id));
@@ -139,8 +139,8 @@ fn forward_failure(err: ForwardError) -> Response {
     }
 }
 
-/// Splits `/api/messages/{id}` or `/api/messages/{id}/raw` into (id, raw),
-/// mirroring legacy `parseMessagePath`. Returns `None` when not a valid message path.
+/// Splits `/api/messages/{id}` or `/api/messages/{id}/raw` into (id, raw).
+/// Returns `None` when not a valid message path.
 fn parse_message_path(escaped_path: &str) -> Option<(String, bool)> {
     let suffix = escaped_path.strip_prefix("/api/messages/")?;
     let trimmed = suffix.trim_matches('/');

@@ -1,9 +1,7 @@
 //! PostgreSQL wire protocol message encode/decode.
 //!
-//! Parity: `internal/services/redshift/pgwire.rs` (protocol constants) and
-//! `internal/services/redshift/pgwire_codec.rs`. Encoders are pure functions
-//! that frame a message body onto any `Write`; decoders are pure functions
-//! over byte buffers (`PayloadReader` mirrors legacy `bytes.Reader` usage).
+//! Encoders are pure functions that frame a message body onto any `Write`;
+//! decoders are pure functions over byte buffers.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -18,8 +16,8 @@ pub const PG_AUTH_CLEARTEXT: i32 = 3;
 pub const PG_TRANSACTION_IDLE: u8 = b'I';
 pub const PG_DEFAULT_SECRET_KEY: i32 = 0;
 
-/// Mirrors `readMessagePayload`: 4-byte big-endian length (inclusive of
-/// itself) followed by `length - 4` payload bytes.
+/// 4-byte big-endian length (inclusive of itself) followed by `length - 4`
+/// payload bytes.
 pub fn read_message_payload(r: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut length_bytes = [0u8; 4];
     r.read_exact(&mut length_bytes)?;
@@ -35,8 +33,7 @@ pub fn read_message_payload(r: &mut impl Read) -> io::Result<Vec<u8>> {
     Ok(payload)
 }
 
-/// Mirrors `readPasswordMessage`: a typed `p` message whose payload is a
-/// NUL-terminated password.
+/// A typed `p` message whose payload is a NUL-terminated password.
 pub fn read_password_message(r: &mut impl Read) -> io::Result<String> {
     let mut message_type = [0u8; 1];
     r.read_exact(&mut message_type)?;
@@ -50,8 +47,8 @@ pub fn read_password_message(r: &mut impl Read) -> io::Result<String> {
     Ok(read_cstring(&payload))
 }
 
-/// Mirrors `parseStartupParameters`: alternating NUL-terminated key/value
-/// pairs; an empty key terminates the list.
+/// Alternating NUL-terminated key/value pairs; an empty key terminates the
+/// list.
 pub fn parse_startup_parameters(payload: &[u8]) -> HashMap<String, String> {
     let parts: Vec<&[u8]> = payload.split(|byte| *byte == 0).collect();
     let mut params = HashMap::new();
@@ -70,7 +67,7 @@ pub fn parse_startup_parameters(payload: &[u8]) -> HashMap<String, String> {
     params
 }
 
-/// Mirrors `readCString`: everything up to the first NUL (or the whole buffer).
+/// Everything up to the first NUL (or the whole buffer).
 pub fn read_cstring(payload: &[u8]) -> String {
     match payload.iter().position(|byte| *byte == 0) {
         Some(idx) => String::from_utf8_lossy(&payload[..idx]).into_owned(),
@@ -78,9 +75,8 @@ pub fn read_cstring(payload: &[u8]) -> String {
     }
 }
 
-/// Sequential reader over a message payload. Mirrors the legacy handlers' use of
-/// `bytes.Reader` + `readCStringFromReader` / `readInt16FromReader` /
-/// `readInt32FromReader`; every accessor returns `None` on truncation.
+/// Sequential reader over a message payload; every accessor returns `None` on
+/// truncation.
 pub struct PayloadReader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -95,7 +91,7 @@ impl<'a> PayloadReader<'a> {
         self.data.len() - self.pos
     }
 
-    /// Mirrors `readCStringFromReader`: fails when EOF arrives before the NUL.
+    /// Fails when EOF arrives before the NUL.
     pub fn cstring(&mut self) -> Option<String> {
         let rest = &self.data[self.pos..];
         let idx = rest.iter().position(|byte| *byte == 0)?;
@@ -122,7 +118,7 @@ impl<'a> PayloadReader<'a> {
         Some(slice)
     }
 
-    /// Mirrors `readInt16Values` (negative counts are protocol errors).
+    /// Negative counts are protocol errors.
     pub fn i16_values(&mut self, count: i16) -> Option<Vec<i16>> {
         if count < 0 {
             return None;
@@ -135,8 +131,7 @@ impl<'a> PayloadReader<'a> {
     }
 }
 
-/// Mirrors `parseDescribeOrClosePayload`: a target byte (`S` or `P`) followed
-/// by a NUL-terminated name.
+/// A target byte (`S` or `P`) followed by a NUL-terminated name.
 pub fn parse_describe_or_close_payload(payload: &[u8]) -> Option<(u8, String)> {
     let (&target, rest) = payload.split_first()?;
     let name = PayloadReader::new(rest).cstring()?;
@@ -146,8 +141,8 @@ pub fn parse_describe_or_close_payload(payload: &[u8]) -> Option<(u8, String)> {
     Some((target, name))
 }
 
-/// Mirrors `writeMessage`: optional tag byte (0 = untagged startup-style
-/// framing), then big-endian length (body + 4), then the body.
+/// Optional tag byte (0 = untagged startup-style framing), then big-endian
+/// length (body + 4), then the body.
 pub fn write_message(w: &mut impl Write, message_type: u8, body: &[u8]) -> io::Result<()> {
     if message_type != 0 {
         w.write_all(&[message_type])?;
@@ -156,7 +151,6 @@ pub fn write_message(w: &mut impl Write, message_type: u8, body: &[u8]) -> io::R
     w.write_all(body)
 }
 
-/// Mirrors `writeCString` (body-building flavor).
 pub fn put_cstring(buf: &mut Vec<u8>, value: &str) {
     buf.extend_from_slice(value.as_bytes());
     buf.push(0);
@@ -170,19 +164,16 @@ pub fn put_i32(buf: &mut Vec<u8>, value: i32) {
     buf.extend_from_slice(&value.to_be_bytes());
 }
 
-/// Mirrors `writeAuthCleartextPassword`.
 pub fn write_auth_cleartext_password(w: &mut impl Write) -> io::Result<()> {
     write_message(w, b'R', &PG_AUTH_CLEARTEXT.to_be_bytes())
 }
 
-/// Mirrors `writeAuthenticationOK`.
 pub fn write_authentication_ok(w: &mut impl Write) -> io::Result<()> {
     write_message(w, b'R', &PG_AUTH_OK.to_be_bytes())
 }
 
-/// Mirrors `writeParameterStatuses`. legacy iterates a map (random order); the
-/// order is not part of the protocol contract, so a fixed order is used here.
-/// Empty values are skipped exactly like legacy.
+/// The order is not part of the protocol contract, so a fixed order is used.
+/// Empty values are skipped.
 pub fn write_parameter_statuses(
     w: &mut impl Write,
     startup_params: &HashMap<String, String>,
@@ -213,7 +204,6 @@ pub fn write_parameter_statuses(
     Ok(())
 }
 
-/// Mirrors `writeBackendKeyData`.
 pub fn write_backend_key_data(w: &mut impl Write) -> io::Result<()> {
     let mut body = Vec::new();
     put_i32(&mut body, PG_DEFAULT_BACKEND_PID);
@@ -221,12 +211,11 @@ pub fn write_backend_key_data(w: &mut impl Write) -> io::Result<()> {
     write_message(w, b'K', &body)
 }
 
-/// Mirrors `writeReadyForQuery`.
 pub fn write_ready_for_query(w: &mut impl Write) -> io::Result<()> {
     write_message(w, b'Z', &[PG_TRANSACTION_IDLE])
 }
 
-/// Mirrors `writeRowDescription` (every column in text format).
+/// Every column in text format.
 pub fn write_row_description(w: &mut impl Write, fields: &[PgField]) -> io::Result<()> {
     write_row_description_with_formats(w, fields, &[])
 }
@@ -252,7 +241,6 @@ pub fn write_row_description_with_formats(
     write_message(w, b'T', &body)
 }
 
-/// Mirrors `writeParameterDescription`.
 pub fn write_parameter_description(w: &mut impl Write, parameter_oids: &[i32]) -> io::Result<()> {
     let mut body = Vec::new();
     put_i16(&mut body, parameter_oids.len() as i16);
@@ -262,7 +250,6 @@ pub fn write_parameter_description(w: &mut impl Write, parameter_oids: &[i32]) -
     write_message(w, b't', &body)
 }
 
-/// Mirrors `writeDataRow`.
 pub fn write_data_row(w: &mut impl Write, values: &[String]) -> io::Result<()> {
     let mut body = Vec::new();
     put_i16(&mut body, values.len() as i16);
@@ -289,14 +276,13 @@ pub fn write_encoded_data_row(w: &mut impl Write, values: &[Option<Vec<u8>>]) ->
     write_message(w, b'D', &body)
 }
 
-/// Mirrors `writeCommandComplete`.
 pub fn write_command_complete(w: &mut impl Write, tag: &str) -> io::Result<()> {
     let mut body = Vec::new();
     put_cstring(&mut body, tag);
     write_message(w, b'C', &body)
 }
 
-/// Mirrors `writeErrorResponse`: ERROR severity + SQLSTATE + message fields.
+/// ERROR severity + SQLSTATE + message fields.
 pub fn write_error_response(w: &mut impl Write, sql_state: &str, message: &str) -> io::Result<()> {
     let mut body = Vec::new();
     body.push(b'S');

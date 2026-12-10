@@ -1,6 +1,6 @@
-//! Differential-parity tests for Query / Scan (key conditions, filters,
-//! pagination, Select, index projection) against golden oracles captured from
-//! the legacy service.
+//! Differential-parity tests for Query / Scan (key conditions, filters, pagination,
+//! Select, index projection) against recorded fixtures that pin the exact response
+//! and state.json bytes.
 
 use std::collections::BTreeMap;
 
@@ -45,7 +45,7 @@ fn server(dir: &std::path::Path) -> Server {
     s
 }
 
-/// Builds the `T` table + 4 items exactly as the legacy oracle test did.
+/// Builds the `T` table + 4 items the fixtures were recorded against.
 fn seeded(dir: &std::path::Path) -> Server {
     let mut s = server(dir);
     s.create_table(&CreateTableRequest {

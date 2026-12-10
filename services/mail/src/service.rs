@@ -1,5 +1,3 @@
-//! Mirrors `internal/services/mail/service.rs`.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -16,11 +14,10 @@ use crate::time_fmt::now_rfc3339;
 use crate::tls::constant_time_eq;
 use crate::SMTP_AUTH_STRICT;
 
-/// Receives parsed messages and appends them to the store. Mirrors legacy `Service`.
+/// Receives parsed messages and appends them to the store.
 ///
 /// Mutating and ingest operations emit dashboard events to the process-wide
-/// in-process sink (`crate::event_sink`), mirroring `events.Emit` in the legacy
-/// `mail.Service`. Keeping emission in the service guarantees identical event
+/// in-process sink (`crate::event_sink`). Keeping emission in the service guarantees identical event
 /// traffic regardless of which transport (SMTP or the HTTP control surface)
 /// triggered the change. Payloads carry only identifiers/metadata — never
 /// message bodies or credentials.
@@ -123,7 +120,7 @@ impl Service {
     }
 
     /// Opt-in accounts for strict SMTP submission and IMAP/POP3 access.
-    /// The root service remains the legacy shared inbox used by the HTTP API.
+    /// The root service remains the shared inbox used by the HTTP API.
     pub fn with_accounts(
         store: Arc<FileStore>,
         auth_mode: &str,
@@ -198,7 +195,7 @@ impl Service {
         }
     }
 
-    /// Mirrors `Service.Receive`: parse the raw body under the envelope, stamp
+    /// Parses the raw body under the envelope, stamp
     /// id + received time, persist, then emit `mail.received`.
     pub fn receive(&self, envelope: Envelope, raw: &[u8]) -> Result<Message, String> {
         self.receive_inner(envelope, "", raw, false)
@@ -274,7 +271,7 @@ impl Service {
         );
     }
 
-    /// Mirrors `Service.List`: read-only passthrough to the store.
+    /// Read-only passthrough to the store.
     pub fn list(&self, input: ListMessagesInput) -> Result<ListMessagesResult, String> {
         self.store.list(input)
     }
@@ -331,17 +328,17 @@ impl Service {
         self.mailbox_changes.subscribe()
     }
 
-    /// Mirrors `Service.Get`: read-only passthrough to the store.
+    /// Read-only passthrough to the store.
     pub fn get(&self, id: &str) -> Result<Option<Message>, String> {
         self.store.get(id)
     }
 
-    /// Mirrors `Service.GetRaw`: read-only passthrough to the store.
+    /// Read-only passthrough to the store.
     pub fn get_raw(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
         self.store.get_raw(id)
     }
 
-    /// Mirrors `Service.Delete`: remove one message, then emit `mail.deleted`.
+    /// Removes one message, then emits `mail.deleted`.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         self.store.delete(id)?;
         self.mailbox_changes.send_replace(());
@@ -351,8 +348,7 @@ impl Service {
         Ok(())
     }
 
-    /// Mirrors `Service.DeleteAll`: clear every message, then emit `mail.cleared`
-    /// (no payload, matching legacy).
+    /// Clears every message, then emits `mail.cleared` (no payload).
     pub fn delete_all(&self) -> Result<(), String> {
         self.store.delete_all()?;
         self.mailbox_changes.send_replace(());
@@ -391,7 +387,7 @@ pub(crate) fn sanitize_helo(helo: &str) -> String {
 }
 
 /// Emits a dashboard event with a payload to the in-process sink, if installed.
-/// Mirrors legacy `events.Emit` with a non-empty `Payload`.
+/// Emits a dashboard event with a non-empty `payload`.
 fn emit_event(event_type: &str, payload: serde_json::Value) {
     send_event(serde_json::json!({
         "type": event_type,
@@ -400,8 +396,8 @@ fn emit_event(event_type: &str, payload: serde_json::Value) {
     }));
 }
 
-/// Emits a payload-less dashboard event (legacy omits `Payload` for `mail.cleared`,
-/// so the field is absent rather than `null`/`{}`).
+/// Emits a payload-less dashboard event (`mail.cleared` carries no payload, so
+/// the field is absent rather than `null`/`{}`).
 fn emit_event_no_payload(event_type: &str) {
     send_event(serde_json::json!({
         "type": event_type,
@@ -415,8 +411,7 @@ fn send_event(event: serde_json::Value) {
     }
 }
 
-/// Mirrors `newMessageID`: `msg_` + 24 hex chars. The legacy version uses crypto
-/// randomness; the exact bytes are not behaviorally observable, so we derive a
+/// `msg_` + 24 hex chars. The exact bytes are not behaviorally observable, so we derive a
 /// unique id from time + an atomic counter.
 fn new_message_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);

@@ -1,24 +1,16 @@
-//! SQL parsing — port of `internal/services/bigquery/sql_parser.rs` plus the
-//! engine-internal structs from `types.rs` (`simpleSelectQuery`,
-//! `aggregateSelection`, `whereCondition`).
+//! SQL parsing for simple SELECT queries, plus the engine-internal query
+//! structs.
 //!
-//! The legacy parser keeps the aggregate function and comparison operators as
-//! strings (`""` meaning "no aggregate", `"NOT >="` for negated operators);
-//! here they are enums ([`AggregateColumn`], [`ComparisonOp`] + `negated`)
-//! with exhaustive matches, so legacy "unsupported aggregate function" /
-//! "unsupported WHERE operator" defensive branches are unrepresentable. Unlike
-//! legacy (one aggregate per SELECT), any number of aggregates may be selected,
-//! optionally next to the single `GROUP BY` field. legacy `simpleSelectQuery.WhereConditions` /
-//! `WhereField`/`WhereOperator`/`WhereValueRaw` mirrors of the first parsed
-//! condition are write-only outside a fallback in `rowMatchesQuery` that the
-//! parser can never trigger (it always fills the groups), so only
-//! `where_condition_groups` is kept.
+//! Aggregate functions and comparison operators are enums
+//! ([`AggregateColumn`], [`ComparisonOp`] + `negated`) with exhaustive
+//! matches, so "unsupported aggregate function" / "unsupported WHERE
+//! operator" branches are unrepresentable. Any number of aggregates may be
+//! selected, optionally next to the single `GROUP BY` field. WHERE conditions
+//! are kept only as `where_condition_groups`.
 //!
-//! Keyword scanning uses ASCII case folding over byte indices. legacy uppercases
-//! with `strings.ToUpper` and slices the *original* query at indices found in
-//! the uppercased copy — identical for all-ASCII queries; for the exotic
-//! non-ASCII characters whose uppercase changes byte length legacy silently
-//! produces garbled slices, which is not behavior worth reproducing.
+//! Keyword scanning uses ASCII case folding over byte indices, so indices
+//! found in the folded copy always line up with the original query, including
+//! for non-ASCII characters.
 
 use crate::model::{QueryParameter, TableFieldSchema, TableSchema};
 use crate::responses::default_string;
@@ -68,7 +60,6 @@ pub enum SelectItem {
     },
 }
 
-/// legacy `simpleSelectQuery`.
 #[derive(Debug, Clone, Default)]
 pub struct SimpleSelectQuery {
     pub project_id: String,
@@ -85,7 +76,7 @@ pub struct SimpleSelectQuery {
     pub group_by: String,
     pub order_by: String,
     pub order_desc: bool,
-    /// `-1` ≙ no LIMIT clause (legacy initializes `Limit: -1`).
+    /// `-1` ≙ no LIMIT clause.
     pub limit: i64,
     pub offset: i64,
 }
@@ -113,7 +104,7 @@ pub enum AggregateColumn {
     Aggregate(AggregateSelection),
 }
 
-/// legacy `aggregateSelection`; `name` is the alias, or BigQuery's `f<n>_` for
+/// `name` is the alias, or BigQuery's `f<n>_` for
 /// the n-th unaliased column.
 #[derive(Debug, Clone)]
 pub struct AggregateSelection {
@@ -162,9 +153,8 @@ const AGGREGATE_FUNCTIONS: [AggregateFunction; 6] = [
     AggregateFunction::Max,
 ];
 
-/// legacy `whereCondition`. The operator string (`"NOT <op>"` when negated) is
-/// split into [`ComparisonOp`] + `negated`; `value_raw` is the JSON literal
-/// text (legacy `json.RawMessage`).
+/// The operator is [`ComparisonOp`] + `negated`; `value_raw` is the JSON
+/// literal text.
 #[derive(Debug, Clone)]
 pub struct WhereCondition {
     pub field: String,
@@ -183,13 +173,12 @@ pub enum ComparisonOp {
     Le,
 }
 
-/// legacy `parseSimpleSelect`.
 pub fn parse_simple_select(
     raw_query: &str,
     default_project_id: &str,
 ) -> Result<SimpleSelectQuery, String> {
-    // legacy: TrimSpace(TrimSuffix(rawQuery, ";")) — the semicolon is stripped
-    // only when it is the literal last byte, *before* trimming whitespace.
+    // The semicolon is stripped only when it is the literal last byte,
+    // *before* trimming whitespace.
     let query = raw_query.strip_suffix(';').unwrap_or(raw_query).trim();
     if query.is_empty() {
         return Err("query is required".to_string());
@@ -330,7 +319,6 @@ pub fn parse_simple_select(
     Ok(parsed)
 }
 
-/// legacy `bindQueryParameters`.
 pub fn bind_query_parameters(
     raw_query: &str,
     parameters: &[QueryParameter],
@@ -357,7 +345,7 @@ pub fn bind_query_parameters(
     Ok(bound)
 }
 
-/// legacy `replaceNamedParameters`: byte scan with single/double-quote tracking;
+/// Byte scan with single/double-quote tracking;
 /// `@name` outside quotes is replaced, unknown names error.
 fn replace_named_parameters(
     query: &str,
@@ -427,7 +415,6 @@ fn is_parameter_name_byte(ch: u8) -> bool {
     ch.is_ascii_alphanumeric() || ch == b'_'
 }
 
-/// legacy `parameterSQLLiteral`.
 fn parameter_sql_literal(parameter: &QueryParameter) -> Result<String, String> {
     let value = &parameter.parameter_value.value;
     let field_type =
@@ -470,7 +457,6 @@ fn parameter_sql_literal(parameter: &QueryParameter) -> Result<String, String> {
     }
 }
 
-/// legacy `strconv.ParseBool`.
 fn legacy_parse_bool(value: &str) -> Option<bool> {
     match value {
         "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
@@ -602,7 +588,7 @@ fn parse_aggregate_call(
 }
 
 /// Typed literals (`DATE '2026-01-01'`) and `IS [NOT] NULL` need the expression
-/// parser; plain `field <op> literal` chains keep the legacy simple path.
+/// parser; plain `field <op> literal` chains keep the simple path.
 fn needs_expression_where(condition: &str) -> bool {
     if condition.contains(['(', ')']) || find_top_level_keyword(condition, " IS ").is_some() {
         return true;
@@ -616,7 +602,7 @@ fn needs_expression_where(condition: &str) -> bool {
     })
 }
 
-/// legacy `nextQueryToken`: one whitespace-delimited token (backquoted tokens kept
+/// One whitespace-delimited token (backquoted tokens kept
 /// intact) plus the trimmed remainder.
 fn next_query_token(value: &str) -> (&str, &str) {
     let value = value.trim();
@@ -632,7 +618,6 @@ fn next_query_token(value: &str) -> (&str, &str) {
     }
 }
 
-/// legacy `parseTableIdentifier`.
 pub(crate) fn parse_table_identifier(
     identifier: &str,
     default_project_id: &str,
@@ -996,7 +981,6 @@ fn is_simple_column_ident(text: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// legacy `parseSimpleConditions`.
 fn parse_simple_conditions(condition: &str) -> Result<Vec<WhereCondition>, String> {
     let parts = split_and_conditions(condition);
     if parts.is_empty() {
@@ -1008,7 +992,7 @@ fn parse_simple_conditions(condition: &str) -> Result<Vec<WhereCondition>, Strin
         .collect()
 }
 
-/// legacy `parseSimpleConditionGroups` (groups are OR-ed, members AND-ed).
+/// Groups are OR-ed, members AND-ed.
 fn parse_simple_condition_groups(condition: &str) -> Result<Vec<Vec<WhereCondition>>, String> {
     let groups = split_or_condition_groups(condition);
     if groups.is_empty() {
@@ -1020,13 +1004,12 @@ fn parse_simple_condition_groups(condition: &str) -> Result<Vec<Vec<WhereConditi
         .collect()
 }
 
-/// legacy `splitORConditionGroups`: whitespace-tokenized split on case-insensitive
-/// `OR`; a leading/trailing/double `OR` yields no groups (legacy returns nil).
+/// Whitespace-tokenized split on case-insensitive `OR`; a
+/// leading/trailing/double `OR` yields no groups.
 fn split_or_condition_groups(condition: &str) -> Vec<String> {
     split_on_keyword(condition, "OR")
 }
 
-/// legacy `splitANDConditions`.
 fn split_and_conditions(condition: &str) -> Vec<String> {
     split_on_keyword(condition, "AND")
 }
@@ -1056,7 +1039,6 @@ fn split_on_keyword(condition: &str, keyword: &str) -> Vec<String> {
     groups
 }
 
-/// legacy `parseSimpleCondition`.
 fn parse_simple_condition(condition: &str) -> Result<WhereCondition, String> {
     let mut trimmed = condition.trim();
     let mut negated = false;
@@ -1090,12 +1072,11 @@ fn parse_simple_condition(condition: &str) -> Result<WhereCondition, String> {
     Err("WHERE supports simple comparisons only".to_string())
 }
 
-/// legacy `rawJSONLiteral`: SQL literal text → raw JSON value text.
+/// SQL literal text → raw JSON value text.
 fn raw_json_literal(value: &str) -> Result<String, String> {
     let trimmed = value.trim();
     if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
-        // legacy: json.Marshal(strings.Trim(trimmed, "'")) — *all* leading and
-        // trailing single quotes are stripped.
+        // *All* leading and trailing single quotes are stripped.
         return Ok(
             String::from_utf8(wire_json::marshal(&trimmed.trim_matches('\'')))
                 .expect("json string literal is utf-8"),
@@ -1113,8 +1094,8 @@ fn raw_json_literal(value: &str) -> Result<String, String> {
         "NULL" => return Ok("null".to_string()),
         _ => {}
     }
-    // legacy decodes one JSON value and ignores trailing bytes (a single
-    // `Decoder.Decode` call), then returns the *whole* trimmed text.
+    // Decode one JSON value and ignore trailing bytes, then return the
+    // *whole* trimmed text.
     match serde_json::Deserializer::from_str(trimmed)
         .into_iter::<serde_json::Value>()
         .next()
@@ -1124,7 +1105,6 @@ fn raw_json_literal(value: &str) -> Result<String, String> {
     }
 }
 
-/// legacy `fieldsForQuery`.
 pub(crate) fn fields_for_query(
     schema: &TableSchema,
     selected: &[String],
@@ -1134,9 +1114,8 @@ pub(crate) fn fields_for_query(
     }
     let mut fields = Vec::with_capacity(selected.len());
     for name in selected {
-        // legacy builds a name→field map first, so for duplicate names the *last*
-        // schema entry wins (unlike `aggregateField`, which scans and returns
-        // the first).
+        // For duplicate names the *last* schema entry wins (unlike
+        // `aggregate_field`, which returns the first).
         let Some(field) = schema.fields.iter().rev().find(|field| &field.name == name) else {
             return Err(format!("selected field {name:?} does not exist"));
         };

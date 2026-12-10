@@ -1,5 +1,5 @@
 //! Parity tests for the SQS queue-management core (queue lifecycle, attributes,
-//! tags, policy), with values captured from the legacy server.
+//! tags, policy).
 
 use std::collections::BTreeMap;
 
@@ -145,7 +145,7 @@ fn computed_attributes_present() {
     assert_eq!(attrs["ApproximateNumberOfMessages"], "0");
     assert!(attrs.contains_key("CreatedTimestamp"));
     assert!(attrs.contains_key("LastModifiedTimestamp"));
-    // CreatedTimestamp is a positive UNIX time (now), not the legacy zero time.
+    // CreatedTimestamp is a positive UNIX time (now), not the zero time.
     assert!(attrs["CreatedTimestamp"].parse::<i64>().unwrap() > 0);
 
     // Filtered read returns only requested + rejects unknown.
@@ -318,7 +318,7 @@ fn add_permission_policy_json_matches_legacy() {
     let attrs = s
         .get_queue_attributes(url, &["Policy".to_string()])
         .unwrap();
-    // Byte-exact match to the legacy json.Marshal(queuePolicy) output.
+    // Byte-exact policy JSON (field order and `Id` spelling are load-bearing).
     let want = r#"{"Version":"2012-10-17","Id":"arn:aws:sqs:us-east-1:000000000000:Orders/SQSDefaultPolicy","Statement":[{"Sid":"L1","Effect":"Allow","Principal":{"AWS":["111","222"]},"Action":["SQS:SendMessage","sqs:ReceiveMessage","*"],"Resource":"arn:aws:sqs:us-east-1:000000000000:Orders"}]}"#;
     assert_eq!(attrs["Policy"], want);
 
@@ -657,7 +657,7 @@ fn persist_matches_owned_clone_writer_for_a_fully_populated_queue() {
     })
     .unwrap();
     // Receiving with a visibility timeout exercises `invisible_until` and
-    // `receive_count` diverging from the legacy zero-time/zero defaults.
+    // `receive_count` diverging from the zero-time/zero defaults.
     s.receive_messages(&ReceiveMessageRequest {
         queue_url: furl.to_string(),
         max_number_of_messages: Some(1),

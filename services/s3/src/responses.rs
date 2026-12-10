@@ -1,7 +1,6 @@
-//! S3 XML response builders and listing logic, ported from the legacy `responses.rs`
-//! and `listing.rs`. Each builder produces an [`Element`] tree serialized to
-//! byte-exact XML via [`crate::xml::encode`]; `omitempty` is applied by
-//! conditionally adding child elements.
+//! S3 XML response builders and listing logic. Each builder produces an
+//! [`Element`] tree serialized to byte-exact XML via [`crate::xml::encode`];
+//! `omitempty` is applied by conditionally adding child elements.
 
 use crate::model::{
     AnalyticsConfiguration, InventoryConfiguration, LifecycleConfiguration, MultipartPart,
@@ -541,7 +540,7 @@ pub fn list_parts_result(
 }
 
 /// Parses S3's `max-parts` query value: empty -> 1000, clamped to 1000,
-/// negative/malformed is an error. Mirrors the legacy `parseMaxParts`.
+/// negative/malformed is an error.
 pub fn parse_max_parts(value: &str) -> Result<i64, InvalidMaxKeys> {
     parse_max_keys(value)
 }
@@ -557,7 +556,7 @@ pub fn parse_part_number_marker(value: &str) -> Result<i64, InvalidMaxKeys> {
     }
 }
 
-/// Paginates uploaded parts. Mirrors the legacy `paginateParts`.
+/// Paginates uploaded parts.
 pub fn paginate_parts(
     parts: &[MultipartPart],
     part_number_marker: i64,
@@ -594,7 +593,7 @@ fn seconds(value: &str) -> String {
 
 // --- object listing --------------------------------------------------------
 
-/// The result of paginating a flat object list (the legacy `objectListing`).
+/// The result of paginating a flat object list.
 #[derive(Debug, Default, Clone)]
 pub struct ObjectListing {
     pub contents: Vec<Object>,
@@ -604,7 +603,7 @@ pub struct ObjectListing {
     pub next_continuation_token: String,
 }
 
-/// The result of paginating a version list (the legacy `versionListing`).
+/// The result of paginating a version list.
 #[derive(Debug, Default, Clone)]
 pub struct VersionListing {
     pub versions: Vec<Object>,
@@ -622,8 +621,7 @@ pub fn object_version_id(object: &Object) -> String {
     }
 }
 
-/// Maps each key to its first-seen (latest) version ID. Mirrors the legacy
-/// `latestObjectVersionIDs`.
+/// Maps each key to its first-seen (latest) version ID.
 pub fn latest_object_version_ids(versions: &[Object]) -> std::collections::HashMap<String, String> {
     let mut latest = std::collections::HashMap::new();
     for object in versions {
@@ -639,7 +637,7 @@ pub fn latest_object_version_ids(versions: &[Object]) -> std::collections::HashM
 pub struct InvalidMaxKeys;
 
 /// Parses the `max-keys` query value: empty -> 1000, clamped to 1000, negative
-/// is an error. Mirrors the legacy `parseMaxKeys`.
+/// is an error.
 pub fn parse_max_keys(value: &str) -> Result<i64, InvalidMaxKeys> {
     if value.is_empty() {
         return Ok(1000);
@@ -658,7 +656,7 @@ struct ContinuationToken {
     last_key: String,
 }
 
-/// Base64-RawURL of `{"lastKey":...}`. Mirrors the legacy `encodeContinuationToken`.
+/// Base64-RawURL of `{"lastKey":...}`.
 pub fn encode_continuation_token(last_key: &str) -> String {
     let bytes = crate::wire_json::to_vec_compact(&ContinuationToken {
         last_key: last_key.to_string(),
@@ -666,16 +664,14 @@ pub fn encode_continuation_token(last_key: &str) -> String {
     crate::base64::raw_url_encode(&bytes)
 }
 
-/// Decodes a continuation token to its `lastKey`. Mirrors the legacy
-/// `decodeContinuationToken`; `None` on malformed input.
+/// Decodes a continuation token to its `lastKey`; `None` on malformed input.
 pub fn decode_continuation_token(value: &str) -> Option<String> {
     let data = crate::base64::raw_url_decode(value)?;
     let token: ContinuationToken = serde_json::from_slice(&data).ok()?;
     Some(token.last_key)
 }
 
-/// URL-encodes a listing value when `encoding_type == "url"`. Mirrors the legacy
-/// `encodeListValue`.
+/// URL-encodes a listing value when `encoding_type == "url"`.
 pub fn encode_list_value(value: &str, encoding_type: &str) -> String {
     if encoding_type != "url" || value.is_empty() {
         value.to_string()
@@ -685,7 +681,7 @@ pub fn encode_list_value(value: &str, encoding_type: &str) -> String {
 }
 
 /// Paginates `objects` into an [`ObjectListing`] honoring prefix/delimiter/
-/// marker/max-keys. Mirrors the legacy `buildObjectListing`.
+/// marker/max-keys.
 pub fn build_object_listing(
     objects: &[Object],
     prefix: &str,
@@ -749,7 +745,7 @@ pub fn build_object_listing(
 }
 
 /// Paginates `versions` into a [`VersionListing`] honoring the key/version
-/// markers and max-keys. Mirrors the legacy `buildVersionListing`.
+/// markers and max-keys.
 pub fn build_version_listing(
     versions: &[Object],
     key_marker: &str,
@@ -791,8 +787,8 @@ pub fn build_version_listing(
 
 // --- ListBucketResult / ListVersionsResult XML -----------------------------
 
-/// Parameters for rendering `<ListBucketResult>`. Field order matches the legacy
-/// `listBucketResult` struct.
+/// Parameters for rendering `<ListBucketResult>`. Field order matches the
+/// element order of the rendered XML.
 #[derive(Debug, Default, Clone)]
 pub struct ListBucketResult {
     pub name: String,

@@ -1,16 +1,14 @@
-//! Pub/Sub gRPC adapter (stage ②: all unary RPCs).
+//! Pub/Sub gRPC adapter (all unary RPCs plus StreamingPull).
 //!
-//! Mirrors `internal/services/pubsub/{grpc,topic_grpc,subscription_grpc,
-//! pull_grpc,snapshot_grpc,schema_grpc}.rs`. The tonic service impls convert
+//! The tonic service impls convert
 //! proto ↔ model and delegate to the `grpc_*` business methods on the shared
 //! `Server` (the same in-memory state the REST handlers mutate). `StreamingPull`
-//! (stage ③) is a full bidirectional stream mirroring
-//! `streaming_pull_grpc.rs`.
+//! is a full bidirectional stream.
 //!
 //! Error mapping: the `grpc_*` methods return `ApiError`, whose code string maps
 //! to a gRPC `Code` (INVALID_ARGUMENT → InvalidArgument, NOT_FOUND → NotFound,
 //! ALREADY_EXISTS → AlreadyExists, FAILED_PRECONDITION → FailedPrecondition,
-//! INTERNAL → Internal), reproducing the legacy gRPC `codes.X` + message wording.
+//! INTERNAL → Internal), keeping status codes and message wording stable for clients.
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -27,8 +25,7 @@ use crate::model::{
 use crate::proto::pubsub as pb;
 use crate::server::Server;
 
-/// Shared state handle: the gRPC and REST tasks both hold this `Arc<Mutex<…>>`,
-/// mirroring how the legacy gRPC adapter and REST handlers share one `*Server`.
+/// Shared state handle: the gRPC and REST tasks both hold this `Arc<Mutex<…>>`.
 pub type SharedServer = Arc<Mutex<Server>>;
 
 /// The tonic adapter holding the shared state.
@@ -68,7 +65,7 @@ fn to_status(err: ApiError) -> Status {
 
 // --- grpcProjectID ---------------------------------------------------------
 
-/// `grpcProjectID` — parse `projects/<id>` into the bare id.
+/// Parse `projects/<id>` into the bare id.
 fn grpc_project_id(project: &str) -> Result<String, Status> {
     let project = project.trim();
     let parts: Vec<&str> = project.split('/').collect();
@@ -81,8 +78,7 @@ fn grpc_project_id(project: &str) -> Result<String, Status> {
 
 // --- well-known type conversions ------------------------------------------
 
-/// `protoDuration` — render a legacy duration string (e.g. "60s") to a proto
-/// Duration. Invalid/empty → None.
+/// Render a REST duration string (e.g. "60s") to a proto Duration. Invalid/empty → None.
 fn duration_to_proto(raw: &str) -> Option<prost_types::Duration> {
     if raw.trim().is_empty() {
         return None;
@@ -96,8 +92,7 @@ fn duration_to_proto(raw: &str) -> Option<prost_types::Duration> {
     })
 }
 
-/// `grpcDurationString` — proto Duration → legacy duration string ("<n>s"), using
-/// whole seconds (matches legacy `fmt.Sprintf("%ds", seconds)`).
+/// Proto Duration → REST duration string ("<n>s"), using whole seconds.
 fn duration_from_proto(d: &Option<prost_types::Duration>) -> String {
     match d {
         Some(d) => format!("{}s", d.seconds),
@@ -117,9 +112,8 @@ fn timestamp_to_proto(raw: &str) -> Option<prost_types::Timestamp> {
     })
 }
 
-/// Render a proto Timestamp to RFC3339Nano (UTC), matching `timestamppb` → legacy
-/// time formatting used when the gRPC client sends a time and the REST layer
-/// would store it.
+/// Render a proto Timestamp to RFC3339Nano (UTC), the form the REST layer stores
+/// when the gRPC client sends a time.
 fn timestamp_to_rfc3339(ts: &prost_types::Timestamp) -> String {
     crate::time_fmt::rfc3339nano_from_unix(ts.seconds, ts.nanos.max(0) as u32)
 }
@@ -158,7 +152,7 @@ fn topic_from_proto(t: &pb::Topic) -> TopicModel {
     }
 }
 
-/// `grpcSchemaSettings` — proto SchemaSettings → sorted JSON map (omitting empties).
+/// Proto SchemaSettings → sorted JSON map (omitting empties).
 fn schema_settings_from_proto(s: Option<&pb::SchemaSettings>) -> Option<Value> {
     let s = s?;
     let mut map = Map::new();
@@ -188,7 +182,7 @@ fn schema_settings_from_proto(s: Option<&pb::SchemaSettings>) -> Option<Value> {
     }
 }
 
-/// `protoSchemaSettings` — sorted JSON map → proto SchemaSettings.
+/// Sorted JSON map → proto SchemaSettings.
 fn schema_settings_to_proto(settings: Option<&Value>) -> Option<pb::SchemaSettings> {
     let obj = settings?.as_object()?;
     if obj.is_empty() {
@@ -282,7 +276,6 @@ fn sub_from_proto(s: &pb::Subscription) -> SubModel {
     }
 }
 
-/// `grpcDeadLetterPolicy`.
 fn dead_letter_from_proto(p: Option<&pb::DeadLetterPolicy>) -> Option<Value> {
     let p = p?;
     let mut map = Map::new();
@@ -297,7 +290,6 @@ fn dead_letter_from_proto(p: Option<&pb::DeadLetterPolicy>) -> Option<Value> {
     Some(Value::Object(map))
 }
 
-/// `protoDeadLetterPolicy`.
 fn dead_letter_to_proto(p: Option<&Value>) -> Option<pb::DeadLetterPolicy> {
     let obj = p?.as_object()?;
     if obj.is_empty() {
@@ -315,7 +307,6 @@ fn dead_letter_to_proto(p: Option<&Value>) -> Option<pb::DeadLetterPolicy> {
     })
 }
 
-/// `grpcRetryPolicy`.
 fn retry_from_proto(p: Option<&pb::RetryPolicy>) -> Option<Value> {
     let p = p?;
     let mut map = Map::new();
@@ -338,7 +329,6 @@ fn retry_from_proto(p: Option<&pb::RetryPolicy>) -> Option<Value> {
     }
 }
 
-/// `protoRetryPolicy`.
 fn retry_to_proto(p: Option<&Value>) -> Option<pb::RetryPolicy> {
     let obj = p?.as_object()?;
     if obj.is_empty() {
@@ -361,7 +351,6 @@ fn retry_to_proto(p: Option<&Value>) -> Option<pb::RetryPolicy> {
     })
 }
 
-/// `grpcPushConfig`.
 fn push_config_from_proto(c: Option<&pb::PushConfig>) -> Option<Value> {
     let c = c?;
     let mut map = Map::new();
@@ -384,7 +373,6 @@ fn push_config_from_proto(c: Option<&pb::PushConfig>) -> Option<Value> {
     }
 }
 
-/// `protoPushConfig`.
 fn push_config_to_proto(c: Option<&Value>) -> Option<pb::PushConfig> {
     let obj = c?.as_object()?;
     if obj.is_empty() {
@@ -605,8 +593,8 @@ impl pb::publisher_server::Publisher for PubSubGrpc {
         )?;
         let req = request.into_inner();
         if req.messages.is_empty() {
-            // Mirror legacy: empty messages → InvalidArgument (handled in business
-            // method too, but the topic-name check must precede). Delegate fully.
+            // Empty messages → InvalidArgument (handled in the business method,
+            // because the topic-name check must precede). Delegate fully.
         }
         let mut messages = Vec::with_capacity(req.messages.len());
         for m in &req.messages {
@@ -796,7 +784,7 @@ impl pb::subscriber_server::Subscriber for PubSubGrpc {
             )),
         )?;
         let req = request.into_inner();
-        // Validate the subscription name up front (matches legacy ordering) and run
+        // Validate the subscription name up front (error ordering is fixed) and run
         // the bounded blocking wait when !return_immediately.
         if !crate::paths::valid_full_subscription_name(&req.subscription) {
             return Err(Status::invalid_argument("invalid subscription name"));
@@ -833,7 +821,6 @@ impl pb::subscriber_server::Subscriber for PubSubGrpc {
         &self,
         request: Request<tonic::Streaming<pb::StreamingPullRequest>>,
     ) -> Result<Response<Self::StreamingPullStream>, Status> {
-        // Mirrors streaming_pull_grpc.rs:StreamingPull.
         {
             let server = self.server.lock().unwrap();
             if server.streaming_pull_disabled() {
@@ -894,8 +881,8 @@ impl pb::subscriber_server::Subscriber for PubSubGrpc {
             // remove entries), so it is rebuilt fresh in the driver task.
         }
 
-        // Driver task: the same select loop as legacy (incoming requests vs a 10ms
-        // delivery tick), streaming responses through an mpsc channel.
+        // Driver task: a select loop over incoming requests vs a 10ms delivery
+        // tick, streaming responses through an mpsc channel.
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<pb::StreamingPullResponse, Status>>(4);
         let server = self.server.clone();
         tokio::spawn(async move {
@@ -1116,7 +1103,7 @@ impl pb::subscriber_server::Subscriber for PubSubGrpc {
             )),
         )?;
         let req = request.into_inner();
-        // Validate name + target presence first (matches legacy ordering).
+        // Validate name + target presence first (error ordering is fixed).
         if !crate::paths::valid_full_subscription_name(&req.subscription) {
             return Err(Status::invalid_argument("invalid subscription name"));
         }
@@ -1127,7 +1114,7 @@ impl pb::subscriber_server::Subscriber for PubSubGrpc {
             pb::seek_request::Target::Time(ts) => {
                 if ts.seconds == 0 && ts.nanos == 0 {
                     // proto3 default timestamp is the unix epoch, still a valid
-                    // seek time in legacy (timestamp.IsValid()); seek by epoch.
+                    // seek time; seek by epoch.
                 }
                 (None, Some(ts.seconds))
             }
@@ -1142,9 +1129,8 @@ impl pb::subscriber_server::Subscriber for PubSubGrpc {
 }
 
 impl PubSubGrpc {
-    /// Bounded blocking wait mirroring `waitForPullAvailability` (1s default
-    /// timeout, 10ms poll). The legacy server uses `config.PullWaitTimeout`; the Rust
-    /// REST config does not carry it, so the parity-default 1s is used.
+    /// Bounded blocking wait (1s timeout, 10ms poll). The config does not carry a
+    /// pull wait timeout, so the 1s default is used.
     async fn wait_for_pull(&self, subscription: &str) {
         let deadline = tokio::time::Instant::now() + StdDuration::from_secs(1);
         loop {
@@ -1343,11 +1329,11 @@ impl pb::schema_service_server::SchemaService for PubSubGrpc {
     }
 }
 
-// --- StreamingPull helpers (mirror streaming_pull_grpc.rs) -----------------
+// --- StreamingPull helpers ------------------------------------------------
 
-/// `applyStreamingPullRequest` — validate + apply one client message's
-/// flow-control update, acks, and modacks. `outstanding` is the ackID→size map
-/// the driver maintains; acked/zero-modacked ids are removed from it.
+/// Validate + apply one client message's flow-control update, acks, and modacks.
+/// `outstanding` is the ackID→size map the driver maintains; acked/zero-modacked
+/// ids are removed from it.
 fn apply_streaming_pull_request(
     server: &mut Server,
     subscription: &str,
@@ -1411,7 +1397,6 @@ fn apply_streaming_pull_request(
     Ok(())
 }
 
-/// `streamingPullHasCapacity`.
 fn streaming_has_capacity(
     outstanding: &BTreeMap<String, i64>,
     max_outstanding_messages: i64,
@@ -1428,7 +1413,6 @@ fn streaming_has_capacity(
     true
 }
 
-/// `streamingPullRemainingCapacity`.
 fn streaming_remaining_capacity(
     outstanding: &BTreeMap<String, i64>,
     max_outstanding_messages: i64,
@@ -1443,13 +1427,12 @@ fn streaming_remaining_capacity(
     remaining
 }
 
-/// `streamingOutstandingBytes`.
 fn streaming_outstanding_bytes(outstanding: &BTreeMap<String, i64>) -> i64 {
     outstanding.values().sum()
 }
 
-/// `streamingReceivedMessageSize` — flow-control byte size of a received message
-/// (decoded data + ack id + ordering key + attribute key/value lengths).
+/// Flow-control byte size of a received message (decoded data + ack id + ordering
+/// key + attribute key/value lengths).
 fn streaming_received_size(ack_id: &str, message: &crate::model::PubsubMessage) -> i64 {
     let data_len = crate::validation::decode_base64_bytes(&message.data)
         .map(|b| b.len())
@@ -1461,7 +1444,7 @@ fn streaming_received_size(ack_id: &str, message: &crate::model::PubsubMessage) 
     size as i64
 }
 
-/// Base64 StdEncoding of raw bytes (matches legacy `base64.StdEncoding.EncodeToString`).
+/// Standard padded base64 of raw bytes.
 fn base64_std(data: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);

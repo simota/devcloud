@@ -1,4 +1,4 @@
-//! `devcloud-s3` binary: serves the current S3 Rust increment over HTTP.
+//! `devcloud-s3` binary: serves the S3 API over HTTP.
 //!
 //! Configuration comes from environment variables:
 //!

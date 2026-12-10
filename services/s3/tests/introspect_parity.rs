@@ -1,5 +1,4 @@
-//! Parity tests for the read-only `/_introspect/` API, ported from the routing
-//! contract in `internal/services/s3/introspect.rs`. The introspection API is
+//! Parity tests for the read-only `/_introspect/` API. The introspection API is
 //! intercepted before provider-protocol dispatch, is GET-only, and returns the
 //! dashboard summary JSON shapes.
 
@@ -139,9 +138,9 @@ fn object_detail_returns_summary_and_404s() {
     assert_eq!(missing_key.status, 404);
     assert_eq!(json(&missing_key)["error"], "object does not exist");
 
-    // legacy parity: object-detail on a missing bucket surfaces the store error as
-    // a 500 ("bucket does not exist"), not a 404 — the error branch is checked
-    // before the not-found branch in the legacy handler.
+    // Object-detail on a missing bucket surfaces the store error as a 500
+    // ("bucket does not exist"), not a 404 — the error branch is checked
+    // before the not-found branch.
     let missing_bucket = route(&store, &req("GET", "/_introspect/buckets/ghost/objects/x"));
     assert_eq!(missing_bucket.status, 500);
     assert_eq!(json(&missing_bucket)["error"], "bucket does not exist");

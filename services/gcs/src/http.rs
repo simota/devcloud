@@ -1,15 +1,15 @@
 //! GCS JSON API surface: routing, handlers, and the hand-rolled HTTP layer.
 //!
-//! Behavior-parity port of `internal/services/gcs` (the legacy implementation is
-//! the oracle, quirks included):
+//! Compatibility contracts (quirks included, pinned by the parity tests):
 //!
-//! - JSON responses go through legacy `json.Encoder` wire format (compact, HTML
-//!   escaping, trailing newline) via `devcloud_s3::wire_json`.
-//! - `session.json` resumable-upload state is byte-compatible with legacy
-//!   `json.MarshalIndent` of `resumableSession` (legacy field names, nested
-//!   `Preconditions`, `null` metadata, RFC3339Nano `CreatedAt`).
-//! - Error messages mirror the legacy handlers exactly, including store error
-//!   strings (`bucket does not exist`, `source object not found`, …) and the
+//! - JSON responses use compact encoding with HTML escaping and a trailing
+//!   newline, via `devcloud_s3::wire_json`.
+//! - `session.json` resumable-upload state is two-space indented JSON with
+//!   PascalCase field names, nested `Preconditions`, `null` metadata, and
+//!   RFC3339Nano `CreatedAt`, byte-compatible with sessions earlier devcloud
+//!   versions wrote.
+//! - Error messages are kept verbatim, including store error strings
+//!   (`bucket does not exist`, `source object not found`, …) and the
 //!   non-source precondition names in copy errors.
 
 use std::collections::BTreeMap;
@@ -274,9 +274,8 @@ impl Server {
         }
     }
 
-    /// Allocates a 32-hex-char upload id (the legacy server uses 16 random bytes;
-    /// time + pid + sequence keeps ids unique across restarts without an RNG
-    /// dependency).
+    /// Allocates a 32-hex-char upload id (time + pid + sequence keeps ids unique
+    /// across restarts without an RNG dependency).
     fn new_upload_id(&mut self) -> String {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -288,9 +287,9 @@ impl Server {
     }
 }
 
-/// Pending resumable upload session. Serialized to `session.json` in the exact
-/// byte layout the legacy server writes (`json.MarshalIndent(session, "", "  ")`
-/// plus one trailing newline), so sessions survive switching engines.
+/// Pending resumable upload session. Serialized to `session.json` as two-space
+/// indented JSON plus one trailing newline, the layout earlier devcloud versions
+/// wrote, so existing sessions still load.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ResumableSession {
     #[serde(rename = "Bucket", default)]
@@ -315,8 +314,8 @@ struct ResumableSession {
     received_bytes: i64,
 }
 
-/// The legacy `objectPreconditions` struct (raw query-string values; parsed lazily
-/// so invalid values surface as `invalid if*` errors at check time).
+/// Object preconditions as raw query-string values, parsed lazily so invalid
+/// values surface as `invalid if*` errors at check time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ObjectPreconditions {
     #[serde(rename = "IfGenerationMatch", default)]
@@ -413,8 +412,7 @@ pub struct Response {
 }
 
 impl Response {
-    /// JSON response in legacy `json.Encoder` wire format: compact encoding,
-    /// HTML escaping, and a trailing newline.
+    /// JSON response: compact encoding, HTML escaping, and a trailing newline.
     fn json<T: Serialize>(status: u16, value: &T) -> Self {
         let mut headers = BTreeMap::new();
         headers.insert(
@@ -610,10 +608,10 @@ struct BucketRequest {
     lifecycle: Option<GcsLifecycle>,
 }
 
-/// The legacy `multipartUploadMetadata` JSON shape, shared by multipart metadata
-/// parts, resumable initiation bodies, copy destinations, and PATCH bodies.
-/// `metadata: None` (absent or `null`) means "not provided" — PATCH preserves
-/// the existing user metadata in that case, exactly like legacy nil map.
+/// The object metadata JSON shape, shared by multipart metadata parts,
+/// resumable initiation bodies, copy destinations, and PATCH bodies. `metadata:
+/// None` (absent or `null`) means "not provided" — PATCH preserves the existing
+/// user metadata in that case.
 #[derive(Debug, Default, Deserialize)]
 struct ObjectMetadataRequest {
     #[serde(default)]
@@ -735,16 +733,15 @@ pub fn route(server: &mut Server, req: &Request) -> Response {
 // introspectPrefix namespaces the read-only introspection API so it can never
 // collide with the GCS JSON protocol (/storage/v1/, /upload/, /download/).
 // All routes are GET-only and read-only; a missing resource returns 404 and an
-// unsupported method 405. Behavior-parity port of
-// `internal/services/gcs/introspect.rs`.
+// unsupported method 405.
 const INTROSPECT_PREFIX: &str = "/_introspect/";
 
 fn is_introspect_path(path: &str) -> bool {
     path.starts_with(INTROSPECT_PREFIX)
 }
 
-/// Upload-session summary; mirrors legacy `gcs.UploadSessionSummary`
-/// (`introspect.rs`), including `contentType` omitempty and field order.
+/// Upload-session summary. Field order and `contentType` omission are part of
+/// the introspection contract.
 #[derive(Debug, Serialize)]
 struct UploadSessionSummary {
     id: String,
@@ -758,8 +755,8 @@ struct UploadSessionSummary {
     received_bytes: i64,
 }
 
-/// Mirrors legacy `gcs.BucketSummary` field order (`name, timeCreated,
-/// objectCount, gcsUri`).
+/// Field order (`name, timeCreated, objectCount, gcsUri`) is part of the
+/// introspection contract.
 #[derive(Debug, Serialize)]
 struct BucketSummary {
     name: String,
@@ -771,8 +768,8 @@ struct BucketSummary {
     gcs_uri: String,
 }
 
-/// Mirrors legacy `gcs.ObjectSummary` exactly (field order, omitempty on
-/// `crc32c`/`metadata`).
+/// Field order and omission of empty `crc32c`/`metadata` are part of the
+/// introspection contract.
 #[derive(Debug, Serialize)]
 struct ObjectSummary {
     name: String,
@@ -812,8 +809,8 @@ struct ObjectsResponse {
     objects: Vec<ObjectSummary>,
 }
 
-/// legacy `objectSummaryFromObject`: `Generation` is the object's last-modified
-/// time in Unix nanoseconds; `Metageneration` is `max(metageneration, 1)`.
+/// `Generation` is the object's last-modified time in Unix nanoseconds;
+/// `Metageneration` is `max(metageneration, 1)`.
 fn object_summary_from_object(bucket: &str, object: &Object) -> ObjectSummary {
     ObjectSummary {
         name: object.key.clone(),
@@ -835,8 +832,8 @@ fn object_summary_from_object(bucket: &str, object: &Object) -> ObjectSummary {
     }
 }
 
-/// Reads upload-session summaries straight from the session storage root,
-/// mirroring legacy `gcs.ListUploadSessions` (FS scan + CreatedAt-then-id sort).
+/// Reads upload-session summaries straight from the session storage root
+/// (FS scan + CreatedAt-then-id sort).
 fn list_upload_sessions(root: &str) -> Vec<UploadSessionSummary> {
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
@@ -1511,7 +1508,7 @@ fn handle_objects(server: &mut Server, req: &Request, bucket: &str) -> Response 
 }
 
 /// Fetches an object and applies the `generation` query filter plus the
-/// `if*` preconditions, exactly in the legacy handler order.
+/// `if*` preconditions, in that order.
 fn read_object(
     server: &Server,
     req: &Request,
@@ -2039,8 +2036,7 @@ fn copy_object(
     }
 }
 
-/// Object fetch with the legacy single-object handler error mapping: any store
-/// error reads as a missing bucket.
+/// Object fetch where any store error reads as a missing bucket.
 fn fetch_object(server: &Server, bucket: &str, key: &str) -> Result<(Object, Vec<u8>), Response> {
     match server.store.get_object_snapshot(bucket, key) {
         Ok(Some(found)) => Ok(found),
@@ -2378,9 +2374,8 @@ fn complete_resumable_upload(server: &mut Server, id: &str, object: &Object) -> 
     Response::json(200, &build_object_resource(&server.store, object))
 }
 
-/// Stores the object and writes the legacy upload-handler response: the object
-/// resource on success, or `404 notFound` with the store error text (matching
-/// legacy `writeError(w, http.StatusNotFound, "notFound", err.Error())`).
+/// Stores the object and writes the upload response: the object resource on
+/// success, or `404 notFound` with the store error text.
 fn put_object_response(
     server: &mut Server,
     req: &Request,
@@ -2545,8 +2540,8 @@ fn preconditions_from_request(req: &Request) -> ObjectPreconditions {
     }
 }
 
-/// `ifSource*` query parameters mapped into the same struct — note the legacy
-/// quirk: invalid values still report the non-source field name
+/// `ifSource*` query parameters mapped into the same struct. Quirk kept on
+/// purpose: invalid values still report the non-source field name
 /// (`invalid ifGenerationMatch`).
 fn source_preconditions_from_request(req: &Request) -> ObjectPreconditions {
     ObjectPreconditions {
@@ -2568,8 +2563,7 @@ fn check_object_preconditions(
     check_stored_preconditions(server, bucket, key, &preconditions_from_request(req))
 }
 
-/// The legacy `checkStoredObjectPreconditions` + `writePreconditionError` pair: a
-/// store read failure surfaces as `404 notFound` with the raw store error text,
+/// A store read failure surfaces as `404 notFound` with the raw store error text,
 /// an unparsable value as `400 invalid if*`, and a mismatch as
 /// `412 precondition failed`. A missing object counts as generation 0 /
 /// metageneration 0.
@@ -2713,8 +2707,8 @@ impl Server {
         }
     }
 
-    /// Writes `session.json` in legacy `json.MarshalIndent(_, "", "  ")` + `\n`
-    /// byte format.
+    /// Writes `session.json` as two-space indented JSON + `\n`, the byte format
+    /// existing sessions use.
     fn save_session(&self, id: &str, session: &ResumableSession) -> std::io::Result<()> {
         let Some(dir) = self.session_dir(id) else {
             return Ok(());
@@ -3065,7 +3059,7 @@ pub(crate) fn set_object_headers_with_meta(
     }
 }
 
-/// legacy `textproto.CanonicalMIMEHeaderKey` form: uppercase the first letter and
+/// Canonical MIME header form: uppercase the first letter and
 /// every letter following a hyphen, lowercase the rest.
 fn canonical_header(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
@@ -3099,8 +3093,8 @@ fn generation(object: &Object) -> String {
     generation_value(object).to_string()
 }
 
-/// The `generation` query filter (legacy `requestedGenerationMatches`): blank
-/// passes, non-positive or unparsable values are `400 invalid generation`.
+/// The `generation` query filter: blank passes, non-positive or unparsable
+/// values are `400 invalid generation`.
 fn generation_matches(req: &Request, object: &Object) -> Result<bool, Response> {
     let value = req.query_value("generation").trim();
     if value.is_empty() {
@@ -3134,7 +3128,7 @@ pub(crate) fn user_metadata(headers: &BTreeMap<String, String>) -> BTreeMap<Stri
         .collect()
 }
 
-/// legacy `mergeMetadata`: override wins; both-empty collapses to nil (`None`).
+/// Override wins; both-empty collapses to `None`.
 fn merge_metadata(
     base: Option<BTreeMap<String, String>>,
     override_values: BTreeMap<String, String>,
@@ -3262,8 +3256,8 @@ pub(crate) fn method_not_allowed(allow: &str) -> Response {
     r
 }
 
-/// The legacy store's error strings, as surfaced verbatim by the GCS handlers via
-/// `err.Error()`.
+/// Store error strings, surfaced verbatim by the GCS handlers; clients and
+/// tests match them exactly.
 fn store_error_text(e: &StoreError, bucket: &str, key: &str) -> String {
     match e {
         StoreError::InvalidBucketName => format!("invalid bucket name {bucket:?}"),
@@ -3666,9 +3660,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// Golden oracle: `session.json` must match legacy
-    /// `json.MarshalIndent(resumableSession, "", "  ")` + `\n` byte-for-byte
-    /// (captured from the legacy implementation).
+    /// `session.json` must match the two-space indented layout + `\n`
+    /// byte-for-byte, so sessions written by earlier devcloud versions load.
     #[test]
     fn session_json_matches_legacy_marshal_indent() {
         let session = ResumableSession {
@@ -3742,7 +3735,7 @@ mod tests {
         );
     }
 
-    /// Introspect bucket/object/session summaries must serialize in legacy struct
+    /// Introspect bucket/object/session summaries must serialize in declared
     /// field order with a trailing newline, and omitempty must drop empty
     /// `crc32c`/`metadata`/`contentType`.
     #[test]
@@ -3809,8 +3802,7 @@ mod tests {
         assert_eq!(String::from_utf8(r.body).unwrap(), "{\"buckets\":[]}\n");
     }
 
-    /// Empty session list serializes as `{"sessions":[]}` (legacy emits the empty
-    /// slice, not `null`).
+    /// Empty session list serializes as `{"sessions":[]}`, not `null`.
     #[test]
     fn introspect_empty_uploads_serializes_empty_array() {
         let r = introspect_json(
@@ -3822,8 +3814,7 @@ mod tests {
         assert_eq!(String::from_utf8(r.body).unwrap(), "{\"sessions\":[]}\n");
     }
 
-    /// Golden oracle: error responses must match legacy
-    /// `json.NewEncoder(w).Encode(errorResponse{...})` wire bytes (compact,
+    /// Error responses must match the expected wire bytes exactly (compact,
     /// HTML-escaped, trailing newline).
     #[test]
     fn error_response_matches_legacy_encoder_bytes() {

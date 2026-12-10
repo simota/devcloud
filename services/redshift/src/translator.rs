@@ -1,9 +1,8 @@
 //! Redshift→PostgreSQL SQL translator.
 //!
-//! Parity: `internal/services/redshift/translator/translator.rs`, quirks
-//! included — the rewrites are byte-scanning string surgery (single-quote /
-//! double-quote awareness, paren depth), not a SQL grammar. Every scan indexes
-//! bytes exactly like legacy; slices only ever split at positions whose byte is
+//! The rewrites are byte-scanning string surgery (single-quote / double-quote
+//! awareness, paren depth), not a SQL grammar, quirks included. Every scan
+//! indexes bytes; slices only ever split at positions whose byte is
 //! ASCII, so `&str` boundaries are safe.
 
 use std::collections::{HashMap, HashSet};
@@ -11,8 +10,8 @@ use std::fmt;
 
 use crate::errors::SqlError;
 
-/// Mirrors `RedshiftTranslator`: converts Redshift dialect SQL into backend
-/// SQL plus devcloud-owned metadata or side effects.
+/// Converts Redshift dialect SQL into backend SQL plus devcloud-owned metadata
+/// or side effects.
 pub trait RedshiftTranslator: Send + Sync {
     fn translate(&self, session: &Session, sql: &str) -> Result<TranslationResult, SqlError>;
 }
@@ -39,7 +38,6 @@ pub struct TranslationResult {
     pub handled_by_devcloud: bool,
 }
 
-/// Mirrors legacy `MetadataEffect.Kind` string constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetadataEffectKind {
     CreateTable,
@@ -88,7 +86,7 @@ pub struct ColumnMetadata {
     pub identity: bool,
 }
 
-/// Mirrors legacy `SideEffect.Kind` string constants ("COPY" / "UNLOAD").
+/// "COPY" / "UNLOAD".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SideEffectKind {
     Copy,
@@ -119,7 +117,6 @@ pub const POSTGRES_BOOL_AND: &str = "bool_and";
 pub const POSTGRES_BOOL_OR: &str = "bool_or";
 pub const POSTGRES_STRING_AGG: &str = "string_agg";
 
-/// Mirrors `Passthrough`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Passthrough;
 
@@ -132,7 +129,6 @@ impl RedshiftTranslator for Passthrough {
     }
 }
 
-/// Mirrors `RedshiftToPostgres` (`NewRedshiftToPostgres`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RedshiftToPostgres;
 
@@ -190,7 +186,6 @@ fn select_one() -> TranslationResult {
     }
 }
 
-/// Mirrors `translateSelectTopLimit`.
 fn translate_select_top_limit(sql: &str) -> String {
     let statement = sql.trim_end_matches(';').trim();
     let Some(select_end) = match_keyword_sequence(statement, 0, &["select"]) else {
@@ -214,7 +209,6 @@ fn translate_select_top_limit(sql: &str) -> String {
     )
 }
 
-/// Mirrors `parseTopLimit`.
 fn parse_top_limit(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     if index >= bytes.len() {
@@ -239,12 +233,10 @@ fn parse_top_limit(sql: &str, index: usize) -> Option<(String, usize)> {
     Some((sql[start..index].to_string(), index))
 }
 
-/// Mirrors `isUnsignedInteger`.
 fn is_unsigned_integer(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Mirrors `rewriteNullOrderingDefaults`.
 fn rewrite_null_ordering_defaults(sql: &str) -> String {
     let Some((_, order_end)) = find_top_level_keyword_sequence(sql, &["order", "by"], 0) else {
         return sql.to_string();
@@ -281,7 +273,6 @@ fn rewrite_null_ordering_defaults(sql: &str) -> String {
     format!("{prefix} {}{separator}{suffix}", rewritten_items.join(", "))
 }
 
-/// Mirrors `rewriteOrderByNullDefault`.
 fn rewrite_order_by_null_default(item: &str) -> (String, bool) {
     let trimmed = item.trim();
     if trimmed.is_empty() {
@@ -299,7 +290,6 @@ fn rewrite_order_by_null_default(item: &str) -> (String, bool) {
     (format!("{trimmed} NULLS LAST"), true)
 }
 
-/// Mirrors `findTopLevelOrderByEnd`.
 fn find_top_level_order_by_end(sql: &str, start: usize) -> usize {
     let mut end = sql.len();
     if let Some(semicolon) = find_top_level_byte(sql, start, b';') {
@@ -315,7 +305,7 @@ fn find_top_level_order_by_end(sql: &str, start: usize) -> usize {
     end
 }
 
-/// Mirrors `findTopLevelKeywordTerminator` (only ever used with ";").
+/// Only ever used with ";".
 fn find_top_level_byte(sql: &str, start: usize, target: u8) -> Option<usize> {
     let bytes = sql.as_bytes();
     let mut depth = 0i32;
@@ -373,7 +363,6 @@ fn find_top_level_byte(sql: &str, start: usize, target: u8) -> Option<usize> {
     None
 }
 
-/// Mirrors `rewriteLateralColumnAliases`.
 fn rewrite_lateral_column_aliases(sql: &str) -> String {
     let statement = sql.trim_end_matches(';').trim();
     let Some(select_end) = match_keyword_sequence(statement, 0, &["select"]) else {
@@ -438,7 +427,6 @@ fn rewrite_lateral_column_aliases(sql: &str) -> String {
     backend_sql
 }
 
-/// Mirrors `splitSelectAlias`.
 fn split_select_alias(item: &str) -> (String, String, bool) {
     let Some((as_start, as_end)) = find_top_level_keyword_sequence(item, &["as"], 0) else {
         return split_implicit_select_alias(item);
@@ -456,7 +444,6 @@ fn split_select_alias(item: &str) -> (String, String, bool) {
     (expression.to_string(), alias.to_string(), true)
 }
 
-/// Mirrors `splitImplicitSelectAlias`.
 fn split_implicit_select_alias(item: &str) -> (String, String, bool) {
     let bytes = item.as_bytes();
     let mut end = bytes.len();
@@ -501,7 +488,6 @@ fn split_implicit_select_alias(item: &str) -> (String, String, bool) {
     (expression.to_string(), alias.to_string(), true)
 }
 
-/// Mirrors `replaceLateralAliasReferences`.
 fn replace_lateral_alias_references(
     value: &str,
     aliases: &HashMap<String, String>,
@@ -555,7 +541,6 @@ fn replace_lateral_alias_references(
     )
 }
 
-/// Mirrors `isQualifiedIdentifierPart`.
 fn is_qualified_identifier_part(value: &str, start: usize, end: usize) -> bool {
     let bytes = value.as_bytes();
     let mut before = start as isize - 1;
@@ -569,7 +554,6 @@ fn is_qualified_identifier_part(value: &str, start: usize, end: usize) -> bool {
     after < bytes.len() && bytes[after] == b'.'
 }
 
-/// Mirrors `rewriteLateBindingView`.
 fn rewrite_late_binding_view(sql: &str) -> String {
     let keywords = ["with", "no", "schema", "binding"];
     let bytes = sql.as_bytes();
@@ -599,7 +583,6 @@ fn rewrite_late_binding_view(sql: &str) -> String {
         .to_string()
 }
 
-/// Mirrors `rewritePostgresCompatibility`.
 fn rewrite_postgres_compatibility(sql: &str) -> String {
     rewrite_redshift_functions(&rewrite_redshift_system_tables(
         &rewrite_begin_transaction_modes(&rewrite_reset_command(
@@ -612,7 +595,6 @@ fn rewrite_postgres_compatibility(sql: &str) -> String {
     ))
 }
 
-/// Mirrors `rewriteExplainVerbose`.
 fn rewrite_explain_verbose(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let Some(explain_end) = match_keyword_sequence(sql, start, &["explain"]) else {
@@ -628,7 +610,6 @@ fn rewrite_explain_verbose(sql: &str) -> String {
     format!("{} (VERBOSE){}", &sql[..explain_end], &sql[verbose_end..])
 }
 
-/// Mirrors `rewriteCreateFunctionPLPythonLanguage`.
 fn rewrite_create_function_plpython_language(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let function_end = match_keyword_sequence(sql, start, &["create", "or", "replace", "function"])
@@ -655,7 +636,6 @@ fn rewrite_create_function_plpython_language(sql: &str) -> String {
     )
 }
 
-/// Mirrors `rewriteCreateFunctionSQLStable`.
 fn rewrite_create_function_sql_stable(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let function_end = match_keyword_sequence(sql, start, &["create", "or", "replace", "function"])
@@ -701,7 +681,6 @@ fn rewrite_create_function_sql_stable(sql: &str) -> String {
     )
 }
 
-/// Mirrors `findCreateFunctionTopLevelKeyword`.
 fn find_create_function_top_level_keyword(
     sql: &str,
     start: usize,
@@ -766,7 +745,6 @@ fn find_create_function_top_level_keyword(
     None
 }
 
-/// Mirrors `findCreateFunctionLanguage`.
 fn find_create_function_language(sql: &str, start: usize) -> Option<(usize, usize)> {
     let bytes = sql.as_bytes();
     let mut depth = 0i32;
@@ -823,7 +801,6 @@ fn find_create_function_language(sql: &str, start: usize) -> Option<(usize, usiz
     None
 }
 
-/// Mirrors `readSQLIdentifier`.
 fn read_sql_identifier(sql: &str, index: usize) -> Option<(&str, usize)> {
     let bytes = sql.as_bytes();
     if index >= bytes.len() || !is_identifier_start(bytes[index]) {
@@ -837,9 +814,8 @@ fn read_sql_identifier(sql: &str, index: usize) -> Option<(&str, usize)> {
     Some((&sql[start..index], index))
 }
 
-/// Mirrors `skipDollarQuotedString` (quirks included: because `$` itself is an
-/// identifier-part byte, the tag scan always overruns the closing `$`, so this
-/// never actually matches — exactly like legacy).
+/// Quirk kept on purpose: because `$` itself is an identifier-part byte, the
+/// tag scan always overruns the closing `$`, so this never actually matches.
 fn skip_dollar_quoted_string(sql: &str, start: usize) -> Option<usize> {
     let bytes = sql.as_bytes();
     if start >= bytes.len() || bytes[start] != b'$' {
@@ -859,7 +835,6 @@ fn skip_dollar_quoted_string(sql: &str, start: usize) -> Option<usize> {
     }
 }
 
-/// Mirrors `skipLineComment`.
 fn skip_line_comment(sql: &str, start: usize) -> usize {
     let bytes = sql.as_bytes();
     let mut start = start;
@@ -869,7 +844,6 @@ fn skip_line_comment(sql: &str, start: usize) -> usize {
     start
 }
 
-/// Mirrors `skipBlockComment`.
 fn skip_block_comment(sql: &str, start: usize) -> usize {
     match sql[start.min(sql.len())..].find("*/") {
         None => sql.len(),
@@ -877,7 +851,6 @@ fn skip_block_comment(sql: &str, start: usize) -> usize {
     }
 }
 
-/// Mirrors `rewriteCreateProcedureArgumentModes`.
 fn rewrite_create_procedure_argument_modes(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let procedure_end =
@@ -900,7 +873,6 @@ fn rewrite_create_procedure_argument_modes(sql: &str) -> String {
     format!("{}{args}{}", &sql[..=open], &sql[close..])
 }
 
-/// Mirrors `findCreateProcedureArgumentsOpen`.
 fn find_create_procedure_arguments_open(sql: &str, index: usize) -> Option<usize> {
     let bytes = sql.as_bytes();
     let mut i = index;
@@ -915,7 +887,7 @@ fn find_create_procedure_arguments_open(sql: &str, index: usize) -> Option<usize
     None
 }
 
-/// Mirrors `rewriteCreateProcedureArgumentList` (None = unchanged).
+/// None = unchanged.
 fn rewrite_create_procedure_argument_list(value: &str) -> Option<String> {
     let args = split_comma_separated(value);
     if args.is_empty() {
@@ -935,7 +907,6 @@ fn rewrite_create_procedure_argument_list(value: &str) -> Option<String> {
     Some(rewritten_args.join(", "))
 }
 
-/// Mirrors `rewriteCreateProcedureArgument`.
 fn rewrite_create_procedure_argument(value: &str) -> (String, bool) {
     let trimmed = value.trim();
     let Some((name, name_end)) = read_sql_token(trimmed, 0) else {
@@ -966,7 +937,6 @@ fn rewrite_create_procedure_argument(value: &str) -> (String, bool) {
     (rewritten, true)
 }
 
-/// Mirrors `readSQLToken`.
 fn read_sql_token(value: &str, index: usize) -> Option<(&str, usize)> {
     let bytes = value.as_bytes();
     let index = skip_spaces(value, index);
@@ -996,7 +966,6 @@ fn read_sql_token(value: &str, index: usize) -> Option<(&str, usize)> {
     Some((&value[start..index], index))
 }
 
-/// Mirrors `isProcedureArgumentMode`.
 fn is_procedure_argument_mode(value: &str) -> bool {
     if value.starts_with('"') {
         return false;
@@ -1004,7 +973,6 @@ fn is_procedure_argument_mode(value: &str) -> bool {
     matches!(value.to_lowercase().as_str(), "in" | "out" | "inout")
 }
 
-/// Mirrors `procedureArgumentHasDefault`.
 fn procedure_argument_has_default(value: &str) -> bool {
     if find_top_level_keyword_sequence(value, &["default"], 0).is_some() {
         return true;
@@ -1012,7 +980,6 @@ fn procedure_argument_has_default(value: &str) -> bool {
     find_top_level_equals(value).is_some()
 }
 
-/// Mirrors `findTopLevelEquals`.
 fn find_top_level_equals(value: &str) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut depth = 0i32;
@@ -1062,7 +1029,6 @@ fn find_top_level_equals(value: &str) -> Option<usize> {
     None
 }
 
-/// Mirrors `rewriteCreateUserPasswordClauses`.
 fn rewrite_create_user_password_clauses(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let Some(create_user_end) = match_keyword_sequence(sql, start, &["create", "user"]) else {
@@ -1105,7 +1071,6 @@ fn rewrite_create_user_password_clauses(sql: &str) -> String {
     String::from_utf8(out).expect("rewrites preserve UTF-8")
 }
 
-/// Mirrors `rewriteResetCommand`.
 fn rewrite_reset_command(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let Some(reset_end) = match_keyword_sequence(sql, start, &["reset"]) else {
@@ -1141,7 +1106,6 @@ fn rewrite_reset_command(sql: &str) -> String {
     }
 }
 
-/// Mirrors `parseResetTarget`.
 fn parse_reset_target(sql: &str, index: usize) -> Option<(String, usize)> {
     if let Some(end) = match_keyword_sequence(sql, index, &["all"]) {
         return Some((sql[index..end].to_string(), end));
@@ -1162,7 +1126,6 @@ fn parse_reset_target(sql: &str, index: usize) -> Option<(String, usize)> {
     Some((parts.join("."), next))
 }
 
-/// Mirrors `parseResetIdentifier`.
 fn parse_reset_identifier(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     if index >= bytes.len() {
@@ -1199,7 +1162,6 @@ fn parse_reset_identifier(sql: &str, index: usize) -> Option<(String, usize)> {
     Some((sql[index..end].to_lowercase(), end))
 }
 
-/// Mirrors `rewriteBeginTransactionModes`.
 fn rewrite_begin_transaction_modes(sql: &str) -> String {
     let start = skip_spaces(sql, 0);
     let Some(begin_end) = match_keyword_sequence(sql, start, &["begin"]) else {
@@ -1243,7 +1205,6 @@ fn rewrite_begin_transaction_modes(sql: &str) -> String {
     )
 }
 
-/// Mirrors `matchBeginReadMode`.
 fn match_begin_read_mode(sql: &str, index: usize) -> Option<usize> {
     if let Some(end) = match_keyword_sequence(sql, index, &["read", "only"]) {
         return Some(end);
@@ -1251,7 +1212,6 @@ fn match_begin_read_mode(sql: &str, index: usize) -> Option<usize> {
     match_keyword_sequence(sql, index, &["read", "write"])
 }
 
-/// Mirrors `rewriteRedshiftSystemTables`.
 fn rewrite_redshift_system_tables(sql: &str) -> String {
     let bytes = sql.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -1287,7 +1247,6 @@ fn rewrite_redshift_system_tables(sql: &str) -> String {
     String::from_utf8(out).expect("rewrites preserve UTF-8")
 }
 
-/// Mirrors `rewriteRedshiftSystemTableReference`.
 fn rewrite_redshift_system_table_reference(sql: &str, index: usize) -> Option<(String, usize)> {
     let (reference, reference_end, table_name) = read_relation_identifier(sql, index)?;
     let replacement = if is_redshift_read_only_system_table(table_name) {
@@ -1317,7 +1276,6 @@ fn rewrite_redshift_system_table_reference(sql: &str, index: usize) -> Option<(S
     Some((format!("{replacement} as {alias}"), next))
 }
 
-/// Mirrors `isRedshiftReadOnlySystemTable`.
 fn is_redshift_read_only_system_table(table_name: &str) -> bool {
     let normalized = table_name.to_lowercase();
     normalized.starts_with("stv_")
@@ -1329,7 +1287,7 @@ fn is_redshift_read_only_system_table(table_name: &str) -> bool {
         || normalized == "pg_table_info"
 }
 
-/// Mirrors `readRelationIdentifier`: returns (reference, end, last component).
+/// Returns (reference, end, last component).
 fn read_relation_identifier(sql: &str, index: usize) -> Option<(&str, usize, &str)> {
     let bytes = sql.as_bytes();
     let start = index;
@@ -1352,7 +1310,6 @@ fn read_relation_identifier(sql: &str, index: usize) -> Option<(&str, usize, &st
     Some((&sql[start..index], index, &sql[last_start..index]))
 }
 
-/// Mirrors `readAliasIdentifier`.
 fn read_alias_identifier(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     if index >= bytes.len() {
@@ -1380,7 +1337,6 @@ fn read_alias_identifier(sql: &str, index: usize) -> Option<(String, usize)> {
     Some((sql[start..index].to_string(), index))
 }
 
-/// Mirrors `isRelationAliasStopWord`.
 fn is_relation_alias_stop_word(value: &str) -> bool {
     matches!(
         value.trim_matches('"').to_lowercase().as_str(),
@@ -1407,12 +1363,10 @@ fn is_relation_alias_stop_word(value: &str) -> bool {
     )
 }
 
-/// Mirrors `postgresRedshiftSystemTableStub`.
 pub fn postgres_redshift_system_table_stub() -> &'static str {
     "(select null::integer as node, null::integer as slice, null::integer as userid, null::text as user_name, null::integer as pid, null::bigint as xid, null::bigint as query, null::text as label, null::timestamp as starttime, null::timestamp as endtime, null::text as status, null::text as text, null::bigint as rows, null::bigint as bytes, null::bigint as cpu_time, null::boolean as is_diskbased, null::bigint as workmem, null::text as type, null::text as name, null::text as value where false)"
 }
 
-/// Mirrors `postgresRedshiftSystemTable`.
 fn postgres_redshift_system_table(table_name: &str) -> &'static str {
     match table_name.to_lowercase().as_str() {
         "pg_table_def" => postgres_pg_table_def(),
@@ -1421,22 +1375,18 @@ fn postgres_redshift_system_table(table_name: &str) -> &'static str {
     }
 }
 
-/// Mirrors `postgresPGTableDef`.
 pub fn postgres_pg_table_def() -> &'static str {
     "(select table_schema::text as schemaname, table_name::text as tablename, column_name::text as \"column\", data_type::text as type, null::text as encoding, false as distkey, 0::integer as sortkey, (is_nullable = 'NO') as notnull from information_schema.columns)"
 }
 
-/// Mirrors `postgresPGTableInfo`.
 pub fn postgres_pg_table_info() -> &'static str {
     "(select current_database()::text as database, n.nspname::text as schema, c.relname::text as \"table\", c.oid::integer as table_id, 'N'::text as encoded, null::text as diststyle, 0::integer as sortkey1, 0::integer as max_varchar, null::text as sortkey1_enc, 0::integer as sortkey_num, 0::bigint as size, 0::numeric as pct_used, 0::bigint as empty, 0::numeric as unsorted, 0::numeric as stats_off, c.reltuples::bigint as tbl_rows, 0::numeric as skew_sortkey1, 0::numeric as skew_rows, c.reltuples::bigint as estimated_visible_rows, null::text as risk_event, 0::numeric as vacuum_sort_benefit from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p'))"
 }
 
-/// Mirrors `isRedshiftInformationSchemaRelation`.
 fn is_redshift_information_schema_relation(reference: &str) -> bool {
     reference.eq_ignore_ascii_case("information_schema.columns")
 }
 
-/// Mirrors `postgresRedshiftInformationSchemaRelation`.
 fn postgres_redshift_information_schema_relation(reference: &str) -> &'static str {
     match reference.to_lowercase().as_str() {
         "information_schema.columns" => postgres_information_schema_columns(),
@@ -1444,12 +1394,10 @@ fn postgres_redshift_information_schema_relation(reference: &str) -> &'static st
     }
 }
 
-/// Mirrors `postgresInformationSchemaColumns`.
 pub fn postgres_information_schema_columns() -> &'static str {
     "(select table_catalog::text as table_catalog, table_schema::text as table_schema, table_name::text as table_name, column_name::text as column_name, ordinal_position::integer as ordinal_position, column_default::text as column_default, is_nullable::text as is_nullable, data_type::text as data_type, character_maximum_length::integer as character_maximum_length, numeric_precision::integer as numeric_precision, numeric_precision_radix::integer as numeric_precision_radix, numeric_scale::integer as numeric_scale, datetime_precision::integer as datetime_precision, interval_type::text as interval_type, interval_precision::text as interval_precision, character_set_catalog::text as character_set_catalog, character_set_schema::text as character_set_schema, character_set_name::text as character_set_name, collation_catalog::text as collation_catalog, collation_schema::text as collation_schema, collation_name::text as collation_name, domain_name::text as domain_name, null::text as remarks from information_schema.columns)"
 }
 
-/// Mirrors `rewriteRedshiftFunctions`.
 fn rewrite_redshift_functions(sql: &str) -> String {
     let bytes = sql.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -1489,9 +1437,8 @@ fn rewrite_redshift_functions(sql: &str) -> String {
     String::from_utf8(out).expect("rewrites preserve UTF-8")
 }
 
-/// Mirrors the `redshiftFunctionRewrites` dispatch map: lower-cased
-/// identifiers route to their per-construct rewriter. Adding a translation is
-/// a single match arm.
+/// Lower-cased identifiers route to their per-construct rewriter. Adding a
+/// translation is a single match arm.
 fn rewrite_redshift_function_call(sql: &str, start: usize, end: usize) -> Option<(String, usize)> {
     match sql[start..end].to_lowercase().as_str() {
         "approximate" => rewrite_approximate_count_distinct(sql, end),
@@ -1550,7 +1497,6 @@ fn rewrite_redshift_function_call(sql: &str, start: usize, end: usize) -> Option
     }
 }
 
-/// Mirrors `rewriteParenFunction` (`adaptParenFn` callers).
 fn rewrite_paren_function(
     sql: &str,
     index: usize,
@@ -1567,8 +1513,8 @@ fn rewrite_paren_function(
     Some((rewritten, close + 1))
 }
 
-/// Mirrors `emitWhenParenFollows`: replaces the identifier with `name` when an
-/// argument list follows; the arguments are left for the outer loop.
+/// Replaces the identifier with `name` when an argument list follows; the
+/// arguments are left for the outer loop.
 fn emit_when_paren_follows(sql: &str, end: usize, name: &str) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let next = skip_spaces(sql, end);
@@ -1581,8 +1527,7 @@ fn emit_when_paren_follows(sql: &str, end: usize, name: &str) -> Option<(String,
     None
 }
 
-/// Mirrors `rewriteGetDateEmptyParens`: GETDATE() -> CURRENT_TIMESTAMP; only
-/// the empty-parens form matches.
+/// GETDATE() -> CURRENT_TIMESTAMP; only the empty-parens form matches.
 fn rewrite_getdate_empty_parens(sql: &str, end: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let next = skip_spaces(sql, end);
@@ -1596,8 +1541,7 @@ fn rewrite_getdate_empty_parens(sql: &str, end: usize) -> Option<(String, usize)
     None
 }
 
-/// Mirrors `rewriteNVLAsCoalesce`: swaps NVL(...) for COALESCE(...) preserving
-/// the original argument list.
+/// Swaps NVL(...) for COALESCE(...) preserving the original argument list.
 fn rewrite_nvl_as_coalesce(sql: &str, end: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let next = skip_spaces(sql, end);
@@ -1611,19 +1555,16 @@ fn rewrite_nvl_as_coalesce(sql: &str, end: usize) -> Option<(String, usize)> {
     ))
 }
 
-/// Mirrors `rewriteBooleanLiteralAfterKeyword`.
 fn rewrite_boolean_literal_after_keyword(sql: &str, end: usize) -> Option<(String, usize)> {
     let next = skip_spaces(sql, end);
     parse_redshift_boolean_literal(sql, next)
 }
 
-/// Mirrors `partiQLNavigationStep`.
 struct PartiQlNavigationStep {
     value: String,
     subscript: bool,
 }
 
-/// Mirrors `rewritePartiQLNavigation`.
 fn rewrite_partiql_navigation(sql: &str, start: usize, end: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let mut next = end;
@@ -1673,7 +1614,6 @@ fn rewrite_partiql_navigation(sql: &str, start: usize, end: usize) -> Option<(St
     Some((postgres_partiql_navigation(&sql[start..end], &steps), next))
 }
 
-/// Mirrors `postgresPartiQLNavigation`.
 fn postgres_partiql_navigation(base: &str, steps: &[PartiQlNavigationStep]) -> String {
     let mut out = String::new();
     out.push('(');
@@ -1694,7 +1634,6 @@ fn postgres_partiql_navigation(base: &str, steps: &[PartiQlNavigationStep]) -> S
     out
 }
 
-/// Mirrors `matchingBracket`.
 fn matching_bracket(value: &str, open: usize) -> Option<usize> {
     let bytes = value.as_bytes();
     if open >= bytes.len() || bytes[open] != b'[' {
@@ -1729,7 +1668,6 @@ fn matching_bracket(value: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// Mirrors `rewriteApproximateCountDistinct`.
 fn rewrite_approximate_count_distinct(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let count_start = skip_spaces(sql, index);
@@ -1747,7 +1685,6 @@ fn rewrite_approximate_count_distinct(sql: &str, index: usize) -> Option<(String
     Some((sql[count_start..=close].to_string(), close + 1))
 }
 
-/// Mirrors `rewriteLikeDefaultEscape`.
 fn rewrite_like_default_escape(
     sql: &str,
     keyword_start: usize,
@@ -1772,7 +1709,6 @@ fn rewrite_like_default_escape(
     ))
 }
 
-/// Mirrors `rewriteListAgg`.
 fn rewrite_list_agg(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let open = skip_spaces(sql, index);
@@ -1834,7 +1770,6 @@ fn rewrite_list_agg(sql: &str, index: usize) -> Option<(String, usize)> {
     Some((format!("{rewritten})"), next))
 }
 
-/// Mirrors `addOrderToListAggWindow`.
 fn add_order_to_list_agg_window(over_clause: &str, order_by: &str) -> String {
     if over_clause.is_empty() {
         return format!(
@@ -1846,7 +1781,6 @@ fn add_order_to_list_agg_window(over_clause: &str, order_by: &str) -> String {
     )
 }
 
-/// Mirrors `rewriteRatioToReport`.
 fn rewrite_ratio_to_report(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let open = skip_spaces(sql, index);
@@ -1880,7 +1814,6 @@ fn rewrite_ratio_to_report(sql: &str, index: usize) -> Option<(String, usize)> {
     ))
 }
 
-/// Mirrors `rewriteObjectTransformCall`.
 fn rewrite_object_transform_call(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     let open = skip_spaces(sql, index);
@@ -1892,7 +1825,6 @@ fn rewrite_object_transform_call(sql: &str, index: usize) -> Option<(String, usi
     Some((rewritten, close + 1))
 }
 
-/// Mirrors `rewriteObjectTransform`.
 fn rewrite_object_transform(value: &str) -> Option<String> {
     let keep = find_top_level_keyword_sequence(value, &["keep"], 0);
     let set = find_top_level_keyword_sequence(value, &["set"], 0);
@@ -1957,7 +1889,6 @@ fn rewrite_object_transform(value: &str) -> Option<String> {
     Some(current)
 }
 
-/// Mirrors `ensureObjectTransformPath`.
 fn ensure_object_transform_path(
     current: String,
     components: &[String],
@@ -1978,14 +1909,12 @@ fn ensure_object_transform_path(
     current
 }
 
-/// Mirrors `objectTransformPath`.
 fn object_transform_path(value: &str) -> Option<(String, Vec<String>)> {
     let path = sql_string_literal_value(value)?;
     let components = object_transform_path_components(&path)?;
     Some((object_transform_path_array(&components), components))
 }
 
-/// Mirrors `objectTransformPathArray`.
 fn object_transform_path_array(components: &[String]) -> String {
     let literals: Vec<String> = components
         .iter()
@@ -1994,7 +1923,6 @@ fn object_transform_path_array(components: &[String]) -> String {
     format!("ARRAY[{}]", literals.join(", "))
 }
 
-/// Mirrors `objectTransformPathComponents`.
 fn object_transform_path_components(path: &str) -> Option<Vec<String>> {
     let bytes = path.as_bytes();
     let mut components: Vec<String> = Vec::new();
@@ -2037,7 +1965,6 @@ fn object_transform_path_components(path: &str) -> Option<Vec<String>> {
     Some(components)
 }
 
-/// Mirrors `rewriteDecode`.
 fn rewrite_decode(args: &[String]) -> Option<String> {
     if args.len() < 3 {
         return None;
@@ -2060,17 +1987,14 @@ fn rewrite_decode(args: &[String]) -> Option<String> {
     Some(out)
 }
 
-/// Mirrors `rewriteGreatest`.
 fn rewrite_greatest(args: &[String]) -> Option<String> {
     rewrite_null_ignoring_extremum("max", "greatest_value", args)
 }
 
-/// Mirrors `rewriteLeast`.
 fn rewrite_least(args: &[String]) -> Option<String> {
     rewrite_null_ignoring_extremum("min", "least_value", args)
 }
 
-/// Mirrors `rewriteNullIgnoringExtremum`.
 fn rewrite_null_ignoring_extremum(
     aggregate: &str,
     column: &str,
@@ -2093,7 +2017,6 @@ fn rewrite_null_ignoring_extremum(
     ))
 }
 
-/// Mirrors `rewriteRound`.
 fn rewrite_round(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2107,7 +2030,6 @@ fn rewrite_round(args: &[String]) -> Option<String> {
     Some(format!("round(({value})::numeric, -{magnitude})"))
 }
 
-/// Mirrors `rewriteJSONExtractPathText`.
 fn rewrite_json_extract_path_text(args: &[String]) -> Option<String> {
     if args.len() < 2 {
         return None;
@@ -2133,7 +2055,6 @@ fn rewrite_json_extract_path_text(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteJSONExtractArrayElementText`.
 fn rewrite_json_extract_array_element_text(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2146,7 +2067,6 @@ fn rewrite_json_extract_array_element_text(args: &[String]) -> Option<String> {
     Some(format!("(({value})::jsonb -> {index})::text"))
 }
 
-/// Mirrors `rewriteJSONArrayLength`.
 fn rewrite_json_array_length(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2158,7 +2078,6 @@ fn rewrite_json_array_length(args: &[String]) -> Option<String> {
     Some(format!("jsonb_array_length(({value})::jsonb)"))
 }
 
-/// Mirrors `rewriteJSONParse`.
 fn rewrite_json_parse(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2170,7 +2089,6 @@ fn rewrite_json_parse(args: &[String]) -> Option<String> {
     Some(format!("({value})::jsonb"))
 }
 
-/// Mirrors `rewriteIsValidJSON`.
 fn rewrite_is_valid_json(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2182,7 +2100,6 @@ fn rewrite_is_valid_json(args: &[String]) -> Option<String> {
     Some(format!("coalesce(json_valid(({value})::text), false)"))
 }
 
-/// Mirrors `rewriteIsValidJSONArray`.
 fn rewrite_is_valid_json_array(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2197,7 +2114,6 @@ fn rewrite_is_valid_json_array(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteNVL2`.
 fn rewrite_nvl2(args: &[String]) -> Option<String> {
     if args.len() != 3 {
         return None;
@@ -2213,7 +2129,6 @@ fn rewrite_nvl2(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteLen`.
 fn rewrite_len(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2225,7 +2140,6 @@ fn rewrite_len(args: &[String]) -> Option<String> {
     Some(format!("length({value})"))
 }
 
-/// Mirrors `rewriteCharIndex`.
 fn rewrite_char_index(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2238,7 +2152,6 @@ fn rewrite_char_index(args: &[String]) -> Option<String> {
     Some(format!("position({substring} in {value})"))
 }
 
-/// Mirrors `rewriteSubstring`.
 fn rewrite_substring(args: &[String]) -> Option<String> {
     if args.len() != 3 {
         return None;
@@ -2260,7 +2173,6 @@ fn rewrite_substring(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteSplitPart`.
 fn rewrite_split_part(args: &[String]) -> Option<String> {
     if args.len() != 3 {
         return None;
@@ -2277,7 +2189,6 @@ fn rewrite_split_part(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `negativeIntegerLiteralMagnitude`.
 fn negative_integer_literal_magnitude(value: &str) -> Option<&str> {
     if value.len() < 2 || !value.starts_with('-') {
         return None;
@@ -2289,7 +2200,6 @@ fn negative_integer_literal_magnitude(value: &str) -> Option<&str> {
     Some(magnitude)
 }
 
-/// Mirrors `rewriteStrtol`.
 fn rewrite_strtol(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2306,7 +2216,6 @@ fn rewrite_strtol(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteCRC32`.
 fn rewrite_crc32(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2327,7 +2236,6 @@ fn rewrite_crc32(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteMD5Digest`.
 fn rewrite_md5_digest(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2339,7 +2247,6 @@ fn rewrite_md5_digest(args: &[String]) -> Option<String> {
     Some(format!("md5(({value})::text)"))
 }
 
-/// Mirrors `rewriteFuncSHA1`.
 fn rewrite_func_sha1(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2351,7 +2258,6 @@ fn rewrite_func_sha1(args: &[String]) -> Option<String> {
     Some(format!("encode(digest(({value})::text, 'sha1'), 'hex')"))
 }
 
-/// Mirrors `rewriteRegexpSubstr`.
 fn rewrite_regexp_substr(args: &[String]) -> Option<String> {
     if args.len() != 4 {
         return None;
@@ -2371,7 +2277,6 @@ fn rewrite_regexp_substr(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteRegexpCount`.
 fn rewrite_regexp_count(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2386,7 +2291,6 @@ fn rewrite_regexp_count(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteRegexpInstr`.
 fn rewrite_regexp_instr(args: &[String]) -> Option<String> {
     if args.len() < 2 || args.len() > 6 {
         return None;
@@ -2414,7 +2318,6 @@ fn rewrite_regexp_instr(args: &[String]) -> Option<String> {
     Some(format!("regexp_instr({})", rewritten_args.join(", ")))
 }
 
-/// Mirrors `rewriteDateAdd`.
 fn rewrite_date_add(args: &[String]) -> Option<String> {
     if args.len() != 3 {
         return None;
@@ -2427,7 +2330,6 @@ fn rewrite_date_add(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteDateDiff`.
 fn rewrite_date_diff(args: &[String]) -> Option<String> {
     if args.len() != 3 {
         return None;
@@ -2452,7 +2354,6 @@ fn rewrite_date_diff(args: &[String]) -> Option<String> {
     }
 }
 
-/// Mirrors `rewriteTimeOfDay`.
 fn rewrite_time_of_day(args: &[String]) -> Option<String> {
     if !args.is_empty() {
         return None;
@@ -2460,7 +2361,6 @@ fn rewrite_time_of_day(args: &[String]) -> Option<String> {
     Some(format!("{POSTGRES_CLOCK_TIMESTAMP}::text"))
 }
 
-/// Mirrors `rewriteRand`.
 fn rewrite_rand(args: &[String]) -> Option<String> {
     if !args.is_empty() {
         return None;
@@ -2468,7 +2368,6 @@ fn rewrite_rand(args: &[String]) -> Option<String> {
     Some(POSTGRES_RANDOM.to_string())
 }
 
-/// Mirrors `rewriteConvertTimezone`.
 fn rewrite_convert_timezone(args: &[String]) -> Option<String> {
     if args.len() != 3 {
         return None;
@@ -2484,9 +2383,9 @@ fn rewrite_convert_timezone(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `normalizeTimezoneArg`: trims whitespace and remaps timezone
-/// abbreviations that PostgreSQL does not always recognize (e.g. JST) to their
-/// IANA equivalents so AT TIME ZONE resolves correctly.
+/// Trims whitespace and remaps timezone abbreviations that PostgreSQL does not
+/// always recognize (e.g. JST) to their IANA equivalents so AT TIME ZONE
+/// resolves correctly.
 fn normalize_timezone_arg(value: &str) -> String {
     let trimmed = value.trim();
     if let Some(literal) = sql_string_literal_value(trimmed) {
@@ -2497,7 +2396,6 @@ fn normalize_timezone_arg(value: &str) -> String {
     trimmed.to_string()
 }
 
-/// Mirrors `sqlStringLiteralValue`.
 fn sql_string_literal_value(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() || !trimmed.starts_with('\'') {
@@ -2510,7 +2408,6 @@ fn sql_string_literal_value(value: &str) -> Option<String> {
     Some(unquoted)
 }
 
-/// Mirrors `rewriteDatePartFunction`.
 fn rewrite_date_part_function(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2519,7 +2416,6 @@ fn rewrite_date_part_function(args: &[String]) -> Option<String> {
     Some(format!("date_part('{part}', {})", args[1].trim()))
 }
 
-/// Mirrors `rewriteDateTruncFunction`.
 fn rewrite_date_trunc_function(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2528,7 +2424,6 @@ fn rewrite_date_trunc_function(args: &[String]) -> Option<String> {
     Some(format!("date_trunc('{part}', {})", args[1].trim()))
 }
 
-/// Mirrors `rewriteLastDay`.
 fn rewrite_last_day(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2542,7 +2437,6 @@ fn rewrite_last_day(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteMonthsBetween`.
 fn rewrite_months_between(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2557,7 +2451,6 @@ fn rewrite_months_between(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteAddMonths`.
 fn rewrite_add_months(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2570,7 +2463,6 @@ fn rewrite_add_months(args: &[String]) -> Option<String> {
     Some(format!("{value} + ({months} * interval '1 month')"))
 }
 
-/// Mirrors `rewriteNextDay`.
 fn rewrite_next_day(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2587,7 +2479,6 @@ fn rewrite_next_day(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `redshiftNextDayNumber`.
 fn redshift_next_day_number(value: &str) -> Option<&'static str> {
     match value.trim().to_lowercase().as_str() {
         "su" | "sun" | "sunday" => Some("0"),
@@ -2601,17 +2492,14 @@ fn redshift_next_day_number(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Mirrors `rewriteToDate`.
 fn rewrite_to_date(args: &[String]) -> Option<String> {
     rewrite_date_time_format_function("to_date", args)
 }
 
-/// Mirrors `rewriteToTimestamp`.
 fn rewrite_to_timestamp(args: &[String]) -> Option<String> {
     rewrite_date_time_format_function("to_timestamp", args)
 }
 
-/// Mirrors `rewriteToChar`.
 fn rewrite_to_char(args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2628,7 +2516,6 @@ fn rewrite_to_char(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `rewriteDateTimeFormatFunction`.
 fn rewrite_date_time_format_function(function_name: &str, args: &[String]) -> Option<String> {
     if args.len() != 2 {
         return None;
@@ -2645,7 +2532,7 @@ fn rewrite_date_time_format_function(function_name: &str, args: &[String]) -> Op
     ))
 }
 
-/// Mirrors `rewriteRedshiftToCharFormat` (None = unchanged).
+/// None = unchanged.
 fn rewrite_redshift_to_char_format(format: &str) -> Option<String> {
     let bytes = format.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
@@ -2696,7 +2583,7 @@ fn rewrite_redshift_to_char_format(format: &str) -> Option<String> {
     Some(String::from_utf8(out).expect("rewrites preserve UTF-8"))
 }
 
-/// Mirrors `hasFormatToken` (case-sensitive token match, like legacy).
+/// Case-sensitive token match.
 fn has_format_token(format: &str, index: usize, token: &str) -> bool {
     let bytes = format.as_bytes();
     if index > 0 && is_format_letter(bytes[index - 1]) {
@@ -2712,7 +2599,7 @@ fn has_format_token(format: &str, index: usize, token: &str) -> bool {
     end == bytes.len() || !is_format_letter(bytes[end])
 }
 
-/// Mirrors `removeTrailingRedshiftTimezoneFormat` (None = unchanged).
+/// None = unchanged.
 fn remove_trailing_redshift_timezone_format(format: &str) -> Option<String> {
     let trimmed = format.trim_end_matches([' ', '\t', '\n', '\r']);
     let trimmed_bytes = trimmed.as_bytes();
@@ -2733,17 +2620,14 @@ fn remove_trailing_redshift_timezone_format(format: &str) -> Option<String> {
     None
 }
 
-/// Mirrors `isFormatLetter`.
 fn is_format_letter(ch: u8) -> bool {
     ch.is_ascii_alphabetic()
 }
 
-/// Mirrors `sqlStringLiteral`.
 fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Mirrors `rewriteMedian`.
 fn rewrite_median(args: &[String]) -> Option<String> {
     if args.len() != 1 {
         return None;
@@ -2757,12 +2641,10 @@ fn rewrite_median(args: &[String]) -> Option<String> {
     ))
 }
 
-/// Mirrors `postgresIntervalPart`.
 fn postgres_interval_part(value: &str) -> Option<&'static str> {
     postgres_date_part(value)
 }
 
-/// Mirrors `postgresDatePart`.
 fn postgres_date_part(value: &str) -> Option<&'static str> {
     match clean_identifier(value).to_lowercase().as_str() {
         "year" | "yy" | "yyyy" => Some("year"),
@@ -2775,7 +2657,6 @@ fn postgres_date_part(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Mirrors `postgresDatePartFunctionPart`.
 fn postgres_date_part_function_part(value: &str) -> Option<&'static str> {
     match clean_date_part_identifier(value).to_lowercase().as_str() {
         "millennium" | "millennia" => Some("millennium"),
@@ -2798,7 +2679,6 @@ fn postgres_date_part_function_part(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Mirrors `postgresDateTruncPart`.
 fn postgres_date_trunc_part(value: &str) -> Option<&'static str> {
     match clean_date_part_identifier(value).to_lowercase().as_str() {
         "millennium" | "millennia" => Some("millennium"),
@@ -2818,12 +2698,10 @@ fn postgres_date_trunc_part(value: &str) -> Option<&'static str> {
     }
 }
 
-/// Mirrors `cleanDatePartIdentifier`.
 fn clean_date_part_identifier(value: &str) -> &str {
     value.trim().trim_matches(|ch| ch == '"' || ch == '\'')
 }
 
-/// Mirrors `parseRedshiftBooleanLiteral`.
 fn parse_redshift_boolean_literal(sql: &str, index: usize) -> Option<(String, usize)> {
     let bytes = sql.as_bytes();
     if index >= bytes.len() {
@@ -2853,7 +2731,6 @@ fn parse_redshift_boolean_literal(sql: &str, index: usize) -> Option<(String, us
     Some((rewritten, index))
 }
 
-/// Mirrors `readQuotedStringValue`.
 fn read_quoted_string_value(value: &str, start: usize) -> Option<(String, usize)> {
     let bytes = value.as_bytes();
     let mut out: Vec<u8> = Vec::new();
@@ -2877,7 +2754,6 @@ fn read_quoted_string_value(value: &str, start: usize) -> Option<(String, usize)
     None
 }
 
-/// Mirrors `postgresBooleanLiteral`.
 fn postgres_boolean_literal(value: &str) -> Option<String> {
     let normalized = value.trim().trim_matches(|ch| ch == '"' || ch == '\'');
     match normalized.to_lowercase().as_str() {
@@ -2887,7 +2763,6 @@ fn postgres_boolean_literal(value: &str) -> Option<String> {
     }
 }
 
-/// Mirrors `translateCreateExternalSchema`.
 fn translate_create_external_schema(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     const PREFIX: &str = "create external schema";
@@ -2921,7 +2796,6 @@ fn translate_create_external_schema(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateCreateExternalTable`.
 fn translate_create_external_table(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     if !has_prefix_fold(statement, "create external table") {
@@ -2971,7 +2845,6 @@ fn translate_create_external_table(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateCreateMaterializedView`.
 fn translate_create_materialized_view(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     const PREFIX: &str = "create materialized view";
@@ -2996,10 +2869,10 @@ fn translate_create_materialized_view(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateMergeInto`. Emits INSERT first, then UPDATE, as two
-/// semicolon-separated statements — see the legacy comment for why INSERT must run
-/// before UPDATE (the NOT EXISTS membership check has to see the pre-update
-/// state when the MATCHED branch rewrites a column used in the ON condition).
+/// Emits INSERT first, then UPDATE, as two semicolon-separated statements.
+/// INSERT must run before UPDATE because the NOT EXISTS membership check has to
+/// see the pre-update state when the MATCHED branch rewrites a column used in
+/// the ON condition.
 fn translate_merge_into(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["merge", "into"])?;
@@ -3061,7 +2934,6 @@ fn translate_merge_into(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `parseMergeInsertClause`.
 fn parse_merge_insert_clause(value: &str) -> Option<(String, String)> {
     let trimmed = value.trim();
     if trimmed.is_empty() || !trimmed.starts_with('(') {
@@ -3085,7 +2957,6 @@ fn parse_merge_insert_clause(value: &str) -> Option<(String, String)> {
     Some((columns, values[1..values_close].trim().to_string()))
 }
 
-/// Mirrors `translateInsertSelectReturning`.
 fn translate_insert_select_returning(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["insert", "into"])?;
@@ -3106,7 +2977,6 @@ fn translate_insert_select_returning(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateInsertValuesDefault`.
 fn translate_insert_values_default(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let bytes = statement.as_bytes();
@@ -3136,7 +3006,6 @@ fn translate_insert_values_default(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateAlterColumnEncode`.
 fn translate_alter_column_encode(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let tokens: Vec<&str> = statement.split_whitespace().collect();
@@ -3184,7 +3053,6 @@ fn translate_alter_column_encode(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateAlterAddColumnDefaultIdentity`.
 fn translate_alter_add_column_default_identity(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let tokens: Vec<&str> = statement.split_whitespace().collect();
@@ -3258,7 +3126,6 @@ fn translate_alter_add_column_default_identity(sql: &str) -> StatementTranslatio
     }))
 }
 
-/// Mirrors `parseDefaultIdentityClause`.
 fn parse_default_identity_clause(tokens: &[&str], default_index: usize) -> Option<(String, usize)> {
     if default_index + 1 >= tokens.len() || !tokens[default_index].eq_ignore_ascii_case("default") {
         return None;
@@ -3308,7 +3175,6 @@ fn parse_default_identity_clause(tokens: &[&str], default_index: usize) -> Optio
     None
 }
 
-/// Mirrors `translateTruncateImmediateCommit`.
 fn translate_truncate_immediate_commit(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["truncate"])?;
@@ -3321,7 +3187,6 @@ fn translate_truncate_immediate_commit(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateQualifySelect`.
 fn translate_qualify_select(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["select"])?;
@@ -3369,7 +3234,6 @@ fn translate_qualify_select(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `translateGrantAssumeRole`.
 fn translate_grant_assume_role(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["grant", "assumerole", "on"])?;
@@ -3389,7 +3253,6 @@ fn translate_grant_assume_role(sql: &str) -> StatementTranslation {
     Some(Ok(select_one()))
 }
 
-/// Mirrors `translateCreateModel`.
 fn translate_create_model(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["create", "model"])?;
@@ -3421,7 +3284,6 @@ fn translate_create_model(sql: &str) -> StatementTranslation {
     Some(Ok(select_one()))
 }
 
-/// Mirrors `translateCreateExternalFunction`.
 fn translate_create_external_function(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["create", "external", "function"])?;
@@ -3442,7 +3304,6 @@ fn translate_create_external_function(sql: &str) -> StatementTranslation {
     }
 }
 
-/// Mirrors `translateDatashare`.
 fn translate_datashare(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     for keywords in [&["create", "datashare"][..], &["alter", "datashare"]] {
@@ -3466,7 +3327,6 @@ fn translate_datashare(sql: &str) -> StatementTranslation {
     Some(Ok(select_one()))
 }
 
-/// Mirrors `translateMaskingPolicy`.
 fn translate_masking_policy(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     for keywords in [
@@ -3484,7 +3344,6 @@ fn translate_masking_policy(sql: &str) -> StatementTranslation {
     None
 }
 
-/// Mirrors `translateRowAccessPolicy`.
 fn translate_row_access_policy(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let prefix_end = match_keyword_sequence(statement, 0, &["create", "row", "access", "policy"])?;
@@ -3494,7 +3353,6 @@ fn translate_row_access_policy(sql: &str) -> StatementTranslation {
     Some(Ok(select_one()))
 }
 
-/// Mirrors `rewriteQualifyWindowPredicate`.
 fn rewrite_qualify_window_predicate(
     inner_sql: &str,
     condition: &str,
@@ -3523,7 +3381,6 @@ fn rewrite_qualify_window_predicate(
     Some((outer_select, rewritten_inner_sql, rewritten_condition))
 }
 
-/// Mirrors `findFirstWindowFunctionExpression`.
 fn find_first_window_function_expression(value: &str) -> Option<(usize, usize)> {
     let bytes = value.as_bytes();
     let mut in_string = false;
@@ -3587,7 +3444,6 @@ fn find_first_window_function_expression(value: &str) -> Option<(usize, usize)> 
     None
 }
 
-/// Mirrors `qualifyOuterSelectList`.
 fn qualify_outer_select_list(select_list: &str) -> String {
     let items = split_comma_separated(select_list);
     let outer: Vec<String> = items
@@ -3597,7 +3453,6 @@ fn qualify_outer_select_list(select_list: &str) -> String {
     outer.join(", ")
 }
 
-/// Mirrors `qualifyOuterSelectItem`.
 fn qualify_outer_select_item(item: &str) -> String {
     let item = item.trim();
     if item == "*" || item.ends_with(".*") {
@@ -3620,7 +3475,6 @@ fn qualify_outer_select_item(item: &str) -> String {
     item.to_string()
 }
 
-/// Mirrors `translateCreateTable`.
 fn translate_create_table(sql: &str) -> StatementTranslation {
     let statement = sql.trim_end_matches(';').trim();
     let (prefix_end, temporary) = parse_create_table_prefix(statement)?;
@@ -3720,7 +3574,6 @@ fn translate_create_table(sql: &str) -> StatementTranslation {
     }))
 }
 
-/// Mirrors `parseCreateTablePrefix`.
 fn parse_create_table_prefix(statement: &str) -> Option<(usize, bool)> {
     if let Some(next) = match_keyword_sequence(statement, 0, &["create", "temporary", "table"]) {
         return Some((next, true));
@@ -3734,7 +3587,6 @@ fn parse_create_table_prefix(statement: &str) -> Option<(usize, bool)> {
     None
 }
 
-/// Mirrors `ensureTemporaryTableScope`.
 fn ensure_temporary_table_scope(clean_rest: String, temporary: bool) -> String {
     if !temporary || clean_rest.to_lowercase().contains("on commit") {
         return clean_rest;
@@ -3745,7 +3597,6 @@ fn ensure_temporary_table_scope(clean_rest: String, temporary: bool) -> String {
     format!("{clean_rest} on commit preserve rows")
 }
 
-/// Mirrors `translateCreateTableLikeClause`.
 fn translate_create_table_like_clause(value: &str) -> Option<String> {
     let tokens: Vec<&str> = value.split_whitespace().collect();
     if tokens.len() != 2 && tokens.len() != 4 {
@@ -3769,8 +3620,8 @@ fn translate_create_table_like_clause(value: &str) -> Option<String> {
     None
 }
 
-/// Mirrors `translateColumnDefinitions`: returns (clean column SQL, column
-/// metadata, column-level DISTKEY, column-level SORTKEYs).
+/// Returns (clean column SQL, column metadata, column-level DISTKEY,
+/// column-level SORTKEYs).
 #[allow(clippy::type_complexity)]
 fn translate_column_definitions(
     value: &str,
@@ -3849,7 +3700,6 @@ fn translate_column_definitions(
     Ok((cleaned, columns, dist_key, sort_keys))
 }
 
-/// Mirrors `postgresColumnType`.
 fn postgres_column_type(value: &str) -> String {
     if value.eq_ignore_ascii_case("timestamp") || value.eq_ignore_ascii_case("timestamptz") {
         return "timestamp(6) without time zone".to_string();
@@ -3875,7 +3725,6 @@ fn postgres_column_type(value: &str) -> String {
     value.to_string()
 }
 
-/// Mirrors `redshiftByteLimitedStringType`.
 fn redshift_byte_limited_string_type(value: &str) -> Option<String> {
     let lower = value.trim().to_lowercase();
     for prefix in ["varchar", "char"] {
@@ -3894,13 +3743,11 @@ fn redshift_byte_limited_string_type(value: &str) -> Option<String> {
     None
 }
 
-/// Mirrors `isBooleanColumnType`.
 fn is_boolean_column_type(value: &str) -> bool {
     value.eq_ignore_ascii_case("bool") || value.eq_ignore_ascii_case("boolean")
 }
 
-/// Mirrors `translateTableAttributes`: returns (clean rest SQL, DISTSTYLE,
-/// DISTKEY, SORTKEYs, BACKUP).
+/// Returns (clean rest SQL, DISTSTYLE, DISTKEY, SORTKEYs, BACKUP).
 fn translate_table_attributes(value: &str) -> (String, String, String, Vec<String>, String) {
     let tokens: Vec<&str> = value.split_whitespace().collect();
     let mut clean_tokens: Vec<&str> = Vec::with_capacity(tokens.len());
@@ -3946,7 +3793,6 @@ fn translate_table_attributes(value: &str) -> (String, String, String, Vec<Strin
     (clean_rest, dist_style, dist_key, sort_keys, backup)
 }
 
-/// Mirrors `hasIdentityToken`.
 fn has_identity_token(tokens: &[&str]) -> bool {
     tokens.iter().any(|token| {
         let lower = token.to_lowercase();
@@ -3954,7 +3800,6 @@ fn has_identity_token(tokens: &[&str]) -> bool {
     })
 }
 
-/// Mirrors `matchingParen`.
 fn matching_paren(value: &str, open: usize) -> Option<usize> {
     let bytes = value.as_bytes();
     if open >= bytes.len() || bytes[open] != b'(' {
@@ -3989,7 +3834,6 @@ fn matching_paren(value: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// Mirrors `splitCommaSeparated`.
 fn split_comma_separated(value: &str) -> Vec<String> {
     let bytes = value.as_bytes();
     let mut parts: Vec<String> = Vec::new();
@@ -4033,7 +3877,6 @@ fn split_comma_separated(value: &str) -> Vec<String> {
     parts
 }
 
-/// Mirrors `findTopLevelKeywordSequence`.
 fn find_top_level_keyword_sequence(
     value: &str,
     keywords: &[&str],
@@ -4095,7 +3938,6 @@ fn find_top_level_keyword_sequence(
     None
 }
 
-/// Mirrors `findTopLevelKeyword`.
 fn find_top_level_keyword(value: &str, keyword: &str, start: usize) -> Option<usize> {
     let bytes = value.as_bytes();
     let keyword_bytes = keyword.as_bytes();
@@ -4161,7 +4003,6 @@ fn find_top_level_keyword(value: &str, keyword: &str, start: usize) -> Option<us
     None
 }
 
-/// Mirrors `firstSQLToken`.
 fn first_sql_token(value: &str) -> &str {
     let value = value.trim();
     if value.is_empty() {
@@ -4192,7 +4033,7 @@ fn first_sql_token(value: &str) -> &str {
     value
 }
 
-/// Mirrors `removeKeywordSequence` (None = sequence absent / unchanged).
+/// None = sequence absent / unchanged.
 fn remove_keyword_sequence(value: &str, sequence: &[&str]) -> Option<String> {
     let tokens: Vec<&str> = value.split_whitespace().collect();
     let mut i = 0usize;
@@ -4212,7 +4053,6 @@ fn remove_keyword_sequence(value: &str, sequence: &[&str]) -> Option<String> {
     None
 }
 
-/// Mirrors `parseQualifiedName`.
 fn parse_qualified_name(value: &str) -> (String, String) {
     let mut value = value.trim();
     if let Some(first) = value.split_whitespace().next() {
@@ -4228,7 +4068,6 @@ fn parse_qualified_name(value: &str) -> (String, String) {
     )
 }
 
-/// Mirrors `parseParenthesizedIdentifier`.
 fn parse_parenthesized_identifier(value: &str, prefix: &str) -> String {
     parse_parenthesized_identifier_list(value, prefix)
         .into_iter()
@@ -4236,7 +4075,6 @@ fn parse_parenthesized_identifier(value: &str, prefix: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Mirrors `parseParenthesizedIdentifierList`.
 fn parse_parenthesized_identifier_list(value: &str, prefix: &str) -> Vec<String> {
     let mut value = value.trim();
     if !prefix.is_empty() {
@@ -4256,17 +4094,14 @@ fn parse_parenthesized_identifier_list(value: &str, prefix: &str) -> Vec<String>
         .collect()
 }
 
-/// Mirrors `cleanIdentifier`.
 fn clean_identifier(value: &str) -> &str {
     value.trim().trim_matches('"')
 }
 
-/// Mirrors `containsIdentifier`.
 fn contains_identifier(values: &[String], value: &str) -> bool {
     values.iter().any(|item| item.eq_ignore_ascii_case(value))
 }
 
-/// Mirrors `matchKeywordSequence`.
 fn match_keyword_sequence(sql: &str, index: usize, keywords: &[&str]) -> Option<usize> {
     let bytes = sql.as_bytes();
     if index > 0 && is_identifier_part(bytes[index - 1]) {
@@ -4295,14 +4130,12 @@ fn match_keyword_sequence(sql: &str, index: usize, keywords: &[&str]) -> Option<
     Some(next)
 }
 
-/// Mirrors `trimRightSpaces`.
 fn trim_right_spaces(value: &mut Vec<u8>) {
     while matches!(value.last(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
         value.pop();
     }
 }
 
-/// Mirrors `copySpaces`.
 fn copy_spaces(out: &mut Vec<u8>, value: &str, index: usize) -> usize {
     let bytes = value.as_bytes();
     let mut index = index;
@@ -4313,7 +4146,7 @@ fn copy_spaces(out: &mut Vec<u8>, value: &str, index: usize) -> usize {
     index
 }
 
-/// Mirrors `copyQuotedString` (scan-only variant; same termination rules).
+/// Scan-only variant of `copy_quoted_string`.
 fn skip_quoted_string(value: &str, start: usize) -> usize {
     let bytes = value.as_bytes();
     let mut i = start;
@@ -4334,14 +4167,13 @@ fn skip_quoted_string(value: &str, start: usize) -> usize {
     bytes.len()
 }
 
-/// Mirrors `copyQuotedString`.
 fn copy_quoted_string(out: &mut Vec<u8>, value: &str, start: usize) -> usize {
     let next = skip_quoted_string(value, start);
     out.extend_from_slice(&value.as_bytes()[start..next]);
     next
 }
 
-/// Mirrors `copyQuotedIdentifier` (scan-only variant).
+/// Scan-only variant of `copy_quoted_identifier`.
 fn skip_quoted_identifier(value: &str, start: usize) -> usize {
     let bytes = value.as_bytes();
     let mut i = start;
@@ -4362,14 +4194,12 @@ fn skip_quoted_identifier(value: &str, start: usize) -> usize {
     bytes.len()
 }
 
-/// Mirrors `copyQuotedIdentifier`.
 fn copy_quoted_identifier(out: &mut Vec<u8>, value: &str, start: usize) -> usize {
     let next = skip_quoted_identifier(value, start);
     out.extend_from_slice(&value.as_bytes()[start..next]);
     next
 }
 
-/// Mirrors `skipSpaces`.
 fn skip_spaces(value: &str, index: usize) -> usize {
     let bytes = value.as_bytes();
     let mut index = index;
@@ -4379,17 +4209,15 @@ fn skip_spaces(value: &str, index: usize) -> usize {
     index
 }
 
-/// Mirrors `isIdentifierStart`.
 fn is_identifier_start(ch: u8) -> bool {
     ch.is_ascii_alphabetic() || ch == b'_'
 }
 
-/// Mirrors `isIdentifierPart`.
 fn is_identifier_part(ch: u8) -> bool {
     is_identifier_start(ch) || ch.is_ascii_digit() || ch == b'$'
 }
 
-/// ASCII case-insensitive prefix check (legacy: `strings.HasPrefix(strings.ToLower(s), prefix)`).
+/// ASCII case-insensitive prefix check.
 fn has_prefix_fold(value: &str, prefix: &str) -> bool {
     let bytes = value.as_bytes();
     let prefix_bytes = prefix.as_bytes();

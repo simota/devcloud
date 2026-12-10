@@ -1,11 +1,10 @@
 //! Core DynamoDB data model — the persisted, byte-compatible shapes.
 //!
-//! Field declaration order and `omitempty` semantics mirror the legacy structs in
-//! `internal/services/dynamodb/types.rs`. serde emits struct fields in
-//! declaration order and `BTreeMap` keys sorted, matching legacy `encoding/json`;
-//! the `skip_serializing_if` predicates here reproduce legacy `omitempty`. Generic
-//! attribute values use `serde_json::Value` (sorted-key object), matching legacy
-//! `map[string]any`.
+//! Field declaration order and the omit-when-empty rules are part of the on-disk
+//! and wire format that existing data and clients depend on. serde emits struct
+//! fields in declaration order and `BTreeMap` keys sorted; the
+//! `skip_serializing_if` predicates decide which empty fields are omitted. Generic
+//! attribute values use `serde_json::Value` (sorted-key object).
 
 use std::collections::BTreeMap;
 
@@ -13,11 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A single DynamoDB attribute value, e.g. `{"S": "x"}`, `{"N": "1"}`,
-/// `{"M": {...}}`. legacy models this as `map[string]any`.
+/// `{"M": {...}}`.
 pub type AttributeValue = Value;
 
-/// An item: attribute name -> attribute value. legacy: `map[string]attributeValue`,
-/// marshaled with sorted keys, so a BTreeMap matches.
+/// An item: attribute name -> attribute value, serialized with sorted keys.
 pub type Item = BTreeMap<String, AttributeValue>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -260,7 +258,7 @@ pub struct BackupDescription {
     pub source_table_details: SourceTableDetails,
 }
 
-/// A resource tag (`Key`/`Value`), mirroring legacy `tag`.
+/// A resource tag (`Key`/`Value`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tag {
     #[serde(rename = "Key")]
@@ -269,7 +267,7 @@ pub struct Tag {
     pub value: String,
 }
 
-/// A `ListBackups` summary entry, mirroring legacy `backupSummary` field order.
+/// A `ListBackups` summary entry; field order is part of the wire format.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BackupSummary {
     #[serde(rename = "BackupArn")]
@@ -290,9 +288,9 @@ pub struct BackupSummary {
     pub table_name: String,
 }
 
-/// The `dynamodb` image of a stream record. Field declaration order and
-/// `omitempty` mirror legacy `streamRecordImage`. `New`/`OldImage` are dropped when
-/// empty; the other fields always serialize.
+/// The `dynamodb` image of a stream record. Field declaration order is part of
+/// the persisted format. `New`/`OldImage` are dropped when empty; the other
+/// fields always serialize.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StreamRecordImage {
     #[serde(rename = "ApproximateCreationDateTime")]
@@ -312,7 +310,7 @@ pub struct StreamRecordImage {
 }
 
 /// A single stream record. Field declaration order and the lowercase JSON keys
-/// mirror legacy `streamRecord`.
+/// are part of the persisted format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamRecord {
     #[serde(rename = "eventID")]

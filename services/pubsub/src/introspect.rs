@@ -1,4 +1,4 @@
-//! Read-only introspection API, ported from `internal/services/pubsub/introspect.rs`.
+//! Read-only introspection API.
 //!
 //! CONVENTION (reused verbatim across every service):
 //!   - All introspection routes live under the `/_introspect/` prefix and are

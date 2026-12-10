@@ -1,10 +1,10 @@
 //! Byte-exact round-trip parity for the SQS `state.json` schema.
 //!
-//! `state_oracle.json` is the literal output of the legacy `Server.persistLocked`
+//! `state_oracle.json` is a `state.json` written by an earlier devcloud version
 //! for a queue with one message (all message timestamp/zero fields exercised).
 //! Deserializing it through the Rust types and re-serializing must reproduce the
-//! legacy bytes exactly — proving field names, ordering, omitempty, and the
-//! zero-time representation all match.
+//! bytes exactly — proving field names, ordering, omit-when-empty rules, and the
+//! zero-time representation all stay compatible with existing data.
 
 use devcloud_sqs::PersistedState;
 
@@ -33,7 +33,7 @@ fn parsed_oracle_has_expected_shape() {
     assert_eq!(m.id, "m1");
     assert_eq!(m.body, "hello");
     assert_eq!(m.body_md5, "5d41402abc4b2a76b9719d911017c592");
-    // Unset message timestamps round-trip as the legacy zero time.
+    // Unset message timestamps round-trip as the zero time.
     assert_eq!(m.invisible_until, "0001-01-01T00:00:00Z");
     assert_eq!(m.first_receive_at, "0001-01-01T00:00:00Z");
     assert!(!m.deleted);

@@ -1,18 +1,17 @@
-//! The `/api/services` registry, replicating legacy `internal/dashboard/services.rs`.
+//! The `/api/services` registry.
 //!
-//! The legacy dashboard derives each service's status from an in-process `!= nil`
-//! pointer check. Out-of-process, the Rust dashboard derives it from whether the
-//! service's network base address is **configured** (non-empty) — the daemon
-//! seam sets a base only for enabled services, so "configured" is the
-//! out-of-process equivalent of "running". The JSON shape (field names + order +
-//! the service list order) is identical to the legacy response.
+//! Each service's status derives from whether its network base address is
+//! **configured** (non-empty) — a base is set only for enabled services, so
+//! "configured" means "running". The JSON shape (field names + order + the
+//! service list order) is fixed; the SPA and the committed dashboard goldens
+//! depend on it.
 
 use serde::Serialize;
 
 use crate::config::Config;
 use crate::http::{Request, Response};
 
-/// One service entry. Field names/`omitempty` match legacy `DashboardService`.
+/// One service entry. Field names and empty-field omission are part of the wire shape.
 #[derive(Serialize)]
 struct DashboardService {
     id: &'static str,
@@ -31,8 +30,7 @@ struct ServicesResponse {
     services: Vec<DashboardService>,
 }
 
-/// "running" when the service is reachable/configured, else "disabled" — the
-/// out-of-process analogue of legacy `objectServiceStatus(s.x != nil)`.
+/// "running" when the service is reachable/configured, else "disabled".
 fn status(configured: bool) -> &'static str {
     if configured {
         "running"
@@ -41,8 +39,7 @@ fn status(configured: bool) -> &'static str {
     }
 }
 
-/// Mail status: disabled when the daemon flagged it off, else running (it has no
-/// snapshot pointer in legacy either — `mailServiceStatus`).
+/// Mail status: disabled when flagged off, else running.
 fn mail_status(disabled: bool) -> &'static str {
     if disabled {
         "disabled"
@@ -202,7 +199,7 @@ fn build(c: &Config) -> Vec<DashboardService> {
 
 impl Config {
     /// Preserve configured display metadata independently of the enabled base,
-    /// while retaining the legacy base/default fallback for standalone callers.
+    /// while retaining the base/default fallback for standalone callers.
     pub(crate) fn sqs_endpoint_display(&self) -> String {
         if !self.sqs_endpoint.is_empty() {
             self.sqs_endpoint.clone()

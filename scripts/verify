@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""Run the checks affected by the current change and report a compact, versioned result.
+
+  scripts/verify                 checks for files changed vs HEAD (staged, unstaged, untracked)
+  scripts/verify --all           fmt + every crate's tests + repo rules
+  scripts/verify -p devcloud-s3  tests for the named package(s) (plus fmt)
+  scripts/verify --gate s3[:STAGE]   run scripts/s3-autoloop/verify.sh (default stage: full)
+  scripts/verify --status        does the last result still match the working tree?
+
+Output lists every check as PASS / FAIL / NOT RUN with the failing tests or compiler errors;
+the full log is kept under target/verify/ and its path is printed. Results are recorded in
+target/verify/ledger.json against a fingerprint of HEAD plus uncommitted changes, so a result
+is never reused after the tree changes. Exit status: 0 all run checks passed, 1 a check failed,
+2 nothing could be checked or the tool itself failed.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT_DIR = os.path.join(ROOT, "target", "verify")
+LEDGER = os.path.join(OUT_DIR, "ledger.json")
+SOURCE_RE = re.compile(r"(\.(rs|toml|ts|tsx|mjs|sh|py|proto)$|^Cargo\.lock$|^scripts/verify$)")
+MAX_FAIL_LINES = 40
+MAX_FAILURES_SHOWN = 8
+
+
+def git(*args, check=True):
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=check).stdout
+
+
+def changed_files():
+    out = git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+    files, entries, i = [], out.split("\0"), 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        status, path = entry[:2], entry[3:]
+        if status[0] in "RC":  # rename/copy: next entry is the source path
+            i += 1
+        files.append(path)
+    return sorted(set(files))
+
+
+def changed_lines():
+    """{path: set(line numbers)} of lines added or modified relative to HEAD (untracked files: all lines)."""
+    out, cur = {}, None
+    for line in git("diff", "-U0", "HEAD").splitlines():
+        if line.startswith("+++ "):
+            cur = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and cur:
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            start, count = int(m[1]), int(m[2] or 1)
+            out.setdefault(cur, set()).update(range(start, start + max(count, 1)))
+    for path in git("ls-files", "--others", "--exclude-standard").splitlines():
+        out[path] = range(1, 10**7)
+    return out
+
+
+def fingerprint():
+    h = hashlib.sha256()
+    h.update(git("rev-parse", "HEAD").encode())
+    h.update(subprocess.run(["git", "diff", "HEAD", "--binary"], cwd=ROOT, capture_output=True).stdout)
+    for path in git("ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+        if path and os.path.isfile(os.path.join(ROOT, path)):
+            h.update(path.encode())
+            with open(os.path.join(ROOT, path), "rb") as f:
+                h.update(f.read())
+    return h.hexdigest()[:16]
+
+
+def load_ledger():
+    try:
+        with open(LEDGER) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []
+
+
+def cargo_packages():
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout)
+    pkgs = {}
+    for p in meta["packages"]:
+        deps = {d["name"] for d in p["dependencies"] if d.get("path")}
+        pkgs[p["name"]] = (os.path.relpath(os.path.dirname(p["manifest_path"]), ROOT), deps)
+    return pkgs
+
+
+def affected_packages(files, pkgs):
+    direct = set()
+    for f in files:
+        if f in ("Cargo.toml", "Cargo.lock"):
+            return set(pkgs)
+        best = None
+        for name, (pdir, _) in pkgs.items():
+            if pdir != "." and (f == pdir or f.startswith(pdir + "/")):
+                if best is None or len(pdir) > len(pkgs[best][0]):
+                    best = name
+        if best:  # any file in a crate (sources, fixtures, include_str! inputs) can change its tests
+            direct.add(best)
+    result, frontier = set(direct), set(direct)
+    while frontier:  # add reverse dependents: their tests exercise the changed crate
+        frontier = {n for n, (_, deps) in pkgs.items() if deps & frontier and n not in result}
+        result |= frontier
+    return result
+
+
+def run_logged(name, cmd, log, cwd=ROOT, env=None):
+    start = time.time()
+    with open(log, "a") as f:
+        f.write(f"\n===== {name}: {' '.join(cmd)}\n")
+        f.flush()
+        proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", env=env)
+        f.write(proc.stdout)
+    return proc.returncode, proc.stdout, time.time() - start
+
+
+def summarize_cargo_test(output):
+    passed = failed = ignored = 0
+    for m in re.finditer(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", output, re.M):
+        passed, failed, ignored = passed + int(m[1]), failed + int(m[2]), ignored + int(m[3])
+    details = []
+    failing = re.findall(r"^test (\S+) \.\.\. FAILED$", output, re.M)
+    for name in failing[:MAX_FAILURES_SHOWN]:
+        block = re.search(r"^---- " + re.escape(name) + r" stdout ----\n(.*?)(?=^---- |^failures:$|\Z)",
+                          output, re.M | re.S)
+        lines = (block[1].strip().splitlines() if block else [])
+        details.append(f"FAILED {name}")
+        details += ["  " + l for l in lines[:MAX_FAIL_LINES]]
+        if len(lines) > MAX_FAIL_LINES:
+            details.append(f"  ... {len(lines) - MAX_FAIL_LINES} more lines in the log")
+    if len(failing) > MAX_FAILURES_SHOWN:
+        details.append(f"... and {len(failing) - MAX_FAILURES_SHOWN} more failing tests (see log)")
+    errors = compile_errors(output)
+    if errors and not failing:
+        details += errors
+    return f"{passed} passed, {failed} failed, {ignored} ignored", details
+
+
+def compile_errors(output):
+    blocks = re.findall(r"^(error(?:\[E\d+\])?: .*?)(?=^\s*$)", output, re.M | re.S)
+    out = []
+    for b in blocks[:MAX_FAILURES_SHOWN]:
+        out += b.strip().splitlines()[:12]
+    if len(blocks) > MAX_FAILURES_SHOWN:
+        out.append(f"... {len(blocks) - MAX_FAILURES_SHOWN} more errors (see log)")
+    return out
+
+
+def summarize_gate(output):
+    lines = output.splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        if lines[i].startswith("[FAIL]"):
+            out.append(lines[i])
+            j = i + 1
+            while j < len(lines) and lines[j].startswith(" ") and j - i <= MAX_FAIL_LINES:
+                out.append(lines[j])
+                j += 1
+            i = j
+        else:
+            i += 1
+    passes = sum(l.startswith("[PASS]") for l in lines)
+    fails = sum(l.startswith("[FAIL]") for l in lines)
+    skips = sum(l.startswith("[SKIP]") for l in lines)
+    return f"{passes} passed, {fails} failed, {skips} skipped", out
+
+
+def tail(output, n=25):
+    lines = output.strip().splitlines()
+    return (["..."] if len(lines) > n else []) + lines[-n:]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("-p", "--package", action="append", default=[])
+    ap.add_argument("--gate", action="append", default=[], metavar="SVC[:STAGE]")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--stop-hook", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args()
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    fp = fingerprint()
+    head = git("rev-parse", "--short", "HEAD").strip()
+    files = changed_files()
+
+    if args.stop_hook:
+        return stop_hook(fp, files)
+    if args.status:
+        last = next((r for r in reversed(load_ledger())), None)
+        if not last:
+            print("verify: no recorded result")
+            return 2
+        state = "CURRENT" if last["fingerprint"] == fp else "STALE (tree changed since)"
+        print(f"verify: last result {last['result']} for {last['scope']} at {last['time']} — {state}")
+        return 0 if state == "CURRENT" and last["result"] == "PASS" else 1
+
+    log = os.path.join(OUT_DIR, time.strftime("%Y%m%d-%H%M%S") + ".log")
+    checks = []  # (name, status, summary, details)
+
+    if args.gate:
+        scope = "gates " + ",".join(args.gate)
+        for spec in args.gate:
+            svc, _, stage = spec.partition(":")
+            script = os.path.join("scripts", f"{svc}-autoloop", "verify.sh")
+            if not os.path.isfile(os.path.join(ROOT, script)):
+                gates = sorted(d[:-9] for d in os.listdir(os.path.join(ROOT, "scripts")) if d.endswith("-autoloop"))
+                checks.append((f"gate {svc}", "ERROR", f"no {script}; gates: {' '.join(gates)}", []))
+                continue
+            env = dict(os.environ, VERIFY_STAGE=stage or "full")
+            code, out, secs = run_logged(f"gate {spec}", ["bash", script], log, env=env)
+            summary, details = summarize_gate(out)
+            if code and not details:
+                details = tail(out)
+            checks.append((f"gate {svc} stage={stage or 'full'}", "PASS" if code == 0 else "FAIL",
+                           f"{summary} ({secs:.0f}s)", details))
+    else:
+        pkgs = cargo_packages()
+        if args.all:
+            selected, why = set(pkgs), "all packages"
+        elif args.package:
+            unknown = [p for p in args.package if p not in pkgs]
+            if unknown:
+                print(f"verify: unknown package(s) {unknown}; packages: {' '.join(sorted(pkgs))}")
+                return 2
+            selected, why = set(args.package), "requested"
+        else:
+            selected = affected_packages(files, pkgs)
+            why = f"from {len(files)} changed file(s)"
+        scope = f"{len(selected)} package(s) {why}"
+
+        rust_changed = args.all or args.package or any(f.endswith(".rs") for f in files)
+        if rust_changed:
+            code, out, _ = run_logged("cargo fmt", ["cargo", "fmt", "--all", "--", "--check"], log)
+            diffs = sorted(set(re.findall(r"^Diff in (\S+?)(?: at line \d+)?:", out, re.M)))
+            checks.append(("cargo fmt --check", "PASS" if code == 0 else "FAIL",
+                           "clean" if code == 0 else f"{len(diffs)} file(s) need formatting: run `cargo fmt --all`",
+                           diffs[:20]))
+        else:
+            checks.append(("cargo fmt --check", "NOT RUN", "no .rs changes", []))
+
+        if selected:
+            cmd = ["cargo", "test", "--no-fail-fast"] + [a for p in sorted(selected) for a in ("-p", p)]
+            code, out, secs = run_logged("cargo test", cmd, log)
+            summary, details = summarize_cargo_test(out)
+            if code and not details:
+                details = tail(out)
+            checks.append((f"cargo test ({', '.join(sorted(selected)) if len(selected) <= 4 else str(len(selected)) + ' packages'})",
+                           "PASS" if code == 0 else "FAIL", f"{summary} ({secs:.0f}s)", details))
+        else:
+            checks.append(("cargo test", "NOT RUN", "no Rust package affected", []))
+
+        if args.all:  # CI runs clippy on every target; doc-comment edits can trip its doc lints
+            code, out, secs = run_logged("cargo clippy", ["cargo", "clippy", "--workspace", "--all-targets"], log)
+            warns = re.findall(r"^(?:warning|error)(?:\[\S+\])?: (.*)\n\s*--> ([^:\n]+):(\d+)", out, re.M)
+            touched = changed_lines()
+            mine = [f"{w[1]}:{w[2]}: {w[0]}" for w in warns if int(w[2]) in touched.get(w[1], ())]
+            checks.append(("cargo clippy --workspace --all-targets", "PASS" if code == 0 and not mine else "FAIL",
+                           f"{len(mine)} warning(s) on changed lines, {len(warns) - len(mine)} elsewhere (not counted; "
+                           f"CI does not deny warnings) ({secs:.0f}s)", mine[:20] or ([] if code == 0 else tail(out))))
+
+        web = [f for f in files if f.startswith("web/dashboard/")]
+        if args.all or web:
+            dash = os.path.join(ROOT, "web", "dashboard")
+            if not os.path.isdir(os.path.join(dash, "node_modules")):
+                checks.append(("dashboard typecheck/test", "NOT RUN", "web/dashboard/node_modules missing: run `npm ci` there", []))
+            else:
+                for name, cmd in (("dashboard typecheck", ["npm", "run", "--silent", "typecheck"]),
+                                  ("dashboard unit tests", ["npm", "test", "--silent"])):
+                    code, out, secs = run_logged(name, cmd, log, cwd=dash)
+                    checks.append((name, "PASS" if code == 0 else "FAIL", f"exit {code} ({secs:.0f}s)",
+                                   [] if code == 0 else tail(out)))
+                checks.append(("embedded dashboard bundle", "NOT RUN",
+                               "run `npm run build` in web/dashboard and commit services/dashboard/assets/react (CI diffs it)", []))
+
+        # Repository rules are fast (~1s): gate stages, tracked state, documented config keys, cited paths.
+        code, out, _ = run_logged("check-repo", ["bash", "scripts/check-repo.sh"], log)
+        checks.append(("repository rules (scripts/check-repo.sh)", "PASS" if code == 0 else "FAIL",
+                       "ok" if code == 0 else "violations", [l for l in out.splitlines() if not l.startswith("[PASS]")][:30]))
+
+    failed = [c for c in checks if c[1] in ("FAIL", "ERROR")]
+    ran = [c for c in checks if c[1] == "PASS"]
+    result = "FAIL" if failed else ("PASS" if ran else "NOTHING RUN")
+    print(f"verify: HEAD {head}{' + uncommitted changes' if files else ''} (tree {fp}); scope: {scope}")
+    for name, status, summary, details in checks:
+        print(f"[{status}] {name}: {summary}")
+        for d in details:
+            print(f"    {d}")
+    if os.path.exists(log):
+        print(f"full log: {os.path.relpath(log, ROOT)}")
+    print(f"RESULT: {result}" + (f" ({len(failed)} failing check(s))" if failed else ""))
+
+    ledger = load_ledger()[-49:]
+    ledger.append({"fingerprint": fp, "head": head, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "scope": scope,
+                   "packages": sorted(selected) if not args.gate else None,
+                   "result": result, "checks": [{"name": c[0], "status": c[1], "summary": c[2]} for c in checks],
+                   "log": os.path.relpath(log, ROOT) if os.path.exists(log) else None})
+    with open(LEDGER + ".tmp", "w") as f:
+        json.dump(ledger, f, indent=1)
+    os.replace(LEDGER + ".tmp", LEDGER)
+    return 1 if failed else (0 if ran else 2)
+
+
+def stop_hook(fp, files):
+    """Claude Code Stop hook: block finishing once if changed sources have no passing result."""
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        event = {}
+    if event.get("stop_hook_active"):
+        return 0
+    files = [f for f in files if not f.startswith("target/")]
+    pkgs = cargo_packages()
+    affected = affected_packages(files, pkgs)
+    dirs = [pkgs[n][0] + "/" for n in affected]
+    sources = [f for f in files if SOURCE_RE.search(f) or any(f.startswith(d) for d in dirs)]
+    if not sources:
+        return 0
+    # The latest run on this exact tree whose package set covers every affected package must have passed:
+    # a narrower run (or a gate run) does not count, and a later passing rerun of the same scope does.
+    covering = [r for r in load_ledger() if r["fingerprint"] == fp and r.get("packages") is not None
+                and affected <= set(r["packages"])]
+    if covering and covering[-1]["result"] == "PASS":
+        return 0
+    shown = ", ".join(sources[:5]) + (f" (+{len(sources) - 5} more)" if len(sources) > 5 else "")
+    print(json.dumps({"decision": "block", "reason":
+        f"Changed sources ({shown}) have no passing `scripts/verify` result for the current tree. "
+        "Run `scripts/verify` and fix what it reports; if a check cannot be run, say which one and why "
+        "instead of reporting the work as verified."}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as e:
+        print(f"verify: command failed: {' '.join(e.cmd)}\n{e.stderr or ''}", file=sys.stderr)
+        sys.exit(2)

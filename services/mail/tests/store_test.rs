@@ -1,7 +1,5 @@
-//! Parity port of `internal/storage/mailstore/store_test.rs`, plus byte-exact
-//! golden-oracle assertions captured from the legacy `FileStore` so the on-disk
-//! format stays interoperable with the legacy dashboard during the strangler-fig
-//! window.
+//! `FileStore` tests, plus byte-exact assertions on the on-disk format, which
+//! existing `.devcloud` mail data depends on.
 
 use std::sync::Arc;
 
@@ -65,8 +63,7 @@ fn file_store_list_returns_empty_slice_when_log_missing() {
     let list = store.list(ListMessagesInput::default()).expect("list");
     assert_eq!(list.messages.len(), 0);
 
-    // legacy TestFileStoreListReturnsEmptySliceWhenLogMissing requires the result
-    // to serialize `messages` as `[]`, never `null`.
+    // The result must serialize `messages` as `[]`, never `null`.
     let encoded = serde_json::to_string(&list).unwrap();
     assert!(
         encoded.contains(r#""messages":[]"#),
@@ -211,7 +208,7 @@ fn file_store_index_reflects_deletes_and_survives_restart() {
         .is_none());
 }
 
-// --- Byte-exact golden oracle (captured from the legacy FileStore) ---
+// --- Byte-exact on-disk format (existing data depends on it) ---
 
 #[test]
 fn file_store_jsonl_matches_legacy_byte_for_byte() {
@@ -221,7 +218,7 @@ fn file_store_jsonl_matches_legacy_byte_for_byte() {
         .append(msg, b"Subject: Hello\r\n\r\nBody")
         .expect("append");
 
-    // legacy golden line (note trailing newline appended by the encoder).
+    // Expected line (note the trailing newline).
     let want_line = concat!(
         r#"{"id":"msg_test","from":"a@example.com","to":["b@example.com"],"#,
         r#""subject":"Hello","#,
@@ -235,7 +232,7 @@ fn file_store_jsonl_matches_legacy_byte_for_byte() {
         "JSONL must match legacy encoding/json byte-for-byte"
     );
 
-    // Blob is sharded by the legacy content-addressed scheme: <a>/<b>/<id>.blob.
+    // Blob is sharded by the content-addressed scheme: <a>/<b>/<id>.blob.
     let want_blob = blob_dir
         .join("98")
         .join("7d")

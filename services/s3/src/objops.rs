@@ -1,6 +1,5 @@
 //! Object-operation helpers: input structs, metadata normalization (`clean*`),
-//! and the object-lock decision/derivation functions, ported from the legacy
-//! `store.rs` helpers.
+//! and the object-lock decision/derivation functions.
 
 use crate::model::{
     DefaultRetention, Object, ObjectLegalHold, ObjectLockConfiguration, ObjectRetention,
@@ -11,8 +10,8 @@ use crate::time_fmt::{
 };
 use std::collections::BTreeMap;
 
-/// Input to `FileBucketStore::put_object` (the legacy `PutObjectInput`, with the body
-/// already read into memory).
+/// Input to `FileBucketStore::put_object`, with the body already read into
+/// memory.
 #[derive(Debug, Default, Clone)]
 pub struct PutObjectInput {
     pub bucket: String,
@@ -29,8 +28,7 @@ pub struct PutObjectInput {
     pub legal_hold: ObjectLegalHold,
 }
 
-/// Input to `FileBucketStore::create_multipart_upload` (the legacy
-/// `CreateMultipartUploadInput`).
+/// Input to `FileBucketStore::create_multipart_upload`.
 #[derive(Debug, Default, Clone)]
 pub struct CreateMultipartUploadInput {
     pub bucket: String,
@@ -43,8 +41,7 @@ pub struct CreateMultipartUploadInput {
     pub encryption: ServerSideEncryption,
 }
 
-/// Input to `FileBucketStore::update_object_metadata` (the legacy
-/// `UpdateObjectMetadataInput`).
+/// Input to `FileBucketStore::update_object_metadata`.
 #[derive(Debug, Default, Clone)]
 pub struct UpdateObjectMetadataInput {
     pub bucket: String,
@@ -57,8 +54,8 @@ pub struct UpdateObjectMetadataInput {
     pub metadata: Option<BTreeMap<String, String>>,
 }
 
-/// Lowercases metadata keys; an empty map stays empty (the legacy `cleanMetadata`
-/// returns nil, which serializes the same as an empty map under `omitempty`).
+/// Lowercases metadata keys; an empty map stays empty (and is omitted when
+/// serialized).
 pub fn clean_metadata(metadata: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     metadata
         .iter()
@@ -90,7 +87,7 @@ pub fn clean_object_legal_hold(h: &ObjectLegalHold) -> ObjectLegalHold {
 }
 
 /// Whether object-lock state blocks deletion of `object` at `now`
-/// (RFC3339(/Nano) UTC). Mirrors the legacy `objectLockPreventsDelete`.
+/// (RFC3339(/Nano) UTC).
 pub fn object_lock_prevents_delete(object: &Object, now: &str, bypass_governance: bool) -> bool {
     if object.legal_hold.status == "ON" {
         return true;
@@ -108,8 +105,7 @@ pub fn object_lock_prevents_delete(object: &Object, now: &str, bypass_governance
 }
 
 /// Derives the default retention to stamp on a new object from a bucket's
-/// object-lock configuration. `now` is RFC3339(/Nano) UTC. Mirrors the legacy
-/// `defaultObjectRetention`.
+/// object-lock configuration. `now` is RFC3339(/Nano) UTC.
 pub fn default_object_retention(config: &ObjectLockConfiguration, now: &str) -> ObjectRetention {
     let default: &DefaultRetention = &config.rule.default_retention;
     if default.mode.is_empty() {
@@ -136,7 +132,7 @@ pub fn default_object_retention(config: &ObjectLockConfiguration, now: &str) -> 
 }
 
 /// The effective version ID of an object for version listings: the empty string
-/// maps to the literal `null`. Mirrors the legacy `objectVersionID`.
+/// maps to the literal `null`.
 pub fn object_version_id(object: &Object) -> String {
     if object.version_id.is_empty() {
         crate::model::NULL_VERSION_ID.to_string()

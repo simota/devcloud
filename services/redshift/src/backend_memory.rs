@@ -1,10 +1,9 @@
 //! Closure-backed in-memory `SqlBackend`.
 //!
-//! Parity: `internal/services/redshift/backend/memory/memory.rs` — the memory
-//! backend delegates execution and catalog snapshots to functions supplied by
-//! the server (which owns the actual memory SQL engine), tracks a closed flag,
-//! and provides pass-through transactions whose Commit/Rollback only flip a
-//! closed bit.
+//! The memory backend delegates execution and catalog snapshots to functions
+//! supplied by the server (which owns the actual memory SQL engine), tracks a
+//! closed flag, and provides pass-through transactions whose Commit/Rollback
+//! only flip a closed bit.
 
 use std::sync::{Arc, Mutex};
 
@@ -33,10 +32,9 @@ struct Inner {
 }
 
 impl MemoryBackend {
-    /// Mirrors `memory.New`; either function may be absent (legacy passes nil).
-    /// Transactions opened via `begin()` stay pass-through (no snapshot/restore
-    /// hooks); use [`MemoryBackend::with_transaction_hooks`] for real rollback
-    /// semantics.
+    /// Either function may be absent. Transactions opened via `begin()` stay
+    /// pass-through (no snapshot/restore hooks); use
+    /// [`MemoryBackend::with_transaction_hooks`] for real rollback semantics.
     pub fn new(exec: Option<Box<ExecFn>>, catalog: Option<Box<CatalogFn>>) -> MemoryBackend {
         MemoryBackend::with_transaction_hooks(exec, catalog, None, None)
     }

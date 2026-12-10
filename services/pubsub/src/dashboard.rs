@@ -1,14 +1,13 @@
 //! Dashboard snapshot shapes and read-only projections.
 //!
-//! Ports `internal/services/pubsub/dashboard.rs`: the in-memory `Snapshot` /
-//! `MessageSnapshot` structs the dashboard browses, plus the `Server::snapshot`
-//! / `Server::message_snapshot` projections that build them from the shared
-//! resource + delivery state. Field declaration order, JSON tags, and
-//! `omitempty` mirror the legacy structs so the encoded bodies are byte-identical
-//! (serde sorted keys = legacy map marshaling for the free-form sub-objects).
+//! The in-memory `Snapshot` / `MessageSnapshot` structs the dashboard browses, plus
+//! the `Server::snapshot` / `Server::message_snapshot` projections that build them
+//! from the shared resource + delivery state. Field declaration order, JSON names,
+//! and the omit-when-empty rules are the wire contract the dashboard depends on
+//! (free-form sub-objects serialize with sorted keys).
 //!
 //! These are read-only metadata views: message *payloads* are never included
-//! (only message ids and delivery bookkeeping), matching legacy.
+//! (only message ids and delivery bookkeeping).
 
 use std::collections::BTreeMap;
 
@@ -237,7 +236,7 @@ pub struct BillingUsageSnapshot {
     pub retained_message_bytes: usize,
 }
 
-/// `copyAnyMap` parity: `None` / empty object → `None`, else the object as-is.
+/// `None` / empty object → `None`, else the object as-is.
 fn copy_any_map(value: &Option<Value>) -> Option<Value> {
     match value {
         Some(Value::Object(map)) if !map.is_empty() => Some(Value::Object(map.clone())),
@@ -269,8 +268,8 @@ fn safe_push_config_snapshot(config: &Option<Value>) -> Option<Value> {
 }
 
 impl Server {
-    /// Builds the dashboard snapshot, mirroring `(*Server).Snapshot`. Runs the
-    /// same lease-expiry + retention cleanup the legacy method does, then projects
+    /// Builds the dashboard snapshot. Runs lease-expiry + retention cleanup first,
+    /// then projects
     /// topics (with subscription counts) and subscriptions (with delivery
     /// bookkeeping) in sorted-name order.
     pub fn snapshot(&mut self) -> Snapshot {
@@ -362,7 +361,6 @@ impl Server {
         }
     }
 
-    /// Mirrors `(*Server).deliverySnapshotLocked`.
     fn delivery_snapshot(
         &self,
         delivery: &crate::model::DeliveryRecord,
@@ -391,8 +389,7 @@ impl Server {
         }
     }
 
-    /// Builds the per-message delivery snapshot, mirroring
-    /// `(*Server).MessageSnapshot`. Returns `None` when the message is absent.
+    /// Builds the per-message delivery snapshot. Returns `None` when the message is absent.
     pub fn message_snapshot(&mut self, message_id: &str) -> Option<MessageSnapshot> {
         let (now_secs, _) = self.now_parts();
         self.cleanup_retained_messages(now_secs);

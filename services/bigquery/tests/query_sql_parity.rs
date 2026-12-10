@@ -1,14 +1,9 @@
-//! 1:1 port of `internal/services/bigquery/query_sql_test.rs`.
+//! SQL query engine tests.
 //!
-//! The legacy tests drive the `/queries` endpoint through `server.routes()`; the
-//! HTTP layer and the table/tabledata handlers arrive in parts 3–4, so these
-//! call `Server::create_query_job` with the exact arguments the legacy `queryRows`
+//! These call `Server::create_query_job` with the arguments the `/queries`
 //! handler passes (`maxResults` 0, `includeConfiguration` false, dry-run
-//! false, effective legacy SQL false) and seed the same fixtures through the
-//! storage layer that `createTableForTest`/`insertRowsForTest` produce over
-//! HTTP. Assertions compare the same response fields; cell values are
-//! compared as JSON values (the legacy tests decode the response body, so its
-//! `"2"` / `float64(31)` expectations are the decoded forms of the same JSON).
+//! false, effective legacy SQL false) and seed fixtures directly through the
+//! storage layer. Cell values are compared as JSON values.
 
 use std::collections::BTreeMap;
 
@@ -41,8 +36,7 @@ fn create_dataset_for_test(server: &Server, project_id: &str, dataset_id: &str) 
     );
 }
 
-/// legacy `createTableForTest` writes the table over HTTP; the table handlers are
-/// part 3, so the equivalent resource goes straight through the storage layer.
+/// Writes the table resource straight through the storage layer.
 fn create_table_for_test(server: &Server, project_id: &str, dataset_id: &str, table_id: &str) {
     let field = |name: &str, field_type: &str, mode: &str| TableFieldSchema {
         name: name.to_string(),
@@ -88,8 +82,7 @@ fn stored_row(insert_id: &str, values: &[(&str, &str)]) -> StoredRow {
     }
 }
 
-/// legacy `insertRowsForTest` (insertAll over HTTP) stores exactly these raw
-/// values in the streaming buffer.
+/// Stores exactly the raw values insertAll would write to the streaming buffer.
 fn insert_rows_for_test(server: &Server, project_id: &str, dataset_id: &str, table_id: &str) {
     server
         .append_rows(
@@ -120,9 +113,8 @@ fn insert_rows_for_test(server: &Server, project_id: &str, dataset_id: &str, tab
         .expect("insert rows");
 }
 
-/// The legacy tests POST `{"query": ..., "useLegacySql": false}` to `/queries`;
-/// the handler calls `createQueryJob(project, ref{}, config{Query}, 0, false,
-/// false, false)` and returns `job.Response`.
+/// Equivalent of POSTing `{"query": ..., "useLegacySql": false}` to
+/// `/queries`.
 fn run_query(server: &Server, query: &str) -> Result<QueryJobRecord, String> {
     server.create_query_job(
         "local-project",
@@ -139,7 +131,6 @@ fn run_query(server: &Server, query: &str) -> Result<QueryJobRecord, String> {
     )
 }
 
-// legacy: TestJobsQuerySupportsLimitOffset
 #[test]
 fn jobs_query_supports_limit_offset() {
     let dir = tempdir();
@@ -165,7 +156,6 @@ fn jobs_query_supports_limit_offset() {
     );
 }
 
-// legacy: TestJobsQuerySupportsOrderByDesc
 #[test]
 fn jobs_query_supports_order_by_desc() {
     let dir = tempdir();
@@ -196,7 +186,6 @@ fn jobs_query_supports_order_by_desc() {
     );
 }
 
-// legacy: TestJobsQuerySupportsWhereAndComparisons
 #[test]
 fn jobs_query_supports_where_and_comparisons() {
     let dir = tempdir();
@@ -222,7 +211,6 @@ fn jobs_query_supports_where_and_comparisons() {
     );
 }
 
-// legacy: TestJobsQuerySupportsOrWhere
 #[test]
 fn jobs_query_supports_or_where() {
     let dir = tempdir();
@@ -253,7 +241,6 @@ fn jobs_query_supports_or_where() {
     );
 }
 
-// legacy: TestJobsQuerySupportsNotWhere
 #[test]
 fn jobs_query_supports_not_where() {
     let dir = tempdir();
@@ -279,7 +266,6 @@ fn jobs_query_supports_not_where() {
     );
 }
 
-// legacy: TestJobsQueryRejectsMalformedNotWhereWithoutLeakingQueryText
 #[test]
 fn jobs_query_rejects_malformed_not_where_without_leaking_query_text() {
     let dir = tempdir();
@@ -298,7 +284,6 @@ fn jobs_query_rejects_malformed_not_where_without_leaking_query_text() {
     );
 }
 
-// legacy: TestJobsQueryRejectsMalformedOrWhereWithoutLeakingQueryText
 #[test]
 fn jobs_query_rejects_malformed_or_where_without_leaking_query_text() {
     let dir = tempdir();
@@ -317,7 +302,6 @@ fn jobs_query_rejects_malformed_or_where_without_leaking_query_text() {
     );
 }
 
-// legacy: TestJobsQuerySupportsCountAggregate
 #[test]
 fn jobs_query_supports_count_aggregate() {
     let dir = tempdir();
@@ -350,7 +334,6 @@ fn jobs_query_supports_count_aggregate() {
     );
 }
 
-// legacy: TestJobsQuerySupportsCountFieldAggregate
 #[test]
 fn jobs_query_supports_count_field_aggregate() {
     let dir = tempdir();
@@ -358,7 +341,6 @@ fn jobs_query_supports_count_field_aggregate() {
     create_dataset_for_test(&server, "local-project", "analytics");
     create_table_for_test(&server, "local-project", "analytics", "people");
     insert_rows_for_test(&server, "local-project", "analytics", "people");
-    // legacy inserts {"id":"3","name":"No Age","active":true} via insertAll.
     server
         .append_rows(
             "local-project",
@@ -388,7 +370,6 @@ fn jobs_query_supports_count_field_aggregate() {
     );
 }
 
-// legacy: TestJobsQuerySupportsNumericAggregates
 #[test]
 fn jobs_query_supports_numeric_aggregates() {
     let dir = tempdir();
@@ -397,9 +378,7 @@ fn jobs_query_supports_numeric_aggregates() {
     create_table_for_test(&server, "local-project", "analytics", "people");
     insert_rows_for_test(&server, "local-project", "analytics", "people");
 
-    // (name, selector, field_name, field_type, value). The legacy test decodes the
-    // HTTP body, so its "68"/float64(31) expectations are the decoded forms of
-    // the JSON string/number cells asserted here.
+    // (name, selector, field_name, field_type, value).
     let tests: [(&str, &str, &str, &str, serde_json::Value); 4] = [
         (
             "sum",
@@ -445,7 +424,6 @@ fn jobs_query_supports_numeric_aggregates() {
     }
 }
 
-// legacy: TestJobsQuerySupportsGroupedCountAggregate
 #[test]
 fn jobs_query_supports_grouped_count_aggregate() {
     let dir = tempdir();
@@ -453,7 +431,6 @@ fn jobs_query_supports_grouped_count_aggregate() {
     create_dataset_for_test(&server, "local-project", "analytics");
     create_table_for_test(&server, "local-project", "analytics", "people");
     insert_rows_for_test(&server, "local-project", "analytics", "people");
-    // legacy inserts {"id":"3","name":"Margaret","age":29,"active":false}.
     server
         .append_rows(
             "local-project",
@@ -500,7 +477,6 @@ fn jobs_query_supports_grouped_count_aggregate() {
     );
 }
 
-// legacy: TestJobsQuerySupportsGroupedOrderByDesc
 #[test]
 fn jobs_query_supports_grouped_order_by_desc() {
     let dir = tempdir();
@@ -547,7 +523,6 @@ fn jobs_query_supports_grouped_order_by_desc() {
     );
 }
 
-// legacy: TestJobsQueryRejectsGroupByFieldMismatch
 #[test]
 fn jobs_query_rejects_group_by_field_mismatch() {
     let dir = tempdir();
@@ -563,7 +538,7 @@ fn jobs_query_rejects_group_by_field_mismatch() {
     assert_eq!(err, "GROUP BY field must be selected");
 }
 
-// --- multi-aggregate SELECT lists (devcloud extension beyond the legacy port) --
+// --- multi-aggregate SELECT lists ------------------------------------------
 
 const ACCESS_LOG_VALIDATION_QUERY: &str = "SELECT COUNT(*) AS c, COUNT(DISTINCT registration_id) AS d, COUNTIF(access_time IS NULL) AS n, MIN(access_time) AS mi, MAX(access_time) AS ma, MIN(load_date) AS ld, MAX(load_date) AS lx FROM `local-project.analytics.access_log`";
 

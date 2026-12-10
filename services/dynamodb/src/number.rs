@@ -1,16 +1,14 @@
-//! Decimal number handling matching legacy `math/big.Rat` usage in the DynamoDB
-//! service (validation, comparison, and the `ADD`/arithmetic update operators).
+//! Exact decimal number handling for the DynamoDB service (validation,
+//! comparison, and the `ADD`/arithmetic update operators).
 //!
-//! DynamoDB `N` values are decimal strings. legacy parses them with
-//! `big.Rat.SetString` and formats sums via `FloatString` with a lexical
-//! precision (`decimalPlaces`) and trailing-zero trimming. We reproduce that with
-//! a sign + decimal-digit-coefficient + scale representation, so arithmetic is
-//! exact and formatting matches byte-for-byte.
+//! DynamoDB `N` values are decimal strings. Sums are formatted with a lexical
+//! precision (the input's decimal places) and trailing-zero trimming, using a
+//! sign + decimal-digit-coefficient + scale representation, so arithmetic is
+//! exact and the formatted output stays byte-for-byte stable for clients.
 //!
 //! Supported syntax: optional sign, integer/fraction digits, optional `e`/`E`
-//! exponent (the realistic subset DynamoDB clients send). legacy `big.Rat` also
-//! accepts `a/b` fractions and `0x`/`0b` prefixes; those are a documented gap
-//! (no DynamoDB SDK emits them).
+//! exponent (the realistic subset DynamoDB clients send). `a/b` fractions and
+//! `0x`/`0b` prefixes are not accepted (no DynamoDB SDK emits them).
 
 use std::cmp::Ordering;
 
@@ -62,8 +60,8 @@ impl Decimal {
             .all(|b| b == b'0')
     }
 
-    /// The integer rendering (`big.Rat.Num().String()` for integral values):
-    /// drops the `scale` fractional digits and applies the sign.
+    /// The integer rendering for integral values: drops the `scale` fractional digits
+    /// and applies the sign.
     fn integer_string(&self) -> String {
         let int_digits = if (self.coeff.len() as u32) <= self.scale {
             "0".to_string()
@@ -77,8 +75,8 @@ impl Decimal {
         }
     }
 
-    /// `big.Rat.FloatString(precision)` then legacy trailing `0`/`.` trimming, as
-    /// used by `addNumberStrings`/`negateNumberAttribute`.
+    /// Fixed-point rendering at `precision` digits, then trailing `0`/`.`
+    /// trimming, as used by [`add_number_strings`]/[`negate_number_string`].
     fn float_string_trimmed(&self, precision: u32) -> String {
         let (rounded, neg) = self.round_to(precision);
         // `rounded` is the coefficient at scale `precision`.
@@ -94,7 +92,7 @@ impl Decimal {
         } else {
             format!("{int_part}.{frac_part}")
         };
-        // Trim trailing zeros, then a dangling dot (legacy TrimRight chain).
+        // Trim trailing zeros, then a dangling dot.
         if out.contains('.') {
             while out.ends_with('0') {
                 out.pop();
@@ -143,8 +141,8 @@ impl Decimal {
     }
 }
 
-/// Parses a legacy-`big.Rat` decimal/exponent string. Returns `None` on anything
-/// outside the supported subset (which legacy broader parser might still accept).
+/// Parses a decimal/exponent string. Returns `None` on anything outside the
+/// supported subset.
 pub fn parse(s: &str) -> Option<Decimal> {
     let s = s.trim();
     if s.is_empty() {
@@ -222,12 +220,12 @@ pub fn parse(s: &str) -> Option<Decimal> {
     })
 }
 
-/// True when `s` is a valid number per [`parse`] (the `big.Rat.SetString` subset).
+/// True when `s` is a valid number per [`parse`].
 pub fn is_valid_number(s: &str) -> bool {
     parse(s).is_some()
 }
 
-/// Compares two decimal values; mirrors `big.Rat.Cmp`.
+/// Compares two decimal values numerically.
 pub fn compare(a: &Decimal, b: &Decimal) -> Ordering {
     if a.is_zero() && b.is_zero() {
         return Ordering::Equal;
@@ -246,8 +244,7 @@ pub fn compare(a: &Decimal, b: &Decimal) -> Ordering {
     }
 }
 
-/// Compares two number strings. Mirrors the `N` branch of
-/// `compareAttributeValues`: if both parse, compare numerically; otherwise fall
+/// Compares two number strings: if both parse, compare numerically; otherwise fall
 /// back to byte comparison of the raw strings.
 pub fn compare_number_strings(left: &str, right: &str) -> Ordering {
     match (parse(left), parse(right)) {
@@ -256,8 +253,7 @@ pub fn compare_number_strings(left: &str, right: &str) -> Ordering {
     }
 }
 
-/// Lexical decimal places of a raw number string (digits after `.`), mirroring
-/// `decimalPlaces`.
+/// Lexical decimal places of a raw number string (digits after `.`).
 fn decimal_places(value: &str) -> u32 {
     match value.find('.') {
         Some(i) => (value.len() - i - 1) as u32,
@@ -301,8 +297,8 @@ fn add(a: &Decimal, b: &Decimal) -> Decimal {
     }
 }
 
-/// `addNumberStrings`: parses both, adds, and formats the way legacy does (integer →
-/// `Num().String()`; otherwise `FloatString(max lexical places, ≥1)` trimmed).
+/// Parses both, adds, and formats the sum (integer rendering when integral;
+/// otherwise fixed-point at max(lexical places, 1), trimmed).
 pub fn add_number_strings(left: &str, right: &str) -> Result<String, String> {
     let a = parse(left).ok_or_else(|| format!("invalid number \"{left}\""))?;
     let b = parse(right).ok_or_else(|| format!("invalid number \"{right}\""))?;
@@ -313,8 +309,8 @@ pub fn add_number_strings(left: &str, right: &str) -> Result<String, String> {
     ))
 }
 
-/// `negateNumberAttribute`: negates and formats like legacy (integer →
-/// `Num().String()`; otherwise `FloatString(lexical places, ≥1)` trimmed).
+/// Negates and formats the value (integer rendering when integral; otherwise
+/// fixed-point at max(lexical places, 1), trimmed).
 pub fn negate_number_string(value: &str) -> Result<String, String> {
     let mut d = parse(value).ok_or_else(|| format!("invalid number \"{value}\""))?;
     if !d.is_zero() {

@@ -1,12 +1,11 @@
 //! AWS SigV4 verification for the DynamoDB service.
 //!
-//! Mirrors `internal/services/dynamodb/sigv4.rs` (`service = "dynamodb"`).
-//! Relaxed mode (default, used by all tooling/tests) accepts everything; strict
-//! mode performs a full canonical-request signature comparison; `signed-relaxed`
-//! only validates the Authorization header shape + payload hash. The signer is
-//! exposed so tests can sign and assert round-trip acceptance. SigV4a
-//! (`AWS4-ECDSA-P256-SHA256`) headers and their `aws-chunked` chunk signatures
-//! are verified too.
+//! Signing service name is `dynamodb`. Relaxed mode (default, used by all
+//! tooling/tests) accepts everything; strict mode performs a full canonical-request
+//! signature comparison; `signed-relaxed` only validates the Authorization header
+//! shape and payload hash. The signer is exposed so tests can sign and assert
+//! round-trip acceptance. SigV4a (`AWS4-ECDSA-P256-SHA256`) headers and their
+//! `aws-chunked` chunk signatures are verified too.
 
 use devcloud_sigv4a::{ChunkChain, SigningKey};
 use hmac::{Hmac, Mac};
@@ -83,8 +82,7 @@ impl Credentials<'_> {
     }
 }
 
-/// Verifies the request signature per the configured auth mode. Mirrors
-/// `verifySignature`.
+/// Verifies the request signature per the configured auth mode.
 pub fn verify_signature(creds: &Credentials, req: &SignedRequest) -> Result<(), SignatureError> {
     verify_signature_for_service(creds, req, SERVICE)
 }
@@ -504,7 +502,7 @@ fn verify_streaming_chunks(
     Ok(())
 }
 
-/// Computes the expected request signature, mirroring `signatureForRequest`.
+/// Computes the expected request signature.
 pub fn signature_for_request(
     creds: &Credentials,
     req: &SignedRequest,

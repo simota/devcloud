@@ -1,16 +1,14 @@
 //! In-memory server state and the table-management operations.
 //!
-//! Mirrors `internal/services/dynamodb/{server,table_handlers,persistence}.rs`.
-//! This part lands table lifecycle (Create/Describe/Delete/Update/List) plus the
+//! Covers table lifecycle (Create/Describe/Delete/Update/List) plus the
 //! static Describe{Limits,Endpoints} operations and the GSI/LSI/stream
-//! description builders. Item operations, expressions, queries, and the HTTP
-//! layer arrive in later parts.
+//! description builders.
 //!
 //! Each operation returns `Result<serde_json::Value, ApiError>`; the dispatch
 //! layer renders the value (struct field order preserved, map keys sorted) and
 //! errors to the wire. Table descriptions are assembled as `serde_json::Value`
-//! built from the typed `model` structs so the success bodies match legacy
-//! `map[string]any{"TableDescription": description}` envelopes exactly.
+//! built from the typed `model` structs so the success bodies are sorted-key
+//! `{"TableDescription": description}` envelopes.
 
 use std::collections::BTreeMap;
 
@@ -53,14 +51,14 @@ use crate::validation::{
 };
 use crate::{time_util, wire_json};
 
-/// The encoded legacy-wire body for a successful operation (field order preserved,
+/// The encoded wire body for a successful operation (field order preserved,
 /// map keys sorted, HTML-escaped, trailing newline).
 pub type OpResult = Result<Vec<u8>, ApiError>;
 
 const DEFAULT_REGION: &str = "us-east-1";
 const ACCOUNT_ID: &str = "000000000000";
 
-/// Configuration mirroring the table-management subset of legacy `Config`.
+/// Table-management configuration.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub addr: String,
@@ -91,7 +89,7 @@ impl Config {
     }
 }
 
-/// In-memory state for a single table. Mirrors legacy `tableState`.
+/// In-memory state for a single table.
 #[derive(Clone, Debug)]
 pub struct TableState {
     pub description: TableDescription,
@@ -319,7 +317,7 @@ impl Server {
     }
 
     /// Appends a stream record for a write to the named table, if the table's
-    /// stream is enabled. Mirrors `appendStreamRecordLocked`.
+    /// stream is enabled.
     fn append_stream_record(
         &mut self,
         table: &str,
@@ -410,7 +408,7 @@ impl Server {
         Ok(())
     }
 
-    /// Writes `state.json` byte-compatibly with legacy `persistLocked`.
+    /// Writes `state.json` in the byte layout existing data directories depend on.
     ///
     /// Only tables in `dirty_tables` (or missing from `table_cache`, e.g.
     /// right after `load()`) are re-encoded; every other table reuses its
@@ -754,7 +752,7 @@ impl Server {
         let previous = self.tables[&request.table_name].description.clone();
 
         // Apply mutations to a working copy, then validate GSI updates before
-        // committing — mirroring legacy rollback-on-error behavior.
+        // committing, so an error leaves the table unchanged.
         let mut description = previous.clone();
         if !request.billing_mode.is_empty() {
             description.billing_mode_summary = Some(BillingModeSummary {
@@ -839,8 +837,7 @@ impl Server {
         }
     }
 
-    /// Validates attribute values and the encoded item size. Mirrors
-    /// `validateItemSize`.
+    /// Validates attribute values and the encoded item size.
     fn validate_item_size(&self, value: &Item) -> Result<(), String> {
         validate_item_attribute_values(value)?;
         let encoded = crate::wire_json::marshal(value);
@@ -1790,8 +1787,7 @@ impl Server {
     }
 
     /// Applies validated writes and persists, rolling back item state on a
-    /// persistence failure. Mirrors the apply/persist/restore tail shared by
-    /// BatchWriteItem and TransactWriteItems.
+    /// persistence failure. Shared by BatchWriteItem and TransactWriteItems.
     fn apply_planned_writes(&mut self, plan: &[PlannedWrite]) -> Result<(), ApiError> {
         // Back up affected items for rollback.
         let mut backups: Vec<(String, String, Option<Item>)> = Vec::new();
@@ -2458,8 +2454,7 @@ impl Server {
     }
 
     /// Removes expired TTL items across all tables and persists if anything
-    /// changed. Mirrors `expireTTLItems` (called before each operation by the
-    /// HTTP layer). `now_unix` is the comparison time.
+    /// changed (called before each operation by the HTTP layer). `now_unix` is the comparison time.
     pub fn expire_ttl_items(&mut self, now_unix: i64) -> Result<(), ApiError> {
         let mut changed_tables: Vec<(String, Vec<String>)> = Vec::new();
         let mut new_hints: Vec<(String, TtlHint)> = Vec::new();
@@ -2937,7 +2932,7 @@ impl Server {
         };
         self.authorize_table_op(name, "dynamodb:ListTagsOfResource", |_, _| {})?;
         let state = &self.tables[name];
-        // BTreeMap iteration is already key-sorted, matching legacy explicit sort.
+        // BTreeMap iteration is already key-sorted.
         let tags: Vec<Tag> = state
             .tags
             .iter()
@@ -3882,7 +3877,7 @@ impl Server {
             label = time_util::stream_label(self.now_millis());
         }
         description.latest_stream_label = label.clone();
-        // legacy: `description.TableArn + "/stream/" + label`, with a fallback for an
+        // The stream ARN is `<TableArn>/stream/<label>`, with a fallback for an
         // empty TableArn. Our TableArn is always populated, but reproduce the
         // fallback path for exactness.
         let mut arn = format!("{}/stream/{label}", description.table_arn);
@@ -3902,7 +3897,7 @@ impl Server {
 }
 
 /// Mirrors [`crate::persistence::PersistedTable`]'s shape, field order, and
-/// `omitempty` rules exactly, but borrows `items` / `stream_records` instead
+/// omit-when-empty rules exactly, but borrows `items` / `stream_records` instead
 /// of cloning them — encoding a dirty table costs one pass over data it
 /// already owns, not a clone followed by a pass.
 #[derive(serde::Serialize)]
@@ -4003,7 +3998,7 @@ fn billing_mode(value: &str) -> String {
     }
 }
 
-/// `strings.ToUpper(defaultString(value, "NONE"))` — empty becomes "NONE".
+/// Uppercases `value`; empty becomes "NONE".
 fn upper_or_none(value: &str) -> String {
     if value.is_empty() {
         "NONE".to_string()
@@ -4012,13 +4007,12 @@ fn upper_or_none(value: &str) -> String {
     }
 }
 
-/// Mirrors `validReturnConsumedCapacity` (empty allowed; case-insensitive).
+/// Validates `ReturnConsumedCapacity` (empty allowed; case-insensitive).
 fn valid_return_consumed_capacity(value: &str) -> bool {
     matches!(upper_or_none(value).as_str(), "NONE" | "TOTAL" | "INDEXES")
 }
 
-/// Attributes that are new or changed from old to new, mirroring
-/// `updatedAttributes` (used by `ReturnValues=UPDATED_NEW`).
+/// Attributes that are new or changed from old to new (used by `ReturnValues=UPDATED_NEW`).
 fn updated_attributes(old: &Item, new: &Item) -> Item {
     let mut result = Item::new();
     for (name, new_attr) in new {
@@ -4032,8 +4026,7 @@ fn updated_attributes(old: &Item, new: &Item) -> Item {
     result
 }
 
-/// Old values of attributes that were changed or removed, mirroring
-/// `updatedOldAttributes` (used by `ReturnValues=UPDATED_OLD`).
+/// Old values of attributes that were changed or removed (used by `ReturnValues=UPDATED_OLD`).
 fn updated_old_attributes(old: &Item, new: &Item) -> Item {
     let mut result = Item::new();
     for (name, old_attr) in old {
@@ -4047,9 +4040,8 @@ fn updated_old_attributes(old: &Item, new: &Item) -> Item {
     result
 }
 
-/// Adds the `ConsumedCapacity` field unless the mode is empty/NONE. Mirrors
-/// `addConsumedCapacity`: `CapacityUnits` is the JSON integer `1` (legacy writes
-/// `float64(1)`, which marshals as `1`).
+/// Adds the `ConsumedCapacity` field unless the mode is empty/NONE.
+/// `CapacityUnits` is the JSON integer `1`.
 fn add_consumed_capacity(response: &mut Map<String, Value>, table_name: &str, mode: &str) {
     if mode.is_empty() || mode.eq_ignore_ascii_case("NONE") {
         return;
@@ -4064,7 +4056,6 @@ fn add_consumed_capacity(response: &mut Map<String, Value>, table_name: &str, mo
 }
 
 /// Appends a per-table `ConsumedCapacity` entry unless mode is empty/NONE.
-/// Mirrors `appendBatchConsumedCapacity`.
 fn append_batch_consumed_capacity(values: &mut Vec<Value>, table_name: &str, mode: &str) {
     if mode.is_empty() || mode.eq_ignore_ascii_case("NONE") {
         return;
@@ -4086,8 +4077,7 @@ struct PlannedWrite {
     put: Option<Item>,
 }
 
-/// Counts the set operations on a transact-write item, mirroring
-/// `countTransactWriteOperations`.
+/// Counts the set operations on a transact-write item.
 fn count_transact_write_operations(item: &TransactWriteItem) -> usize {
     item.put.is_some() as usize
         + item.update.is_some() as usize
@@ -4095,13 +4085,13 @@ fn count_transact_write_operations(item: &TransactWriteItem) -> usize {
         + item.condition_check.is_some() as usize
 }
 
-/// The cancelled-transaction error legacy returns for any failed condition inside a
+/// The cancelled-transaction error returned for any failed condition inside a
 /// transact-write (`TransactionCanceledException` / "transaction cancelled").
 fn transaction_cancelled() -> ApiError {
     ApiError::new(400, "TransactionCanceledException", "transaction cancelled")
 }
 
-/// The TTL description for a table (DISABLED when unset). Mirrors `ttlDescription`.
+/// The TTL description for a table (DISABLED when unset).
 fn ttl_description(description: &TableDescription) -> TimeToLiveDescription {
     match &description.time_to_live_description {
         Some(d) => d.clone(),
@@ -4113,7 +4103,7 @@ fn ttl_description(description: &TableDescription) -> TimeToLiveDescription {
 }
 
 /// True when an item's TTL attribute (a UNIX-seconds number) is at or before
-/// `now_unix`. Mirrors `ttlItemExpired`.
+/// `now_unix`.
 /// The item's TTL value when it is a valid number (the only values TTL acts on).
 fn ttl_number<'a>(value: &'a Item, attribute_name: &str) -> Option<&'a str> {
     value
@@ -4133,8 +4123,7 @@ fn ttl_item_expired(value: &Item, attribute_name: &str, now_unix: i64) -> bool {
         != std::cmp::Ordering::Greater
 }
 
-/// The default/active continuous-backups description for a table. Mirrors
-/// `continuousBackupsDescriptionForState`.
+/// The default/active continuous-backups description for a table.
 fn continuous_backups_for_state(
     value: Option<&ContinuousBackupsDescription>,
 ) -> ContinuousBackupsDescription {
@@ -4149,8 +4138,7 @@ fn continuous_backups_for_state(
     }
 }
 
-/// Builds a backup description for a table snapshot. Mirrors
-/// `backupDescriptionForTable`.
+/// Builds a backup description for a table snapshot.
 fn backup_description_for_table(
     description: &TableDescription,
     backup_name: &str,
@@ -4188,7 +4176,7 @@ fn backup_description_for_table(
     }
 }
 
-/// Builds a `ListBackups` summary, mirroring `backupSummaryForDescription`.
+/// Builds a `ListBackups` summary.
 fn backup_summary_for_description(description: &BackupDescription) -> BackupSummary {
     BackupSummary {
         backup_arn: description.backup_details.backup_arn.clone(),
@@ -4202,7 +4190,7 @@ fn backup_summary_for_description(description: &BackupDescription) -> BackupSumm
     }
 }
 
-/// SHA-256 hex of the policy string, mirroring `resourcePolicyRevision`.
+/// SHA-256 hex of the policy string.
 fn resource_policy_revision(policy: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -4219,8 +4207,7 @@ fn stream_enabled(description: &TableDescription) -> bool {
         .unwrap_or(false)
 }
 
-/// Builds the `StreamDescription` for a table, mirroring
-/// `streamDescriptionForTable` (one fixed shard `shardId-000000000000`).
+/// Builds the `StreamDescription` for a table (one fixed shard `shardId-000000000000`).
 fn stream_description_for_table(description: &TableDescription) -> StreamDescription {
     let stream_view_type = description
         .stream_specification
@@ -4464,8 +4451,7 @@ fn adjust_index_item_counts(state: &mut TableState, old: Option<&Item>, new: Opt
     }
 }
 
-/// Recomputes per-index `ItemCount` from the table's items. Mirrors
-/// `updateIndexItemCounts`.
+/// Recomputes per-index `ItemCount` from the table's items.
 pub(crate) fn update_index_item_counts(state: &mut TableState) {
     // Called after bulk changes (load, rollbacks): the TTL bound may no
     // longer cover every item.

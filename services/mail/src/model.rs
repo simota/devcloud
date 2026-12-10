@@ -1,20 +1,15 @@
-//! Mirrors `internal/services/mail/model.rs`.
-//!
-//! Serialization is pinned to legacy `encoding/json` output so that, during the
-//! strangler-fig window, the legacy dashboard can read the same `messages.jsonl`
-//! the Rust store writes:
-//!   * field order follows the legacy struct declaration order;
-//!   * `omitempty` fields are skipped when empty (`skip_serializing_if`);
-//!   * `Headers` uses a `BTreeMap` so keys serialize in sorted order, matching
-//!     legacy map marshaling;
-//!   * timestamps are RFC 3339 UTC strings (the only form ever observed for the
-//!     legacy `time.Time` in this service — no time arithmetic is performed).
+//! Serialization is pinned byte-for-byte to the `messages.jsonl` layout that
+//! existing `.devcloud` data was written in, so existing stores keep loading:
+//!   * field order follows the struct declaration order;
+//!   * optional fields are skipped when empty (`skip_serializing_if`);
+//!   * `Headers` uses a `BTreeMap` so keys serialize in sorted order;
+//!   * timestamps are RFC 3339 UTC strings (no time arithmetic is performed).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-/// Attachment metadata. Mirrors legacy `Attachment`.
+/// Attachment metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub id: String,
@@ -26,8 +21,8 @@ pub struct Attachment {
     pub blob: String,
 }
 
-/// A stored mail message. Mirrors legacy `Message`. Field order and `omitempty`
-/// semantics match the legacy struct tags exactly.
+/// A stored mail message. Field order and empty-field omission are part of the
+/// on-disk format and must not change.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     #[serde(default)]
@@ -50,16 +45,16 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
     /// RFC 3339 UTC. The store guarantees this is set, so it is always present
-    /// in persisted records (matching legacy, which always emits `receivedAt`).
+    /// in persisted records.
     /// `skip_serializing_if` only guards the unreachable zero-value case so we
-    /// never emit JSON `null`, which legacy never produces.
+    /// never emit JSON `null`.
     #[serde(
         rename = "receivedAt",
         default,
         skip_serializing_if = "Option::is_none"
     )]
     pub received_at: Option<String>,
-    /// RFC 3339 UTC tombstone marker. Mirrors legacy `*time.Time` with `omitempty`.
+    /// RFC 3339 UTC tombstone marker; omitted when absent.
     #[serde(rename = "deletedAt", default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<String>,
     #[serde(
@@ -78,14 +73,14 @@ pub struct Message {
     pub helo: String,
 }
 
-/// SMTP envelope (reverse-path + forward-paths). Mirrors legacy `Envelope`.
+/// SMTP envelope (reverse-path + forward-paths).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Envelope {
     pub from: String,
     pub to: Vec<String>,
 }
 
-/// Pagination input for listing messages. Mirrors legacy `ListMessagesInput`.
+/// Pagination input for listing messages.
 #[derive(Clone, Debug, Default)]
 pub struct ListMessagesInput {
     pub limit: i32,
@@ -99,7 +94,7 @@ pub struct MessageEntry {
     pub received_at: Option<String>,
 }
 
-/// Result of listing messages. Mirrors legacy `ListMessagesResult`; `messages`
+/// Result of listing messages; `messages`
 /// always serializes as a JSON array (never `null`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ListMessagesResult {

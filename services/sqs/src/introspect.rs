@@ -1,5 +1,4 @@
-//! Read-only introspection API for SQS, mirroring
-//! `internal/services/sqs/{introspect,dashboard}.rs`.
+//! Read-only introspection API for SQS.
 //!
 //! CONVENTION (reused verbatim across every service):
 //!   * All introspection routes live under the `/_introspect/` prefix and are
@@ -7,19 +6,18 @@
 //!     (AWS Query/JSON action) dispatch.
 //!   * Methods are GET-only and read-only. No mutation endpoints here.
 //!   * Each response body is the exact JSON encoding of the same snapshot the
-//!     dashboard already serializes in-process (no message body content beyond
-//!     what `dashboard.rs` already exposes).
+//!     dashboard consumes (no message body content beyond what the dashboard
+//!     snapshot already exposes).
 //!   * A missing resource returns 404; an unsupported method returns 405.
 //!
 //! Responses are rendered through the same `JsonOutcome` the JSON action path
-//! uses, so the socket layer emits the bytes `writeJSON` / `writeJSONError`
-//! would (`application/x-amz-json-1.0`, `x-amzn-RequestId: devcloud-sqs`).
+//! uses, so the socket layer emits the same headers
+//! (`application/x-amz-json-1.0`, `x-amzn-RequestId: devcloud-sqs`).
 //!
 //! Shapes are `#[derive(Serialize)]` structs (NOT `serde_json::Value`/`json!`,
-//! which sort object keys): serde emits STRUCT fields in declaration order,
-//! matching legacy `encoding/json`, while the nested `BTreeMap`s sort their keys
-//! the same way legacy sorts map keys. Each `#[serde(rename)]` + `skip_serializing_if`
-//! reproduces the corresponding legacy json tag (`omitempty`).
+//! which sort object keys): serde emits STRUCT fields in declaration order, while
+//! the nested `BTreeMap`s sort their keys. Field names, order, and the
+//! omit-when-empty rules are the wire contract the dashboard depends on.
 
 use std::collections::BTreeMap;
 
@@ -35,8 +33,8 @@ pub const INTROSPECT_PREFIX: &str = "/_introspect/";
 /// A rendered introspection response. The body is serialized to bytes HERE (not
 /// carried as a `serde_json::Value`) so the snapshot structs keep their field
 /// declaration order: `serde_json::to_value` would route through
-/// `Value::Object` which — with `preserve_order` off — sorts keys, diverging
-/// from legacy `encoding/json` struct field order.
+/// `Value::Object` which — with `preserve_order` off — sorts keys, losing the
+/// struct field order.
 pub struct IntrospectOutcome {
     pub status: u16,
     pub body: Vec<u8>,
@@ -55,7 +53,7 @@ pub fn is_introspect_path(path: &str) -> bool {
 ///   GET /_introspect/queues/{name}        -> QueueDetailSnapshot(name)
 ///   GET /_introspect/queues/{name}/dlq    -> DeadLetterSnapshot(name)
 ///
-/// Mirrors `handleIntrospect`: non-GET → 405 (Allow: GET), unknown subpath → 404.
+/// Non-GET → 405 (Allow: GET), unknown subpath → 404.
 pub fn handle_introspect(server: &Server, method: &str, path: &str) -> IntrospectOutcome {
     if method != "GET" {
         return error_outcome(
@@ -112,9 +110,8 @@ fn ok_struct<T: Serialize>(value: &T) -> IntrospectOutcome {
     }
 }
 
-/// Mirrors `writeJSONError`: `{"__type": code, "message": msg}`. The map's two
-/// keys sort the same in legacy and serde (`__type` < `message`). The 405 carries
-/// `Allow: GET`, matching `handleIntrospect`.
+/// `{"__type": code, "message": msg}` (keys sorted: `__type` < `message`). The
+/// 405 carries `Allow: GET`.
 fn error_outcome(status: u16, code: &str, message: &str) -> IntrospectOutcome {
     let body = BTreeMap::from([("__type", code), ("message", message)]);
     IntrospectOutcome {
@@ -124,7 +121,7 @@ fn error_outcome(status: u16, code: &str, message: &str) -> IntrospectOutcome {
     }
 }
 
-// --- snapshot DTOs (mirror dashboard.rs struct declaration order + json tags) ---
+// --- snapshot DTOs (field order and names are the wire contract) ---
 
 #[derive(Serialize)]
 struct Snapshot {
@@ -187,15 +184,13 @@ struct MessageSnapshot {
     sent_at: String,
     #[serde(rename = "availableAt")]
     available_at: String,
-    // legacy: `InvisibleUntil time.Time json:"invisibleUntil,omitempty"`. `omitempty`
-    // does NOT drop a (non-pointer) struct value, so the zero time string is
-    // always emitted — normalized below to the legacy zero time.
+    // Always emitted, even when unset: an unset value is normalized below to
+    // the zero time.
     #[serde(rename = "invisibleUntil")]
     invisible_until: String,
     #[serde(rename = "receiveCount")]
     receive_count: i64,
-    // legacy: `FirstReceiveAt *time.Time json:"firstReceiveAt,omitempty"` — a nil
-    // pointer when the source time is zero, so legacy drops it.
+    // Dropped when the source time is zero.
     #[serde(rename = "firstReceiveAt", skip_serializing_if = "Option::is_none")]
     first_receive_at: Option<String>,
     state: &'static str,
@@ -219,10 +214,10 @@ struct LeaseSnapshot {
     receipt_handle_present: bool,
 }
 
-// --- snapshot builders (mirror dashboard.rs) ---
+// --- snapshot builders ---
 
-/// Mirrors `Server.Snapshot`. Queues iterate in sorted order (`BTreeMap`
-/// matches legacy `sort.Strings(names)`); counts are computed read-only.
+/// Dashboard snapshot. Queues iterate in sorted order (`BTreeMap`); counts are
+/// computed read-only.
 fn snapshot(server: &Server) -> Snapshot {
     let now = crate::time_fmt::now_rfc3339();
     let queues = server
@@ -238,7 +233,6 @@ fn snapshot(server: &Server) -> Snapshot {
     }
 }
 
-/// Mirrors `queueSnapshotLocked`.
 fn queue_snapshot(queue: &QueueState, now: &str) -> QueueSnapshot {
     let mut visible = 0i64;
     let mut not_visible = 0i64;
@@ -271,7 +265,7 @@ fn queue_snapshot(queue: &QueueState, now: &str) -> QueueSnapshot {
     }
 }
 
-/// Mirrors `Server.QueueDetailSnapshot`. Returns `None` when the queue is absent.
+/// Returns `None` when the queue is absent.
 fn queue_detail_snapshot(server: &Server, name: &str) -> Option<QueueDetailSnapshot> {
     let queue = server.queues.get(name)?;
     let now = crate::time_fmt::now_rfc3339();
@@ -300,7 +294,6 @@ fn queue_detail_snapshot(server: &Server, name: &str) -> Option<QueueDetailSnaps
     })
 }
 
-/// Mirrors `Server.DeadLetterSnapshot`.
 fn dead_letter_snapshot(server: &Server, name: &str) -> Option<DeadLetterSnapshot> {
     let queue = server.queues.get(name)?;
     let now = crate::time_fmt::now_rfc3339();
@@ -316,8 +309,7 @@ fn dead_letter_snapshot(server: &Server, name: &str) -> Option<DeadLetterSnapsho
         }
     }
 
-    // BTreeMap iteration is already sorted by name, matching legacy
-    // sort.Strings(sourceNames).
+    // BTreeMap iteration is already sorted by name.
     let dead_letter_source_queues = server
         .queues
         .values()
@@ -335,7 +327,6 @@ fn dead_letter_snapshot(server: &Server, name: &str) -> Option<DeadLetterSnapsho
     })
 }
 
-/// Mirrors `messageSnapshotLocked`.
 fn message_snapshot(message: &MessageState, now: &str) -> MessageSnapshot {
     MessageSnapshot {
         message_id: message.id.clone(),
@@ -359,7 +350,6 @@ fn message_snapshot(message: &MessageState, now: &str) -> MessageSnapshot {
     }
 }
 
-/// Mirrors `messageStateName`.
 fn message_state_name(message: &MessageState, now: &str) -> &'static str {
     if message.deleted {
         "deleted"
@@ -374,8 +364,8 @@ fn message_state_name(message: &MessageState, now: &str) -> &'static str {
 
 // --- local helpers ---
 
-/// Mirrors `redrivePolicyFromQueue` (`queue_attributes.rs`): returns the policy
-/// only when valid (maxReceiveCount >= 1, non-empty target ARN).
+/// Returns the queue's redrive policy only when valid (maxReceiveCount >= 1,
+/// non-empty target ARN).
 fn redrive_policy_from_queue(queue: &QueueState) -> Option<crate::policy::RedrivePolicy> {
     let raw = queue.attributes.get("RedrivePolicy")?;
     if raw.is_empty() {
@@ -396,15 +386,15 @@ fn default_str<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-/// `true` when the timestamp is the legacy zero time or an unset (empty) string.
+/// `true` when the timestamp is the zero time or an unset (empty) string.
 fn is_zero_time(s: &str) -> bool {
     s.is_empty() || s == crate::model::ZERO_TIME
 }
 
-/// Normalizes an in-memory timestamp to its legacy `time.Time` JSON form: a zero or
-/// unset value serializes as the legacy zero time `0001-01-01T00:00:00Z` (an
-/// in-memory `String::default()` is `""`, which legacy never emits for a non-pointer
-/// `time.Time` field).
+/// Normalizes an in-memory timestamp to its wire form: a zero or unset value
+/// serializes as the zero time `0001-01-01T00:00:00Z` (an in-memory
+/// `String::default()` is `""`, which is never emitted for an always-present
+/// timestamp field).
 fn zero_time_normalized(s: &str) -> String {
     if s.is_empty() {
         crate::model::ZERO_TIME.to_string()

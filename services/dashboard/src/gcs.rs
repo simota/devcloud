@@ -1,9 +1,7 @@
-//! GCS dashboard handler — ports `internal/dashboard/gcs_handlers.rs`.
+//! GCS dashboard handler.
 //!
-//! The legacy dashboard held an in-process `s3svc.BucketStore` (shared with S3) and
-//! called typed store methods. This handler reaches the GCS service over the
-//! network instead, using three forwarding targets that match what the legacy
-//! handler did in-process:
+//! This handler reaches the GCS service over the network, using three
+//! forwarding targets:
 //!
 //!   READS  -> the read-only introspection API (added to the GCS service):
 //!             GET {gcs_base}/_introspect/uploads                          (sessions)
@@ -12,22 +10,20 @@
 //!             GET {gcs_base}/_introspect/buckets/{b}/objects[?prefix]     ({objects})
 //!             GET {gcs_base}/_introspect/buckets/{b}/objects/{name}       (ObjectSummary)
 //!
-//!   MUTATIONS -> the GCS JSON PROVIDER PROTOCOL (the legacy dashboard called the
-//!             store directly; the network equivalent is the real GCS JSON API):
+//!   MUTATIONS -> the GCS JSON PROVIDER PROTOCOL (the real GCS JSON API):
 //!               POST   /storage/v1/b                  (CreateBucket)
 //!               DELETE /storage/v1/b/{b}              (DeleteBucket)
 //!               DELETE /storage/v1/b/{b}/o/{name}     (DeleteObject)
 //!             The provider response is re-shaped back into the dashboard
 //!             envelope (e.g. CreateBucket -> 201 + gcsBucketSummary).
 //!
-//!   CONTROL -> one mutation has no provider-protocol equivalent (the legacy handler
-//!             used `os.RemoveAll` on the upload-session dir), so the GCS service
-//!             exposes it under `/_control/`:
+//!   CONTROL -> one mutation has no provider-protocol equivalent (removing an
+//!             upload-session dir), so the GCS service exposes it under `/_control/`:
 //!               DELETE /_control/uploads/{id}         (delete upload session)
 //!
-//! The `/api/gcs/*` response shapes are byte-identical to the legacy dashboard (the
-//! source of truth): introspection read bodies are already the dashboard's
-//! summary JSON, so reads relay them verbatim.
+//! The `/api/gcs/*` response shapes are fixed (the SPA and the committed
+//! dashboard goldens depend on them): introspection read bodies are already the
+//! dashboard's summary JSON, so reads relay them verbatim.
 
 use serde_json::Value;
 
@@ -35,7 +31,7 @@ use crate::config::Config;
 use crate::forward::{forward, ForwardError, ForwardRequest, ForwardResponse};
 use crate::http::{path_segment_decode, Request, Response};
 
-/// `GET /api/gcs/status` — config-only, mirrors `handleGCSStatus`.
+/// `GET /api/gcs/status` — config-only.
 pub async fn handle_status(config: &Config, req: &Request) -> Response {
     if req.method != "GET" {
         return Response::method_not_allowed("GET");
@@ -78,9 +74,7 @@ pub async fn handle_upload_sessions(config: &Config, req: &Request) -> Response 
 }
 
 /// `/api/gcs/uploads/{id}` — DELETE forwards to `/_control/uploads/{id}`.
-/// Mirrors `handleGCSUploadSession` (DELETE only; the legacy handler used
-/// `os.RemoveAll`, now an out-of-process control endpoint). On success the legacy
-/// handler returned 204 No Content.
+/// DELETE only. On success returns 204 No Content.
 pub async fn handle_upload_session(config: &Config, req: &Request) -> Response {
     if config.gcs_base.is_empty() {
         return Response::text_error(503, "gcs service is disabled");
@@ -108,7 +102,7 @@ pub async fn handle_upload_session(config: &Config, req: &Request) -> Response {
 }
 
 /// `/api/gcs/buckets` — GET lists buckets (introspect), POST creates a bucket
-/// (provider protocol). Mirrors `handleGCSBuckets`.
+/// (provider protocol).
 pub async fn handle_buckets(config: &Config, req: &Request) -> Response {
     if config.gcs_base.is_empty() {
         return Response::text_error(503, "gcs service is disabled");
@@ -125,14 +119,14 @@ pub async fn handle_buckets(config: &Config, req: &Request) -> Response {
 }
 
 /// `/api/gcs/buckets/...` — dispatches the bucket-detail, object-list,
-/// object-detail, and object-media-download routes. Mirrors `handleGCSBucket`.
+/// object-detail, and object-media-download routes.
 pub async fn handle_bucket(config: &Config, req: &Request) -> Response {
     if config.gcs_base.is_empty() {
         return Response::text_error(503, "gcs service is disabled");
     }
 
     // Parse off the ESCAPED path so percent-encoded bucket/object names
-    // round-trip, exactly like the legacy handler's `r.URL.EscapedPath()` parsing.
+    // round-trip.
     let rest = match req.raw_path.strip_prefix("/api/gcs/buckets/") {
         Some(r) => r,
         None => return Response::text_error(404, "404 page not found"),
@@ -213,7 +207,7 @@ async fn object_or_download(
     escaped_bucket: &str,
     object_path: &str,
 ) -> Response {
-    // `objects/{name}/download` -> media download (mirrors handleGCSObjectMediaDownload).
+    // `objects/{name}/download` -> media download.
     if let Some(escaped_name) = object_path.strip_suffix("/download") {
         if req.method != "GET" {
             return Response::method_not_allowed("GET");
@@ -299,8 +293,8 @@ async fn create_bucket(config: &Config, req: &Request) -> Response {
                 .and_then(Value::as_str)
                 .unwrap_or(name)
                 .to_string();
-            // bucketResource.timeCreated is RFC3339Nano; gcsBucketSummary.TimeCreated
-            // is a time.Time which serializes to RFC3339Nano too, so pass through.
+            // The provider's timeCreated is already RFC 3339 (nanosecond precision),
+            // the same form the dashboard summary uses, so pass through.
             let time_created = resource
                 .get("timeCreated")
                 .cloned()
@@ -421,11 +415,11 @@ fn no_content() -> Response {
 }
 
 fn relay(resp: ForwardResponse) -> Response {
-    // The legacy dashboard re-serializes every JSON API response with a bare
+    // The dashboard serves every JSON API response with a bare
     // `application/json` Content-Type, whereas upstream services emit
     // `application/json; charset=utf-8`. Normalize any JSON content-type to the
-    // bare form for byte-parity with the legacy dashboard; pass non-JSON (e.g. media
-    // downloads) through unchanged.
+    // bare form (clients and the dashboard goldens match it); pass non-JSON
+    // (e.g. media downloads) through unchanged.
     let content_type = {
         let ct = resp.header("content-type");
         if ct.is_empty() || ct.starts_with("application/json") {
@@ -437,14 +431,12 @@ fn relay(resp: ForwardResponse) -> Response {
     Response::new(resp.status, &content_type, resp.body)
 }
 
-/// Maps an unexpected provider error response to a 400 (the legacy dashboard
-/// surfaced store errors as http.StatusBadRequest with the error text).
+/// Maps an unexpected provider error response to a 400 with the error text.
 fn bad_request_from_provider(resp: ForwardResponse) -> Response {
     Response::text_error(400, &provider_error_message(&resp.body))
 }
 
-/// Maps a provider error on bucket delete to a 409 (the legacy handler used
-/// http.StatusConflict for delete errors).
+/// Maps a provider error on bucket delete to a 409.
 fn conflict_from_provider(resp: ForwardResponse) -> Response {
     Response::text_error(409, &provider_error_message(&resp.body))
 }
@@ -513,7 +505,7 @@ fn encode_query_value(s: &str) -> String {
 }
 
 /// Reads a single query parameter from a raw query string, decoding `+` and
-/// percent-escapes the same way the legacy dashboard's r.URL.Query().Get did.
+/// percent-escapes (standard query-string decoding).
 fn query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));

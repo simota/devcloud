@@ -1,7 +1,6 @@
-//! Part 6 parity: notification / replication / analytics / inventory persistence
-//! and inventory CSV report generation reproduce the legacy store's sidecar byte
-//! formats, CSV quoting, manifest, and listing behavior, against the oracles in
-//! `/tmp/s3_oracle_part6.txt`.
+//! Notification / replication / analytics / inventory persistence and
+//! inventory CSV report generation: pins the sidecar byte formats, CSV quoting,
+//! manifest, and listing behavior that existing data depends on.
 
 use devcloud_s3::model::*;
 use devcloud_s3::objops::PutObjectInput;

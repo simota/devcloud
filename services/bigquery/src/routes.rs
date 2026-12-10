@@ -1,10 +1,8 @@
-//! Routing, auth, and multipart upload decoding — port of
-//! `internal/services/bigquery/routes.rs` (`handle`, `authorize`, the path
-//! splitters) plus `insertUploadJob` from `job_handlers.rs`.
+//! Routing, auth, and multipart upload decoding.
 //!
-//! [`handle`] is the transport-independent equivalent of legacy
-//! `server.routes().ServeHTTP`: the hand-rolled HTTP layer (`http`) builds a
-//! [`Request`] from the wire and writes the returned [`ApiResponse`] back.
+//! [`handle`] is transport-independent: the hand-rolled HTTP layer (`http`)
+//! builds a [`Request`] from the wire and writes the returned [`ApiResponse`]
+//! back.
 
 use crate::model::{
     JobInsertRequest, ProjectListItem, ProjectReference, ProjectsListResponse,
@@ -14,11 +12,11 @@ use crate::responses::ApiResponse;
 use crate::server::Server;
 use crate::validation::{validate_resource_id, Query};
 
-/// The already-parsed request surface the legacy handlers consume.
+/// The already-parsed request surface the handlers consume.
 #[derive(Debug, Default)]
 pub struct Request {
     pub method: String,
-    /// The escaped path (legacy `r.URL.EscapedPath()`).
+    /// The escaped path.
     pub path: String,
     pub query: Query,
     /// `Authorization` header value.
@@ -47,8 +45,7 @@ impl Request {
     }
 }
 
-/// legacy `handle` (minus the `Server` response header, which the HTTP layer
-/// adds).
+/// Routes one request. The `Server` response header is added by the HTTP layer.
 pub fn handle(server: &Server, req: &Request) -> ApiResponse {
     if server.is_strict_auth() {
         match crate::strict_auth::authorize_strict(server, req) {
@@ -72,7 +69,6 @@ pub fn handle(server: &Server, req: &Request) -> ApiResponse {
     if req.path.starts_with("/upload/bigquery/v2/projects/") {
         return handle_upload_project_resource(server, req);
     }
-    // legacy compares the decoded `r.URL.Path` here.
     if path_unescape(&req.path).as_deref() == Some("/bigquery/v2/projects") {
         return handle_projects(server, req);
     }
@@ -124,7 +120,6 @@ fn handle_v1_project_resource(server: &Server, req: &Request) -> ApiResponse {
     ApiResponse::error(404, "notFound", "not found")
 }
 
-/// legacy `authorize`.
 pub(crate) fn authorize(server: &Server, authorization: &str) -> bool {
     let mode = server.config().auth_mode.trim().to_lowercase();
     match mode.as_str() {
@@ -142,7 +137,6 @@ pub(crate) fn authorize(server: &Server, authorization: &str) -> bool {
     }
 }
 
-/// legacy `subtle.ConstantTimeCompare`.
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -154,7 +148,6 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// legacy `bearerTokenFromRequest`.
 pub(crate) fn bearer_token_from_request(req: &Request) -> String {
     bearer_token(&req.authorization).to_string()
 }
@@ -166,7 +159,6 @@ fn bearer_token(authorization: &str) -> &str {
     }
 }
 
-/// legacy `handleUploadProjectResource`.
 fn handle_upload_project_resource(server: &Server, req: &Request) -> ApiResponse {
     let Some(parts) = resource_parts(&req.path, "/upload/bigquery/v2/projects/") else {
         return ApiResponse::error(400, "invalid", "invalid resource path");
@@ -183,7 +175,6 @@ fn handle_upload_project_resource(server: &Server, req: &Request) -> ApiResponse
     ApiResponse::error(404, "notFound", "not found")
 }
 
-/// legacy `insertUploadJob` (job_handlers.rs).
 fn insert_upload_job(server: &Server, req: &Request, project_id: &str) -> ApiResponse {
     if req.query.get("uploadType") != "multipart" {
         return ApiResponse::error(400, "invalid", "uploadType=multipart is required");
@@ -217,7 +208,7 @@ fn insert_upload_job(server: &Server, req: &Request, project_id: &str) -> ApiRes
     }
 }
 
-/// legacy `decodeMultipartJobInsertRequest`: metadata part (JSON) + media part.
+/// Metadata part (JSON) + media part.
 fn decode_multipart_job_insert_request(
     server: &Server,
     req: &Request,
@@ -226,7 +217,6 @@ fn decode_multipart_job_insert_request(
     if !media_type.starts_with("multipart/") || boundary.is_empty() {
         return None;
     }
-    // legacy wraps the body in `http.MaxBytesReader(maxRequestBytes)`.
     if req.body.len() as i64 > server.max_request_bytes() {
         return None;
     }
@@ -238,8 +228,8 @@ fn decode_multipart_job_insert_request(
     Some((request, parts[1].clone()))
 }
 
-/// The subset of legacy `mime.ParseMediaType` this path needs: the lowercased
-/// media type plus the `boundary` parameter (optionally quoted).
+/// The subset of media-type parsing this path needs: the lowercased media type
+/// plus the `boundary` parameter (optionally quoted).
 fn parse_media_type(content_type: &str) -> Option<(String, String)> {
     let mut segments = content_type.split(';');
     let media_type = segments.next()?.trim().to_lowercase();
@@ -264,8 +254,8 @@ fn parse_media_type(content_type: &str) -> Option<(String, String)> {
     Some((media_type, boundary))
 }
 
-/// Minimal `mime/multipart` reader: returns the part bodies in order. Any
-/// malformation yields `None` (the legacy caller collapses every reader error
+/// Minimal multipart reader: returns the part bodies in order. Any
+/// malformation yields `None` (the caller collapses every reader error
 /// into "invalid multipart upload request").
 fn multipart_parts(body: &[u8], boundary: &str) -> Option<Vec<Vec<u8>>> {
     let delimiter = format!("--{boundary}");
@@ -306,7 +296,6 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// legacy `handleProjects`.
 fn handle_projects(server: &Server, req: &Request) -> ApiResponse {
     if req.method != "GET" {
         return ApiResponse::method_not_allowed("GET");
@@ -330,7 +319,6 @@ fn handle_projects(server: &Server, req: &Request) -> ApiResponse {
     )
 }
 
-/// legacy `handleProjectResource`.
 fn handle_project_resource(server: &Server, req: &Request) -> ApiResponse {
     let Some(parts) = resource_parts(&req.path, "/bigquery/v2/projects/") else {
         return ApiResponse::error(400, "invalid", "invalid resource path");
@@ -362,7 +350,6 @@ fn handle_project_resource(server: &Server, req: &Request) -> ApiResponse {
     ApiResponse::error(404, "notFound", "not found")
 }
 
-/// legacy `handleQueries`.
 fn handle_queries(server: &Server, req: &Request, parts: &[String]) -> ApiResponse {
     let project_id = parts[0].as_str();
     if let Err(message) = validate_resource_id(project_id, "project") {
@@ -385,7 +372,6 @@ fn handle_queries(server: &Server, req: &Request, parts: &[String]) -> ApiRespon
     }
 }
 
-/// legacy `handleJobs`.
 fn handle_jobs(server: &Server, req: &Request, parts: &[String]) -> ApiResponse {
     let project_id = parts[0].as_str();
     if let Err(message) = validate_resource_id(project_id, "project") {
@@ -427,7 +413,6 @@ fn handle_jobs(server: &Server, req: &Request, parts: &[String]) -> ApiResponse 
     }
 }
 
-/// legacy `handleDatasets`.
 fn handle_datasets(server: &Server, req: &Request, parts: &[String]) -> ApiResponse {
     let project_id = parts[0].as_str();
     if let Err(message) = validate_resource_id(project_id, "project") {
@@ -580,9 +565,8 @@ fn handle_datasets(server: &Server, req: &Request, parts: &[String]) -> ApiRespo
     }
 }
 
-/// legacy `projectResourceParts` / `uploadProjectResourceParts`: trim the prefix,
-/// split on `/`, path-unescape each segment, drop empties. An unescape error
-/// surfaces as "invalid resource path".
+/// Trim the prefix, split on `/`, path-unescape each segment, drop empties.
+/// An unescape error surfaces as "invalid resource path".
 pub(crate) fn resource_parts(escaped_path: &str, prefix: &str) -> Option<Vec<String>> {
     let suffix = escaped_path.strip_prefix(prefix).unwrap_or(escaped_path);
     let mut parts = Vec::new();
@@ -595,7 +579,6 @@ pub(crate) fn resource_parts(escaped_path: &str, prefix: &str) -> Option<Vec<Str
     Some(parts)
 }
 
-/// legacy `splitResourceAction`.
 pub(crate) fn split_resource_action(part: &str) -> (&str, &str) {
     match part.split_once(':') {
         Some((resource_id, action)) => (resource_id, action),
@@ -603,7 +586,7 @@ pub(crate) fn split_resource_action(part: &str) -> (&str, &str) {
     }
 }
 
-/// legacy `url.PathUnescape`: percent-decoding only (`+` is left alone); invalid
+/// Percent-decoding only (`+` is left alone); invalid
 /// escapes are an error.
 fn path_unescape(input: &str) -> Option<String> {
     let bytes = input.as_bytes();

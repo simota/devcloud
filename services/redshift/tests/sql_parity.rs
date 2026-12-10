@@ -1,4 +1,4 @@
-//! 1:1 port of `internal/services/redshift/sql_test.rs`.
+//! SQL engine tests.
 
 mod common;
 

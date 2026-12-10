@@ -1,14 +1,9 @@
-//! Expression/predicate evaluation and aggregates — port of
-//! `internal/services/bigquery/sql_eval.rs`, plus the raw-JSON cell helpers
-//! from `tabledata_handlers.rs` (`isJSONNull`, `formatRowValues`,
-//! `rawValueForResponse`, `rawValueForFieldResponse`) that the engine shares
-//! with the tabledata handlers (part 3).
+//! Expression/predicate evaluation and aggregates, plus the raw-JSON cell
+//! helpers the engine shares with the tabledata handlers.
 //!
-//! legacy decodes raw JSON with `UseNumber`, so cell values carry `json.Number`
-//! and re-encode as the original literal. `serde_json::Value` (without
-//! `arbitrary_precision`) normalizes the number text instead (`1.50` → `1.5`,
-//! `1e2` → `100.0`); integers and canonically-formatted floats — everything
-//! the legacy test suite exercises — round-trip identically.
+//! `serde_json::Value` (without `arbitrary_precision`) normalizes decoded
+//! number text (`1.50` → `1.5`, `1e2` → `100.0`); integers and
+//! canonically-formatted floats round-trip identically.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,14 +25,13 @@ use crate::timestamp::{
 };
 use crate::wire_json;
 
-/// legacy `queryExecutionResult`.
 #[derive(Debug, Clone, Default)]
 pub struct QueryExecutionResult {
     pub fields: Vec<TableFieldSchema>,
     pub rows: Vec<TableDataRow>,
 }
 
-/// legacy `executeParsedQuery` (non-expression, non-aggregate fast path).
+/// Non-expression, non-aggregate fast path.
 fn execute_parsed_query(
     schema: &TableSchema,
     rows: &[StoredRow],
@@ -390,13 +384,12 @@ fn row_ident_value(row: &StoredRow, schema: &TableSchema, name: &str) -> Option<
     Some(SqlValue::from_raw_json(raw, Some(field)))
 }
 
-/// Missing key ≙ legacy nil `json.RawMessage` (empty bytes): every decode fails,
-/// numeric comparison falls back to the empty string.
+/// Missing key ≙ empty bytes: every decode fails, numeric comparison falls
+/// back to the empty string.
 fn raw_field<'a>(row: &'a StoredRow, name: &str) -> &'a str {
     row.json.get(name).map(|raw| raw.get()).unwrap_or("")
 }
 
-/// legacy `queryResultRowsToStoredRows`.
 pub fn query_result_rows_to_stored_rows(result: &QueryExecutionResult) -> Vec<StoredRow> {
     result
         .rows
@@ -456,7 +449,7 @@ fn aggregate_output_fields(
     Ok(fields)
 }
 
-/// legacy `aggregateField`: the first schema field with that name.
+/// The first schema field with that name.
 fn aggregate_field<'a>(
     schema: &'a TableSchema,
     field_name: &str,
@@ -468,7 +461,7 @@ fn aggregate_field<'a>(
         .ok_or_else(|| format!("aggregate field {field_name:?} does not exist"))
 }
 
-/// legacy `aggregateDryRunFields`: COUNT/COUNTIF → INTEGER, SUM keeps the
+/// COUNT/COUNTIF → INTEGER, SUM keeps the
 /// numeric type, AVG → FLOAT, MIN/MAX keep the input type.
 fn aggregate_result_type(
     ctx: &AggregateContext,
@@ -514,8 +507,7 @@ fn aggregate_result_type(
     }
 }
 
-/// legacy `executeAggregateQuery` / `executeGroupedAggregateQuery`, generalized
-/// to any number of aggregate columns.
+/// Plain and grouped aggregate queries, over any number of aggregate columns.
 fn execute_aggregate_query(
     ctx: &AggregateContext,
     rows: &[&StoredRow],
@@ -535,10 +527,9 @@ fn execute_aggregate_query(
         });
     }
     // Groups are keyed by the raw JSON text of the grouped value (missing →
-    // "null"), like legacy `string(raw)` map key. legacy sorts the keys with a
-    // non-stable sort over random map iteration order; keys are unique, so the
-    // only ties `compareRawValues` can report are numerically-equal distinct
-    // literals, where legacy order is unspecified — first-seen stable order here.
+    // "null"). Keys are unique, so the only ties `compare_raw_values` can
+    // report are numerically-equal distinct literals, which keep first-seen
+    // order.
     let group_type = schema_field_type(ctx.schema, &query.group_by);
     let mut keys: Vec<String> = Vec::new();
     let mut groups: BTreeMap<String, Vec<&StoredRow>> = BTreeMap::new();
@@ -609,8 +600,8 @@ fn aggregate_cells(
     Ok(cells)
 }
 
-/// One aggregate over `rows`. Counts and SUM render as JSON strings (legacy
-/// `singleAggregateResult`); MIN/MAX return the stored value as-is, so they use
+/// One aggregate over `rows`. Counts and SUM render as JSON strings;
+/// MIN/MAX return the stored value as-is, so they use
 /// the same wire format as selecting the column; empty input gives `0` for
 /// counts and NULL otherwise.
 fn aggregate_value(
@@ -685,7 +676,7 @@ fn aggregate_value(
     }
 }
 
-/// legacy `sumAggregate`. Integer sums wrap on overflow like legacy `int64 +=`.
+/// Integer sums wrap on overflow.
 fn sum_aggregate(
     rows: &[&StoredRow],
     field_name: &str,
@@ -713,7 +704,6 @@ fn sum_aggregate(
     Ok((format_float_legacy(sum), count))
 }
 
-/// legacy `floatAggregate`.
 fn float_aggregate(rows: &[&StoredRow], field_name: &str) -> Result<(f64, usize), String> {
     let mut sum = 0.0;
     let mut count = 0;
@@ -733,7 +723,6 @@ fn float_aggregate(rows: &[&StoredRow], field_name: &str) -> Result<(f64, usize)
     Ok((sum, count))
 }
 
-/// legacy `minMaxAggregate`.
 fn min_max_aggregate<'a>(
     rows: &[&'a StoredRow],
     field: &TableFieldSchema,
@@ -762,7 +751,6 @@ fn min_max_aggregate<'a>(
     selected
 }
 
-/// legacy `isNumericField`.
 pub(crate) fn is_numeric_field(field: &TableFieldSchema) -> bool {
     matches!(
         default_string(field.field_type.clone(), "STRING")
@@ -772,7 +760,6 @@ pub(crate) fn is_numeric_field(field: &TableFieldSchema) -> bool {
     )
 }
 
-/// legacy `isIntegerField`.
 pub(crate) fn is_integer_field(field: &TableFieldSchema) -> bool {
     matches!(
         default_string(field.field_type.clone(), "STRING")
@@ -782,7 +769,6 @@ pub(crate) fn is_integer_field(field: &TableFieldSchema) -> bool {
     )
 }
 
-/// legacy `aggregateNumericType`.
 pub(crate) fn aggregate_numeric_type(field: &TableFieldSchema) -> String {
     if is_integer_field(field) {
         return "INTEGER".to_string();
@@ -795,10 +781,8 @@ pub(crate) fn aggregate_numeric_type(field: &TableFieldSchema) -> String {
     }
 }
 
-/// legacy `rowMatchesQuery`. The legacy fallbacks that rebuild the groups from the
-/// flattened `WhereConditions` / legacy single-condition fields are
-/// unreachable from the parser (it always fills the groups), so only the
-/// groups are consulted.
+/// The parser always fills the condition groups, so only the groups are
+/// consulted.
 fn row_matches_query(row: &StoredRow, schema: &TableSchema, query: &SimpleSelectQuery) -> bool {
     if query.where_condition_groups.is_empty() {
         return true;
@@ -809,7 +793,6 @@ fn row_matches_query(row: &StoredRow, schema: &TableSchema, query: &SimpleSelect
         .any(|group| row_matches_all_conditions(row, schema, group))
 }
 
-/// legacy `rowMatchesAllConditions`.
 fn row_matches_all_conditions(
     row: &StoredRow,
     schema: &TableSchema,
@@ -833,7 +816,7 @@ fn row_matches_all_conditions(
             ComparisonOp::Lt => cmp == Ordering::Less,
             ComparisonOp::Le => cmp != Ordering::Greater,
         };
-        // legacy spells every `NOT <op>` case out; each is the exact negation.
+        // Each `NOT <op>` is the exact negation of `<op>`.
         matches != condition.negated
     })
 }
@@ -864,9 +847,10 @@ fn canonical_temporal_raw(raw: &str, field_type: Option<&str>) -> Option<String>
     Some(String::from_utf8(wire_json::marshal(&canonical)).expect("json string is utf-8"))
 }
 
-/// legacy `compareRawValues`: numeric comparison when both sides parse as floats
-/// (NaN compares equal, like legacy `<`/`>` chain), otherwise byte-wise string
-/// comparison of the `fmt.Sprint`-rendered decoded values.
+/// Numeric comparison when both sides parse as floats (NaN compares equal),
+/// otherwise byte-wise string comparison of the decoded values rendered by
+/// `legacy_sprint`. Kept exact because result ordering that clients and tests
+/// match depends on it.
 pub(crate) fn compare_raw_values(left: &str, right: &str) -> Ordering {
     if let (Some(left_number), Some(right_number)) = (raw_float(left), raw_float(right)) {
         return left_number
@@ -876,7 +860,7 @@ pub(crate) fn compare_raw_values(left: &str, right: &str) -> Ordering {
     legacy_sprint(&raw_value_for_response(left)).cmp(&legacy_sprint(&raw_value_for_response(right)))
 }
 
-/// legacy `rawFloat`: a JSON string parsed with `ParseFloat`, or a JSON number.
+/// A JSON string that parses as a float, or a JSON number.
 pub(crate) fn raw_float(raw: &str) -> Option<f64> {
     if let Ok(as_string) = serde_json::from_str::<String>(raw) {
         return as_string.parse::<f64>().ok();
@@ -887,7 +871,6 @@ pub(crate) fn raw_float(raw: &str) -> Option<f64> {
     }
 }
 
-/// legacy `rawInt`.
 pub(crate) fn raw_int(raw: &str) -> Option<i64> {
     if let Ok(as_string) = serde_json::from_str::<String>(raw) {
         return as_string.parse::<i64>().ok();
@@ -898,12 +881,10 @@ pub(crate) fn raw_int(raw: &str) -> Option<i64> {
     }
 }
 
-/// legacy `isJSONNull` (tabledata_handlers.rs).
 pub(crate) fn is_json_null(raw: &str) -> bool {
     raw.trim().eq_ignore_ascii_case("null")
 }
 
-/// legacy `formatRowValues` (tabledata_handlers.rs).
 pub(crate) fn format_row_values(
     row: &BTreeMap<String, RawJson>,
     fields: &[TableFieldSchema],
@@ -919,7 +900,7 @@ pub(crate) fn format_row_values(
         .collect()
 }
 
-/// legacy `rawValueForFieldResponse` (tabledata_handlers.rs): INTEGER/BOOLEAN
+/// INTEGER/BOOLEAN
 /// (and NUMERIC) cells render as strings, everything else decodes as-is.
 pub(crate) fn raw_value_for_field_response(raw: &str, field: &TableFieldSchema) -> Value {
     if field.mode.eq_ignore_ascii_case("REPEATED") {
@@ -952,8 +933,7 @@ pub(crate) fn raw_value_for_field_response(raw: &str, field: &TableFieldSchema) 
     raw_value_for_response(raw)
 }
 
-/// legacy `rawValueForResponse` (tabledata_handlers.rs): decode the first JSON
-/// value (trailing bytes ignored, like a single `Decoder.Decode` call);
+/// Decode the first JSON value (trailing bytes ignored);
 /// undecodable bytes come back as their literal text.
 pub(crate) fn raw_value_for_response(raw: &str) -> Value {
     match first_json_value(raw) {
@@ -972,9 +952,9 @@ fn first_json_value(raw: &str) -> Option<Value> {
     }
 }
 
-/// legacy `fmt.Sprint` over a `UseNumber`-decoded JSON value: `nil` → `<nil>`,
-/// slices space-joined in brackets, maps as `map[k:v ...]` with sorted keys
-/// (serde's `Value` object map is a `BTreeMap`, matching legacy sorted `Sprint`).
+/// Display form of a decoded JSON value: null → `<nil>`, arrays space-joined
+/// in brackets, objects as `map[k:v ...]` with sorted keys. These spellings are
+/// kept exact because string comparisons and CSV extract output depend on them.
 pub(crate) fn legacy_sprint(value: &Value) -> String {
     match value {
         Value::Null => "<nil>".to_string(),
@@ -995,9 +975,8 @@ pub(crate) fn legacy_sprint(value: &Value) -> String {
     }
 }
 
-/// legacy `strconv.FormatFloat(value, 'f', -1, 64)`: shortest round-trip decimal,
-/// never scientific notation — Rust's `Display` for `f64` matches, except for
-/// the non-finite spellings.
+/// Shortest round-trip decimal, never scientific notation — Rust's `Display`
+/// for `f64`, except for the non-finite spellings.
 fn format_float_legacy(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_string();

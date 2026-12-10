@@ -1,4 +1,4 @@
-//! Minimal HTTP/1.1 socket server for the S3 Rust increment.
+//! Minimal HTTP/1.1 socket server for the S3 API.
 //!
 //! Scope: service listing, bucket CRUD, current-object PUT/GET/HEAD/DELETE,
 //! object listing, selected bucket/object sub-resources, multipart upload, and

@@ -1,5 +1,5 @@
-//! RFC 3339 UTC timestamp formatting matching legacy `time.Time` JSON wire form
-//! (RFC3339Nano, trailing-zero-trimmed, `Z` suffix). Dependency-free.
+//! RFC 3339 UTC timestamp formatting (nanosecond precision, trailing zeros
+//! trimmed, `Z` suffix), the wire form clients and stored state expect. Dependency-free.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

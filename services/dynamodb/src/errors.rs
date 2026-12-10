@@ -1,9 +1,8 @@
 //! API error type and the JSON error-body shape.
 //!
-//! Mirrors `writeError` in `internal/services/dynamodb/routes.rs`: the HTTP body
-//! is `{"__type":"com.amazonaws.dynamodb.v20120810#<Name>","message":"<msg>"}`
+//! The HTTP body is `{"__type":"com.amazonaws.dynamodb.v20120810#<Name>","message":"<msg>"}`
 //! and the `X-Amzn-Errortype` response header carries `<Name>`. The compact
-//! legacy-style JSON encoding (HTML escaping + trailing newline) is applied by the
+//! JSON encoding (HTML escaping + trailing newline) is applied by the
 //! HTTP layer via `wire_json`.
 
 use serde_json::{Map, Value};
@@ -21,9 +20,8 @@ pub struct ApiError {
     pub name: String,
     pub message: String,
     pub type_prefix: &'static str,
-    /// Extra top-level body fields merged with `__type`/`message`. legacy builds the
-    /// condition-failure body as a `map[string]any`, so the final JSON is fully
-    /// key-sorted.
+    /// Extra top-level body fields merged with `__type`/`message`. The final JSON
+    /// is fully key-sorted.
     pub extra: Map<String, Value>,
 }
 
@@ -54,7 +52,6 @@ impl ApiError {
 
     /// 400 ConditionalCheckFailedException, optionally carrying the prior item
     /// (when `ReturnValuesOnConditionCheckFailure=ALL_OLD` and the item existed).
-    /// Mirrors `writeConditionCheckFailed`.
     pub fn condition_check_failed(
         message: impl Into<String>,
         return_values: &str,
@@ -92,9 +89,8 @@ impl ApiError {
         ApiError::new(500, "InternalServerError", message)
     }
 
-    /// The JSON error body legacy emits: `__type` + `message` plus any `extra`
-    /// fields, as a `serde_json::Value` (sorted-key object, matching legacy
-    /// `map[string]any`).
+    /// The JSON error body: `__type` + `message` plus any `extra` fields, as a
+    /// `serde_json::Value` (sorted-key object).
     pub fn body(&self) -> Value {
         let mut map = self.extra.clone();
         map.insert(
@@ -105,7 +101,7 @@ impl ApiError {
         Value::Object(map)
     }
 
-    /// The encoded legacy-wire error body (compact, HTML-escaped, trailing newline).
+    /// The encoded wire error body (compact, HTML-escaped, trailing newline).
     pub fn body_bytes(&self) -> Vec<u8> {
         crate::wire_json::to_vec(&self.body())
     }

@@ -20,8 +20,7 @@ use tokio::time::timeout;
 use tokio_rustls::rustls::{self, ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 
-/// Matches the Redis client dial/read/write timeouts the legacy `newClientForDB` sets
-/// (2s each). Applied to connect and to every command round-trip.
+/// Redis client dial/read/write timeout (2s each). Applied to connect and to every command round-trip.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A parsed RESP2 reply value.
@@ -40,7 +39,7 @@ pub enum Value {
 }
 
 impl Value {
-    /// Renders a scalar value to its string form, mirroring how Redis client
+    /// Renders a scalar value to its string form, the way a Redis client
     /// stringifies a single reply element. Null and arrays return `None`.
     pub fn as_text(&self) -> Option<String> {
         match self {
@@ -107,8 +106,7 @@ trait RespStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> RespStream for T {}
 
 /// A single RESP2 connection. Owns the stream after a completed handshake
-/// (AUTH + SELECT). One connection is opened per redis database, mirroring the
-/// legacy `dbClients` map keyed by db index.
+/// (AUTH + SELECT). One connection is opened per redis database.
 pub struct RespConn {
     stream: Box<dyn RespStream>,
 }

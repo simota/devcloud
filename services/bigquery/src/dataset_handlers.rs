@@ -1,9 +1,8 @@
-//! Dataset CRUD handlers — port of
-//! `internal/services/bigquery/dataset_handlers.rs`.
+//! Dataset CRUD handlers.
 //!
 //! Handlers are plain methods on [`Server`] taking pre-routed parameters
 //! (project id, dataset id, raw body, parsed query) and returning an
-//! [`ApiResponse`]; the HTTP routing layer (part 4) maps paths/methods onto
+//! [`ApiResponse`]; the HTTP routing layer (`routes`) maps paths/methods onto
 //! them, mirroring how the pubsub/dynamodb crates split store vs handlers.
 
 use crate::model::{DatasetAccessEntry, DatasetListItem, DatasetResource, DatasetsListResponse};
@@ -16,7 +15,7 @@ use crate::validation::{
 };
 
 impl Server {
-    /// `POST /bigquery/v2/projects/{project}/datasets` (legacy `createDataset`).
+    /// `POST /bigquery/v2/projects/{project}/datasets`.
     pub fn create_dataset(&self, project_id: &str, body: &[u8]) -> ApiResponse {
         self.create_dataset_as(project_id, body, None)
     }
@@ -95,7 +94,7 @@ impl Server {
         ApiResponse::json(200, &resource).with_location(location)
     }
 
-    /// `GET /bigquery/v2/projects/{project}/datasets/{dataset}` (legacy `getDataset`).
+    /// `GET /bigquery/v2/projects/{project}/datasets/{dataset}`.
     pub fn get_dataset(&self, project_id: &str, dataset_id: &str) -> ApiResponse {
         match self.read_dataset(project_id, dataset_id) {
             Err(_) => ApiResponse::error(500, "backendError", "internal error"),
@@ -108,7 +107,7 @@ impl Server {
         }
     }
 
-    /// `GET /bigquery/v2/projects/{project}/datasets` (legacy `listDatasets`).
+    /// `GET /bigquery/v2/projects/{project}/datasets`.
     pub fn list_datasets(&self, project_id: &str, query: &Query) -> ApiResponse {
         let datasets = match self.read_datasets(project_id) {
             Ok(datasets) => datasets,
@@ -149,7 +148,7 @@ impl Server {
     }
 
     /// `PATCH`/`PUT /bigquery/v2/projects/{project}/datasets/{dataset}`
-    /// (legacy `patchDataset`; `replace` distinguishes PUT from PATCH).
+    /// (`replace` distinguishes PUT from PATCH).
     pub fn patch_dataset(
         &self,
         project_id: &str,
@@ -240,7 +239,7 @@ impl Server {
     }
 
     /// `DELETE /bigquery/v2/projects/{project}/datasets/{dataset}`
-    /// (legacy `deleteDataset`; `?deleteContents=true` allows non-empty datasets).
+    /// (`?deleteContents=true` allows non-empty datasets).
     pub fn delete_dataset(&self, project_id: &str, dataset_id: &str, query: &Query) -> ApiResponse {
         let dir = self.dataset_dir(project_id, dataset_id);
         match std::fs::metadata(dir.join("dataset.json")) {

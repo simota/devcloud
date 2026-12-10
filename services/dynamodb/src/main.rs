@@ -1,9 +1,8 @@
 //! `devcloud-dynamodb` binary: serves the AWS JSON 1.0 DynamoDB protocol on the
-//! loopback address the legacy daemon would have used, reading the same storage dir
-//! and writing a byte-compatible `state.json`.
+//! configured address, reading the storage dir and writing a byte-compatible
+//! `state.json`.
 //!
-//! Configuration comes entirely from environment variables (set by the legacy daemon
-//! seam in `internal/app/dynamodb_rust.rs`):
+//! Configuration comes entirely from environment variables:
 //!
 //!   DEVCLOUD_DYNAMODB_ADDR          listen address (host:port)
 //!   DEVCLOUD_DYNAMODB_STORAGE       storage directory (state.json lives here)
@@ -67,7 +66,7 @@ fn main() {
         };
         let shared = Arc::new(Mutex::new(server));
         let shutdown = async {
-            // Graceful shutdown on SIGTERM (sent by the legacy daemon) or Ctrl-C.
+            // Graceful shutdown on SIGTERM or Ctrl-C.
             #[cfg(unix)]
             {
                 use tokio::signal::unix::{signal, SignalKind};

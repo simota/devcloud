@@ -1,11 +1,10 @@
-//! Mirrors the queue-policy + redrive-policy types/parsing from
-//! `internal/services/sqs/{types,tags_policy,queue_attributes}.rs`.
+//! Queue-policy + redrive-policy types and parsing.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Mirrors `queuePolicy` (json field order Version, Id, Statement — note `Id`,
-/// not `ID`, which is load-bearing for byte-exact AddPermission output).
+/// A queue policy (json field order Version, Id, Statement — note `Id`, not `ID`,
+/// which is load-bearing for byte-exact AddPermission output).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct QueuePolicy {
     #[serde(rename = "Version", default)]
@@ -36,21 +35,19 @@ pub struct QueuePolicyPrincipal {
     pub aws: Vec<String>,
 }
 
-/// Mirrors `redrivePolicy`.
 #[derive(Clone, Debug, Default)]
 pub struct RedrivePolicy {
     pub dead_letter_target_arn: String,
     pub max_receive_count: i64,
 }
 
-/// Mirrors `redriveAllowPolicy`.
 #[derive(Clone, Debug, Default)]
 pub struct RedriveAllowPolicy {
     pub permission: String,
     pub source_queue_arns: Vec<String>,
 }
 
-/// Mirrors `parseRedrivePolicy`: accepts maxReceiveCount as a JSON string or an
+/// Parses a RedrivePolicy: accepts maxReceiveCount as a JSON string or an
 /// integral number; requires deadLetterTargetArn.
 pub fn parse_redrive_policy(raw: &str) -> Result<RedrivePolicy, String> {
     let values: Value =
@@ -80,7 +77,6 @@ pub fn parse_redrive_policy(raw: &str) -> Result<RedrivePolicy, String> {
     Ok(policy)
 }
 
-/// Mirrors `parseRedriveAllowPolicy`.
 pub fn parse_redrive_allow_policy(raw: &str) -> Result<RedriveAllowPolicy, String> {
     let values: Value = serde_json::from_str(raw)
         .map_err(|_| "RedriveAllowPolicy must be valid JSON".to_string())?;
@@ -129,7 +125,7 @@ pub fn parse_redrive_allow_policy(raw: &str) -> Result<RedriveAllowPolicy, Strin
     Ok(policy)
 }
 
-/// Mirrors `normalizedPermissionActions`: drop empties; prefix bare actions with
+/// Normalizes permission actions: drop empties; prefix bare actions with
 /// `SQS:` (leave `*` and already-namespaced actions untouched).
 pub fn normalized_permission_actions(actions: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(actions.len());

@@ -1,13 +1,12 @@
 //! Request decoding, resource-id validation, query-string parsing, and the
-//! list-pagination parameters — ports of the helpers in
-//! `internal/services/bigquery/routes.rs` and `tabledata_handlers.rs`.
+//! list-pagination parameters.
 
 use serde::de::DeserializeOwned;
 
 use crate::model::{RoutineResource, TableFieldSchema, TableSchema};
 use crate::responses::default_string;
 
-/// legacy `validateResourceID`: ASCII letters, digits, `_`, `-` only.
+/// ASCII letters, digits, `_`, `-` only.
 pub fn validate_resource_id(id: &str, kind: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err(format!("{kind} id is required"));
@@ -21,7 +20,6 @@ pub fn validate_resource_id(id: &str, kind: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// legacy `validateTableSchema` (tabledata_handlers.rs).
 pub fn validate_table_schema(schema: &TableSchema) -> Result<(), String> {
     for field in &schema.fields {
         validate_table_field(field)?;
@@ -29,7 +27,6 @@ pub fn validate_table_schema(schema: &TableSchema) -> Result<(), String> {
     Ok(())
 }
 
-/// legacy `validateTableField`.
 fn validate_table_field(field: &TableFieldSchema) -> Result<(), String> {
     validate_resource_id(&field.name, "field")?;
     let field_type = default_string(field.field_type.clone(), "STRING").to_uppercase();
@@ -58,7 +55,6 @@ fn validate_table_field(field: &TableFieldSchema) -> Result<(), String> {
     Ok(())
 }
 
-/// legacy `validateRoutineResource` (routes.rs).
 pub fn validate_routine_resource(routine: &RoutineResource) -> Result<(), String> {
     validate_resource_id(&routine.routine_reference.routine_id, "routine")?;
     if routine.routine_type.trim().is_empty() {
@@ -73,33 +69,30 @@ pub fn validate_routine_resource(routine: &RoutineResource) -> Result<(), String
     }
 }
 
-/// Decodes one JSON value the way the legacy handlers do:
-/// `json.NewDecoder(http.MaxBytesReader(...)).Decode(&request)` with `io.EOF`
-/// ignored — an empty body yields the zero value, trailing garbage after the
-/// first value is ignored, and a body larger than `max_bytes` is an error.
+/// Decodes one JSON value: an empty body yields the zero value, trailing
+/// garbage after the first value is ignored, and a body larger than
+/// `max_bytes` is an error.
 pub fn decode_body<T: DeserializeOwned + Default>(body: &[u8], max_bytes: i64) -> Result<T, ()> {
     if body.len() as i64 > max_bytes {
         return Err(());
     }
     let mut stream = serde_json::Deserializer::from_slice(body).into_iter::<T>();
     match stream.next() {
-        None => Ok(T::default()), // io.EOF → zero value
+        None => Ok(T::default()), // empty body → zero value
         Some(Ok(value)) => Ok(value),
         Some(Err(_)) => Err(()),
     }
 }
 
-/// Parsed URL query parameters with legacy `url.Values.Get` semantics (first value
-/// wins, missing → "").
+/// Parsed URL query parameters: the first value wins, missing → "".
 #[derive(Debug, Default)]
 pub struct Query {
     params: Vec<(String, String)>,
 }
 
 impl Query {
-    /// Parses a raw query string the way legacy `url.ParseQuery` does: split on
-    /// `&`, reject segments containing `;`, percent+plus decode, and keep
-    /// going past bad pairs.
+    /// Parses a raw query string: split on `&`, reject segments containing
+    /// `;`, percent+plus decode, and keep going past bad pairs.
     pub fn parse(raw: &str) -> Query {
         let mut params = Vec::new();
         for segment in raw.split('&') {
@@ -135,7 +128,7 @@ impl Query {
     }
 }
 
-/// legacy `url.QueryUnescape`: `+` → space, `%XX` → byte; invalid escapes fail.
+/// `+` → space, `%XX` → byte; invalid escapes fail.
 fn query_unescape(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -168,8 +161,7 @@ fn hex_digit(b: u8) -> Option<u8> {
     }
 }
 
-/// legacy `url.PathEscape`: percent-encodes a path segment. Unescaped set per
-/// RFC 3986 §3.3 as implemented by legacy `shouldEscape(c, encodePathSegment)`.
+/// Percent-encodes a path segment. The unescaped set follows RFC 3986 §3.3.
 pub fn path_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for &b in input.as_bytes() {
@@ -187,7 +179,7 @@ pub fn path_escape(input: &str) -> String {
     out
 }
 
-/// legacy `rowOffsetFromRequest`: `pageToken` (fallback `startIndex`), trimmed;
+/// `pageToken` (fallback `startIndex`), trimmed;
 /// empty → 0; non-integer or negative → "invalid page token".
 pub fn row_offset_from_request(query: &Query) -> Result<i64, String> {
     let mut token = query.get("pageToken").trim();
@@ -203,7 +195,7 @@ pub fn row_offset_from_request(query: &Query) -> Result<i64, String> {
     }
 }
 
-/// legacy `maxResultsFromRequest`: empty → 100; non-integer or negative →
+/// Empty → 100; non-integer or negative →
 /// "maxResults must be positive"; 0 → 100; capped at 10000.
 pub fn max_results_from_request(query: &Query) -> Result<i64, String> {
     let raw = query.get("maxResults").trim();

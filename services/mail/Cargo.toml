@@ -2,7 +2,7 @@
 name = "devcloud-mail"
 version = "0.1.0"
 edition = "2021"
-description = "Rust reimplementation of the devcloud mail (SMTP) service — strangler-fig increment #1 of the legacy-to-Rust transmute."
+description = "devcloud mail (SMTP) service"
 
 [lib]
 name = "devcloud_mail"

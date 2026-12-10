@@ -1,26 +1,18 @@
-//! S3 dashboard handler — ports `internal/dashboard/s3_handlers.rs` to
-//! out-of-process forwarding.
+//! S3 dashboard handler.
 //!
-//! ── HOW THE GO DASHBOARD WORKED (and why this differs from the SQS template) ──
-//! The legacy S3 dashboard's `s.s3` field was an in-process `s3svc.BucketStore` (the
-//! shared on-disk object store), NOT an `*s3.Server`. So its handlers called
-//! typed store methods directly (`ListBuckets`, `ListObjects`, `GetBucket`,
-//! `GetObject`, `PutObject`, `DeleteObject`, …) and reshaped the results into
-//! the dashboard JSON envelopes (`s3BucketSummary` / `s3ObjectSummary` /
-//! `s3MultipartUploadSummary`).
+//! The dashboard JSON envelopes are bucket / object / multipart-upload summaries
+//! with fixed shapes. The handler reaches the S3 service over the network using
+//! two surfaces, split by read/mutate:
 //!
-//! The Rust dashboard runs out-of-process, so it reaches the S3 service over the
-//! network using two surfaces — exactly the legacy behavior, split by read/mutate:
-//!
-//!   READS  -> the S3 service's read-only introspection API (added in this
-//!             increment; see `internal/services/s3/introspect.rs`):
+//!   READS  -> the S3 service's read-only introspection API
+//!             (see `services/s3/src/introspect.rs`):
 //!               GET {s3_base}/_introspect/buckets
 //!               GET {s3_base}/_introspect/buckets/{bucket}
 //!               GET {s3_base}/_introspect/buckets/{bucket}/objects?prefix=
 //!               GET {s3_base}/_introspect/buckets/{bucket}/objects/{key}
 //!               GET {s3_base}/_introspect/buckets/{bucket}/multipart
-//!             These serialize the SAME summary structs the legacy dashboard built,
-//!             so the read envelopes are byte-identical.
+//!             These serialize the dashboard's summary structs, so the read
+//!             envelopes relay verbatim.
 //!
 //!   MUTATIONS -> mostly the S3 PROVIDER protocol (path-style REST); the
 //!             BucketStore mutations map 1:1 to AWS S3 actions:
@@ -33,13 +25,12 @@
 //!               DELETE /api/s3/.../objects/{key}
 //!                   -> DELETE /_control/buckets/{bucket}/objects/{key}
 //!             because the provider DELETE is idempotent (always 2xx, even when
-//!             the object is absent), but the legacy dashboard returned 404 for an
-//!             absent object. The control endpoint reproduces the store's
-//!             404/204 so the dashboard delete stays byte/status-identical.
+//!             the object is absent), but the dashboard returns 404 for an
+//!             absent object. The control endpoint reports the store's
+//!             404/204 so the dashboard delete keeps that status.
 //!             For mutations whose dashboard response is a reshaped JSON envelope
 //!             (create-bucket, put-object), we run the provider mutation and then
-//!             re-read via introspection to emit the byte-identical envelope —
-//!             mirroring how the legacy handler returned the store result.
+//!             re-read via introspection to emit the summary envelope.
 //!
 //! The `x-amz-copy-source` / `x-amz-metadata-directive: REPLACE` semantics for
 //! object PUT are implemented by the S3 provider itself, so we forward those
@@ -51,7 +42,7 @@ use crate::config::Config;
 use crate::forward::{forward, ForwardError, ForwardRequest, ForwardResponse};
 use crate::http::{path_segment_decode, Request, Response};
 
-/// `GET /api/s3/status` — config-only, mirrors `handleS3Status`.
+/// `GET /api/s3/status` — config-only.
 pub async fn handle_status(config: &Config, req: &Request) -> Response {
     if req.method != "GET" {
         return Response::method_not_allowed("GET");
@@ -81,8 +72,8 @@ pub async fn handle_status(config: &Config, req: &Request) -> Response {
 /// `/api/s3/buckets`
 ///   GET  -> `{"buckets": [...]}` from `/_introspect/buckets`.
 ///   POST -> CreateBucket via provider `PUT /{name}`, then re-read the bucket
-///           detail and emit `{name, creationDate}` (matching legacy POST shape:
-///           no objectCount).
+///           detail and emit `{name, creationDate}` (the POST shape has no
+///           objectCount).
 pub async fn handle_buckets(config: &Config, req: &Request) -> Response {
     if req.method != "GET" && req.method != "POST" {
         return Response::method_not_allowed("GET, POST");
@@ -101,15 +92,13 @@ pub async fn handle_buckets(config: &Config, req: &Request) -> Response {
     }
 }
 
-/// `/api/s3/buckets/{bucket}` and its sub-resources — mirrors `handleS3Bucket`'s
-/// path routing.
+/// `/api/s3/buckets/{bucket}` and its sub-resources.
 pub async fn handle_bucket(config: &Config, req: &Request) -> Response {
     if config.s3_base.is_empty() {
         return Response::text_error(503, "s3 service is disabled");
     }
 
-    // Parse off the ESCAPED path exactly as legacy handleS3Bucket cut the suffix,
-    // so a literal "%2F" inside an object key round-trips as part of the key.
+    // Parse off the ESCAPED path so a literal "%2F" inside an object key round-trips as part of the key.
     let suffix = match req.raw_path.strip_prefix("/api/s3/buckets/") {
         Some(s) => s,
         None => return Response::text_error(404, "404 page not found"),
@@ -203,9 +192,8 @@ async fn create_bucket(config: &Config, req: &Request) -> Response {
         Err(e) => return forward_failure(e),
     };
 
-    // Re-read the bucket to source CreationDate. legacy POST response is
-    // {name, creationDate} only (objectCount omitted via a separate struct
-    // literal), so we project away objectCount.
+    // Re-read the bucket to source CreationDate. The POST response is
+    // {name, creationDate} only, so we project away objectCount.
     let detail = match introspect(
         config,
         &format!("/_introspect/buckets/{}", encode_segment(name)),
@@ -337,9 +325,9 @@ async fn delete_object(config: &Config, bucket: &str, escaped_key: &str) -> Resp
     };
     // Forward to the S3 service's `/_control/` object-delete (NOT the provider
     // DELETE). The provider DELETE is idempotent (always 2xx, even for an absent
-    // object), but the legacy dashboard returned 404 when the store reported "not
-    // deleted". The control endpoint reproduces that store call and its 404/204
-    // status, so we relay it verbatim. Both bucket and key are encoded as single
+    // object), but the dashboard returns 404 when the store reports "not
+    // deleted". The control endpoint performs that store call and returns its
+    // 404/204 status, so we relay it verbatim. Both bucket and key are encoded as single
     // path segments (a literal "/" inside the key becomes "%2F") so they
     // round-trip through the control endpoint's per-segment PathUnescape.
     let control_path = format!(
@@ -356,7 +344,7 @@ async fn delete_object(config: &Config, bucket: &str, escaped_key: &str) -> Resp
 }
 
 /// Download: forward a provider object GET and rebuild the EXACT dashboard
-/// download header set (mirrors legacy `handleS3ObjectDownload`), which differs from
+/// download header set, which differs from
 /// the provider GET headers: it defaults Content-Type to application/octet-stream
 /// and synthesizes a `Content-Disposition: attachment; filename="..."` when the
 /// object has none, and does NOT emit Accept-Ranges / version headers.
@@ -548,14 +536,14 @@ fn object_put_headers(req: &Request) -> Vec<(String, String)> {
     out
 }
 
-/// Relays a 200 introspection JSON body verbatim (envelopes are byte-identical
-/// to the legacy dashboard's, so no re-wrap is needed).
+/// Relays a 200 introspection JSON body verbatim (envelopes already have the
+/// dashboard's shape, so no re-wrap is needed).
 fn relay_introspect_json(resp: ForwardResponse) -> Response {
     Response::new(200, "application/json", resp.body)
 }
 
 /// Maps an unexpected (non-2xx/404) introspection response into the dashboard's
-/// 500 error shape, matching how the legacy handler surfaced store errors.
+/// 500 error shape.
 fn relay_introspect_error(resp: ForwardResponse) -> Response {
     let msg = error_message(&resp).unwrap_or_else(|| "s3 introspection failed".to_string());
     Response::text_error(if resp.status >= 400 { resp.status } else { 500 }, &msg)
@@ -672,11 +660,9 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-/// Decodes an object key from the escaped URL suffix, mirroring legacy
-/// `url.PathUnescape` on the object path: percent-escapes are decoded but a
+/// Decodes an object key from the escaped URL suffix: percent-escapes are decoded but a
 /// LITERAL "/" stays a separator inside the key (path-style keys like
-/// "docs/a.txt"). A "%2F" in the original key decodes to a literal "/" — exactly
-/// as the legacy dashboard handled it. Traversal segments are rejected.
+/// "docs/a.txt"). A "%2F" in the original key decodes to a literal "/". Traversal segments are rejected.
 fn decode_object_key(escaped: &str) -> Option<String> {
     let decoded = percent_decode_path(escaped);
     for segment in decoded.split('/') {
@@ -691,7 +677,7 @@ fn decode_object_key(escaped: &str) -> Option<String> {
 }
 
 /// Path-style percent decode: decodes `%XX` escapes but, unlike a query decode,
-/// does NOT treat `+` as a space (matches legacy `url.PathUnescape`).
+/// does NOT treat `+` as a space.
 fn percent_decode_path(s: &str) -> String {
     let raw = s.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
@@ -745,7 +731,7 @@ fn encode_query_value(s: &str) -> String {
     encode_segment(s)
 }
 
-/// Mirrors legacy `downloadFilename`: the last path segment of the key.
+/// The last path segment of the key.
 fn download_filename(key: &str) -> String {
     match key.rsplit_once('/') {
         Some((_, last)) if !last.is_empty() => last.to_string(),

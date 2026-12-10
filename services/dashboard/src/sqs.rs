@@ -1,39 +1,36 @@
-//! SQS dashboard handler — the REUSABLE PER-SERVICE TEMPLATE for Phase 2.
+//! SQS dashboard handler — the REUSABLE PER-SERVICE TEMPLATE.
 //!
-//! Ports `internal/dashboard/sqs_handlers.rs` to out-of-process forwarding. The
-//! legacy dashboard held an in-process `*sqs.Server`; this handler instead reaches
-//! the SQS service over the network. Two forwarding targets are used, matching
-//! exactly what the legacy handler did in-process:
+//! This handler reaches the SQS service over the network. Two forwarding
+//! targets are used:
 //!
-//!   READS  -> the Phase-1 read-only introspection API:
+//!   READS  -> the read-only introspection API:
 //!             GET {sqs_base}/_introspect/queues            (Snapshot)
 //!             GET {sqs_base}/_introspect/queues/{name}      (QueueDetailSnapshot)
 //!             GET {sqs_base}/_introspect/queues/{name}/dlq  (DeadLetterSnapshot)
 //!
 //!   MUTATIONS -> the SQS PROVIDER PROTOCOL (AWS JSON 1.0). SQS has no
 //!             `/_control/` namespace because every dashboard mutation maps to a
-//!             real AWS action, so the legacy dashboard forwarded these via
-//!             `s.sqs.ServeHTTP` posting `X-Amz-Target: AmazonSQS.<Action>` to
-//!             `/`. We do the same over the network:
+//!             real AWS action, so these are forwarded by posting
+//!             `X-Amz-Target: AmazonSQS.<Action>` to `/`:
 //!               CreateQueue / SendMessage / ReceiveMessage / DeleteMessage /
 //!               ChangeMessageVisibility / PurgeQueue.
 //!
-//! The `/api/sqs/*` response shapes are IDENTICAL to the legacy dashboard (the source
-//! of truth): the read endpoints re-wrap the introspection JSON into the same
-//! `{"queues": ...}` / `{"queue": ...}` / `{"queueName": ..., "messages": ...}`
-//! envelopes the legacy handler returned.
+//! The `/api/sqs/*` response shapes are fixed (the SPA and the committed
+//! dashboard goldens depend on them): the read endpoints re-wrap the
+//! introspection JSON into `{"queues": ...}` / `{"queue": ...}` /
+//! `{"queueName": ..., "messages": ...}` envelopes.
 //!
 //! ── HOW TO REPLICATE FOR ANOTHER SERVICE ────────────────────────────────────
 //!   1. Add `<svc>_base` to `config.rs` + a `DEVCLOUD_DASHBOARD_<SVC>_BASE` env
-//!      var in `dashboard_rust.rs`.
+//!      var, and set it in `orchestrator/src/services/dashboard.rs`.
 //!   2. Copy this file to `<svc>.rs`. Replace the introspection paths with that
 //!      service's `/_introspect/...` routes (see its `introspect.rs`).
 //!   3. For mutations: if the service has a `/_control/` namespace (mail, redis,
 //!      redshift `/_control/query`), forward there. If mutations are real
-//!      provider actions (s3/gcs/dynamodb/bigquery/sqs/pubsub — they forwarded
-//!      via `ServeHTTP` in legacy), forward to the provider protocol like the
+//!      provider actions (s3/gcs/dynamodb/bigquery/sqs/pubsub), forward to the
+//!      provider protocol like the
 //!      `forward_provider_*` helpers below.
-//!   4. Keep the response envelope byte-identical to the legacy `<svc>_handlers.rs`.
+//!   4. Keep the response envelope shape stable; the SPA depends on it.
 //!   5. Register the routes in `http.rs::route`.
 
 use serde_json::Value;
@@ -42,10 +39,9 @@ use crate::config::Config;
 use crate::forward::{forward, ForwardError, ForwardRequest, ForwardResponse};
 use crate::http::{path_segment_decode, Request, Response};
 
-/// `GET /api/sqs/status` — mirrors legacy `handleSQSStatus`. Reads the snapshot via
-/// introspection and assembles the same status envelope. When SQS is disabled
-/// (no base) or unreachable, it still returns 200 with `status:"disabled"`,
-/// matching the legacy handler's behavior when `s.sqs == nil`.
+/// `GET /api/sqs/status` — reads the snapshot via introspection and assembles
+/// the status envelope. When SQS is disabled (no base) or unreachable, it still
+/// returns 200 with `status:"disabled"`.
 pub async fn handle_status(config: &Config, req: &Request) -> Response {
     if req.method != "GET" {
         return Response::method_not_allowed("GET");
@@ -134,14 +130,13 @@ pub async fn handle_queues(config: &Config, req: &Request) -> Response {
     }
 }
 
-/// `/api/sqs/queues/{name}` and its sub-resources — mirrors legacy `handleSQSQueue`.
+/// `/api/sqs/queues/{name}` and its sub-resources.
 pub async fn handle_queue(config: &Config, req: &Request) -> Response {
     if config.sqs_base.is_empty() {
         return Response::text_error(503, "sqs service is disabled");
     }
 
-    // Parse the path the same way legacy `dashboardPathParts` does, off the
-    // ESCAPED path, so percent-encoded queue names round-trip safely.
+    // Parse the path off the ESCAPED path, so percent-encoded queue names round-trip safely.
     let parts = match path_parts(&req.raw_path, "/api/sqs/queues/") {
         Some(p) => p,
         None => return Response::text_error(400, "invalid sqs queue path"),
@@ -151,8 +146,7 @@ pub async fn handle_queue(config: &Config, req: &Request) -> Response {
     }
     let queue_name = &parts[0];
 
-    // Resolve the queue detail first (legacy fetches QueueDetailSnapshot up front and
-    // 404s if the queue is unknown).
+    // Resolve the queue detail first (404 if the queue is unknown).
     let detail = match introspect(
         config,
         &format!("/_introspect/queues/{}", encode_segment(queue_name)),
@@ -282,10 +276,9 @@ pub async fn handle_queue(config: &Config, req: &Request) -> Response {
             if req.method != "POST" {
                 return Response::method_not_allowed("POST");
             }
-            // legacy used the in-process PurgeQueueByName; the network equivalent is
-            // the real AWS PurgeQueue action. On success the legacy dashboard
-            // returned 204 No Content, so we normalize a successful provider
-            // response to 204 as well.
+            // Purge goes through the real AWS PurgeQueue action. The dashboard
+            // returns 204 No Content on success, so we normalize a successful
+            // provider response to 204.
             let input = serde_json::json!({ "QueueUrl": queue_url }).to_string();
             match forward_provider_json(config, "PurgeQueue", input.into_bytes()).await {
                 Ok(resp) if (200..300).contains(&resp.status) => Response {
@@ -315,8 +308,7 @@ async fn introspect(config: &Config, path: &str) -> Result<ForwardResponse, Forw
     .await
 }
 
-/// Forwards a dashboard mutation request to the SQS provider protocol, mirroring
-/// legacy `forwardSQSDashboardOperation`: it reads the `{"input": {...}}` envelope
+/// Forwards a dashboard mutation request to the SQS provider protocol: it reads the `{"input": {...}}` envelope
 /// from the request body, normalizes `QueueName`/`QueueUrl` against the selected
 /// queue, then POSTs the AWS JSON 1.0 request to `/`.
 async fn forward_provider_operation(
@@ -348,7 +340,7 @@ async fn forward_provider_operation(
 }
 
 /// POSTs an AWS JSON 1.0 request for `operation` with body `input` to the SQS
-/// service root `/`, exactly as legacy set the `X-Amz-Target` + content-type.
+/// service root `/`, with the `X-Amz-Target` + content-type headers.
 async fn forward_provider_json(
     config: &Config,
     operation: &str,
@@ -370,7 +362,7 @@ async fn forward_provider_json(
     .await
 }
 
-/// Mirrors legacy `normalizeSQSDashboardInput`: rejects a mismatched `QueueName`,
+/// Rejects a mismatched `QueueName`,
 /// fills in / validates `QueueUrl`, and re-encodes the object.
 fn normalize_input(raw: Value, queue_name: &str, queue_url: &str) -> Result<Vec<u8>, String> {
     if raw.is_null() {
@@ -404,7 +396,7 @@ fn normalize_input(raw: Value, queue_name: &str, queue_url: &str) -> Result<Vec<
 
 /// Relays a downstream response verbatim (status + body + content-type). Used
 /// for provider-protocol responses so the dashboard surfaces the exact AWS
-/// JSON the SQS service produced, like legacy `ServeHTTP` passthrough.
+/// JSON the SQS service produced.
 fn relay(resp: ForwardResponse) -> Response {
     let content_type = {
         let ct = resp.header("content-type");
@@ -447,8 +439,7 @@ fn snapshot_status(snapshot: &Value) -> &'static str {
     }
 }
 
-/// Splits the path after `prefix` into decoded segments, rejecting traversal —
-/// mirrors legacy `dashboardPathParts(r.URL.EscapedPath(), prefix)`.
+/// Splits the path after `prefix` into decoded segments, rejecting traversal.
 fn path_parts(escaped_path: &str, prefix: &str) -> Option<Vec<String>> {
     let suffix = escaped_path.strip_prefix(prefix)?;
     let mut parts = Vec::new();

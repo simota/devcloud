@@ -604,6 +604,8 @@ cargo build --locked --workspace
 cargo test --locked --workspace
 ```
 
+`scripts/verify` is the quicker loop while developing: it runs formatting, the tests of the crates affected by uncommitted changes (plus their dependents) and `scripts/check-repo.sh`, prints only failures with a path to the full log, and records the result for the current tree in `target/verify/ledger.json` (`scripts/verify --status` tells whether it is still current). `scripts/verify --all` also runs Clippy; `scripts/verify --gate <svc>` runs a service gate.
+
 The dashboard build writes the assets embedded by the Rust dashboard crate.
 Commit the generated bundle with dashboard changes. `npm test` exercises the
 event relay frame contract, reconnects, resynchronization, subscription cleanup,
@@ -634,7 +636,7 @@ Full service acceptance gates and E2E scripts can require local tools such as `a
 
 ### Manual acceptance gates (per service)
 
-Run before claiming a service MVP is complete or when investigating a service-level regression:
+Run before claiming a service MVP is complete or when investigating a service-level regression. Every gate accepts `VERIFY_STAGE=foundation` (fast) and `full`; `scripts/check-repo.sh` checks that.
 
 | Stage | Command |
 | --- | --- |
@@ -649,10 +651,6 @@ Run before claiming a service MVP is complete or when investigating a service-le
 | Application Auto Scaling MVP | `VERIFY_STAGE=full bash scripts/applicationautoscaling-autoloop/verify.sh` |
 | Lambda MVP | `VERIFY_STAGE=full bash scripts/lambda-autoloop/verify.sh` |
 | Cloud Run MVP | `VERIFY_STAGE=full bash scripts/cloudrun-autoloop/verify.sh` |
-| GCS SDK compat | `VERIFY_STAGE=full-sdk-compat bash scripts/gcs-sdk-compat-autoloop/verify.sh` |
-| BigQuery SDK compat | `VERIFY_STAGE=full-sdk-compat bash scripts/bigquery-sdk-compat-autoloop/verify.sh` |
-| Pub/Sub full compat | `VERIFY_STAGE=full-compat bash scripts/pubsub-full-compat-autoloop/verify.sh` |
-| Redshift advanced compat | `VERIFY_STAGE=full-advanced bash scripts/redshift-advanced-compat-autoloop/verify.sh` |
 
 ### Manual E2E smoke
 
@@ -701,9 +699,10 @@ Useful env vars:
 | `services/lambda` | AWS Lambda-compatible REST API with local python/node handler execution. |
 | `services/cloudrun` | Cloud Run Admin API v2 plus a reverse proxy to locally run service processes. |
 | `services/dashboard` | Local Web UI, embedded React assets, and dashboard APIs. |
-| `docs/` | Product and compatibility designs. |
+| `docs/` | Design-time records; README and code win where they differ. |
 | `mock/` | UI design mocks. |
-| `scripts/*-autoloop/` | Bounded implementation-loop and verification scripts. |
+| `scripts/*-autoloop/verify.sh` | Per-service acceptance gates. |
+| `scripts/check-repo.sh` | Repository rules checked in CI (gate stages, documented config keys, tracked state, commit messages). |
 | `scripts/*-e2e.sh` | End-to-end smoke tests. |
 
 ## Notes
@@ -711,4 +710,4 @@ Useful env vars:
 - devcloud is a local emulator. It intentionally does not implement cloud IAM, billing, availability, or production security guarantees.
 - Runtime data under `.devcloud/` should not be committed.
 - Default development credentials are `dev/dev` for local S3 and DynamoDB strict-mode smoke tests.
-- Compatibility targets are driven by the scripts and design docs in `docs/`; unsupported provider APIs should be added deliberately with tests.
+- Unsupported provider APIs should be added deliberately, with tests and an acceptance-gate check.

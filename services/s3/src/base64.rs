@@ -1,4 +1,4 @@
-//! Dependency-free base64 matching legacy `encoding/base64`.
+//! Dependency-free base64.
 //!
 //! The S3 store uses two alphabets:
 //!  - **StdEncoding** (padded) — for the CRC32C checksum string and the

@@ -1,24 +1,24 @@
-//! Resource model — port of `internal/services/bigquery/types.rs`.
+//! Resource model.
 //!
-//! Field declaration order matches the legacy structs so serde reproduces legacy
-//! struct-field-ordered output. legacy `omitempty` semantics:
+//! Field declaration order is the serialized JSON field order; it is kept
+//! stable because stored resource files, clients, and tests depend on it.
+//! Omission rules:
 //!
-//! * strings / ints / bools / slices / maps / pointers tagged `omitempty` are
-//!   dropped when zero/empty/nil → `skip_serializing_if`;
-//! * **struct-typed fields tagged `omitempty` are NEVER dropped** (legacy
-//!   `omitempty` has no effect on struct values) — e.g. `schema`,
+//! * optional strings / ints / bools / slices / maps / options are dropped
+//!   when zero/empty/absent → `skip_serializing_if`;
+//! * **struct-typed fields are NEVER dropped** — e.g. `schema`,
 //!   `configuration.query/copy/load/extract`, `destinationTable`,
 //!   `statistics.query` always serialize, empty or not.
 //!
-//! `json.RawMessage` maps to [`RawJson`] (`Box<serde_json::value::RawValue>`),
+//! Raw JSON values use [`RawJson`] (`Box<serde_json::value::RawValue>`),
 //! which round-trips the original bytes (number literals like `1.50`, nested
-//! key order) exactly like legacy.
+//! key order) exactly.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// legacy `json.RawMessage`: raw bytes of one JSON value, preserved verbatim.
+/// Raw bytes of one JSON value, preserved verbatim.
 pub type RawJson = Box<serde_json::value::RawValue>;
 
 fn is_false(value: &bool) -> bool {
@@ -29,8 +29,8 @@ fn is_zero(value: &i64) -> bool {
     *value == 0
 }
 
-/// legacy `map[string]string` with `omitempty`: nil **and** empty maps are
-/// dropped. `None` ≙ legacy nil (absent/null in the request), `Some({})` ≙ a
+/// Absent **and** empty maps are dropped. `None` ≙ absent/null in the
+/// request, `Some({})` ≙ a
 /// present-but-empty map — distinguished by the patch handlers, identical on
 /// the wire.
 fn labels_empty(labels: &Option<BTreeMap<String, String>>) -> bool {
@@ -225,7 +225,7 @@ pub struct TableResource {
     pub table_reference: TableReference,
     #[serde(rename = "type", default, skip_serializing_if = "String::is_empty")]
     pub table_type: String,
-    /// legacy `tableSchema` with `omitempty`: structs are never omitted.
+    /// Always serialized, even when empty.
     #[serde(default)]
     pub schema: TableSchema,
     #[serde(
@@ -325,13 +325,13 @@ pub struct Clustering {
 pub struct ViewDefinition {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub query: String,
-    /// No `omitempty` in legacy: always serialized.
+    /// Always serialized.
     #[serde(rename = "useLegacySql", default)]
     pub use_legacy_sql: bool,
 }
 
-/// `PartialEq` mirrors legacy `reflect.DeepEqual` over `tableSchema` in the
-/// query destination-table `WRITE_APPEND` check.
+/// `PartialEq` is the deep schema comparison used by the query
+/// destination-table `WRITE_APPEND` check.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct TableSchema {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

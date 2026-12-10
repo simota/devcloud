@@ -1,6 +1,6 @@
-//! Differential-parity tests for BatchGetItem / BatchWriteItem /
-//! TransactGetItems / TransactWriteItems against golden oracles captured from the
-//! legacy service.
+//! Differential-parity tests for BatchGetItem / BatchWriteItem / TransactGetItems /
+//! TransactWriteItems against recorded fixtures that pin the exact response and
+//! state.json bytes.
 
 use std::collections::BTreeMap;
 
@@ -31,7 +31,7 @@ fn vals(pairs: &[(&str, Value)]) -> BTreeMap<String, Value> {
         .collect()
 }
 
-/// Table `T` (hash `pk`) seeded with a/b/c, matching the legacy oracle.
+/// Table `T` (hash `pk`) seeded with a/b/c, as the fixtures expect.
 fn seeded(dir: &std::path::Path) -> Server {
     let mut s = Server::new(Config {
         region: "us-east-1".to_string(),
@@ -196,7 +196,7 @@ fn transact_get_items_with_missing() {
     matches(&body, include_bytes!("fixtures/tget.json"), "tget");
 }
 
-/// Reproduces the full legacy oracle sequence (bwrite then twrite) and checks the
+/// Runs the full recorded sequence (bwrite then twrite) and checks the
 /// final state.json byte-for-byte.
 #[test]
 fn transact_write_scenario_and_final_state() {
