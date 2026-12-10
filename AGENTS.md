@@ -4,8 +4,8 @@ One Rust binary (`devcloud-orchestrator`) that runs local emulators of Mail, S3,
 
 ## Verify
 
-- `cargo test --workspace` and `cargo fmt --all -- --check`. Building requires `protoc` (`protobuf-compiler`). `scripts/check-repo.sh` checks the repository rules.
-- To check a service's behavior end to end, run `VERIFY_STAGE=full bash scripts/<svc>-autoloop/verify.sh`. `foundation` is the fast stage.
+- `scripts/verify`: formatting, tests for the crates affected by your change (and the crates that depend on them), and the repository rules. It prints only the failures and records the result for the current tree. Run `scripts/verify --all` to check everything. Building requires `protoc` (`protobuf-compiler`).
+- To check a service's behavior end to end, run `scripts/verify --gate <svc>`. This runs `scripts/<svc>-autoloop/verify.sh` at `VERIFY_STAGE=full`. Append `:foundation` for the fast stage.
 - If you could not run a check, report it as not run. Do not report it as passing.
 
 ## Rules
