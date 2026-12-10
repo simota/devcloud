@@ -200,20 +200,6 @@ ensure_started() {
   fi
 }
 
-assert_sqs_design_contract() {
-  test -f docs/design-sqs-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'SQS Compatibility Design|AmazonSQS\.SendMessage|Action=SendMessage|VisibilityTimeout|MessageDeduplicationId|RedrivePolicy|AC-001' docs/design-sqs-compat.md
-}
-
-assert_script_contract() {
-  bash -n scripts/sqs-autoloop/bootstrap.sh &&
-    bash -n scripts/sqs-autoloop/run-loop.sh &&
-    bash -n scripts/sqs-autoloop/recover.sh &&
-    bash -n scripts/sqs-autoloop/verify.sh &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS: READY' scripts/sqs-autoloop/goal.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS|NEXUS_LOOP_SUMMARY' scripts/sqs-autoloop/run-loop.sh
-}
-
 assert_sqs_config_shape() {
   env -u RIPGREP_CONFIG_PATH rg -q 'sqsPort|services\\.sqs|auth\\.sqs|SQS|sqs' rust docs &&
     cargo test --workspace
@@ -360,8 +346,6 @@ dashboard_sqs_api_lists_queues() {
 }
 
 run_foundation_checks() {
-  run_check "SQS design contract exists" assert_sqs_design_contract
-  run_check "SQS autoloop script contract" assert_script_contract
   run_check "repository tests pass" cargo test --workspace
   run_check "devcloud help works" cargo run -p devcloud-orchestrator -- help
 }

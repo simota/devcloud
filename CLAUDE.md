@@ -26,7 +26,6 @@ The dashboard lives in `web/dashboard/` (Vite + React 18 + TS) and is embedded i
 ### Acceptance gates (per-service)
 Each service has a bounded autoloop folder under `scripts/<service>-autoloop/`. The relevant entry points are:
 - `VERIFY_STAGE=full bash scripts/<service>-autoloop/verify.sh` — final acceptance gate for that service (`mail`, `s3`, `gcs`, `dynamodb`, `bigquery`, `sqs`, `pubsub`, `redis`, `redshift`, `applicationautoscaling`, `lambda`, `cloudrun`). Every gate accepts `foundation` (fast) and `full`; the other stage names differ per service and are the `case` labels in that `verify.sh`.
-- SDK / advanced gates: `scripts/gcs-sdk-compat-autoloop`, `scripts/bigquery-sdk-compat-autoloop`, `scripts/pubsub-full-compat-autoloop`, `scripts/redshift-advanced-compat-autoloop`.
 - The autoloop folders also contain runner state (`progress.md`, `state.env`, `runner.log`). Treat these as generated; do not mix them with source commits.
 
 ### End-to-end smoke

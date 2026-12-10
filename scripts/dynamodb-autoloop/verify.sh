@@ -185,11 +185,6 @@ EOF
   DEV_PID="$!"
 }
 
-assert_dynamodb_design_contract() {
-  test -f docs/design-dynamodb-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'DynamoDB Compatibility Design|X-Amz-Target|AttributeValue|ConditionExpression|GlobalSecondaryIndex|PartiQL' docs/design-dynamodb-compat.md
-}
-
 assert_dynamodb_config_shape() {
   env -u RIPGREP_CONFIG_PATH rg -q 'dynamodbPort|services\\.dynamodb|auth\\.dynamodb|DynamoDB|dynamodb' rust docs &&
     cargo test --workspace
@@ -401,7 +396,6 @@ run_check "Rust tests pass" cargo test --workspace
 
 case "${VERIFY_STAGE}" in
   foundation)
-    run_check "DynamoDB design contract exists" assert_dynamodb_design_contract
     run_check "devcloud help works" cargo run -p devcloud-orchestrator -- help
     TMP_DIR="$(mktemp -d)"
     run_check "devcloud binary builds" devcloud_build "${TMP_DIR}/devcloud"

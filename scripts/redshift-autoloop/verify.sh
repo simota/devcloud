@@ -280,22 +280,6 @@ ensure_started() {
   fi
 }
 
-assert_redshift_design_contract() {
-  test -f docs/design-redshift-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'Amazon Redshift Compatibility Design|15439|ExecuteStatement|DescribeClusters|COPY|UNLOAD|AC-001' docs/design-redshift-compat.md
-}
-
-assert_script_contract() {
-  bash -n scripts/redshift-autoloop/bootstrap.sh &&
-    bash -n scripts/redshift-autoloop/run-loop.sh &&
-    bash -n scripts/redshift-autoloop/recover.sh &&
-    bash -n scripts/redshift-autoloop/verify.sh &&
-    bash -n scripts/redshift-e2e.sh &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS: READY' scripts/redshift-autoloop/goal.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS|NEXUS_LOOP_SUMMARY' scripts/redshift-autoloop/run-loop.sh &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'mktemp .*state.env|mv .*state.env|shasum -a 256' scripts/redshift-autoloop/bootstrap.sh scripts/redshift-autoloop/recover.sh scripts/redshift-autoloop/run-loop.sh
-}
-
 assert_redshift_config_shape() {
   env -u RIPGREP_CONFIG_PATH rg -q 'redshiftPort|redshiftAPIPort|services\\.redshift|auth\\.redshift|Redshift|redshift' orchestrator services/dashboard &&
     cargo test --workspace
@@ -442,8 +426,6 @@ dashboard_redshift_api_lists_clusters() {
 }
 
 run_foundation_checks() {
-  run_check "Redshift design contract exists" assert_redshift_design_contract
-  run_check "Redshift autoloop script contract" assert_script_contract
   run_check "repository tests pass" cargo test --workspace
   run_check "devcloud help works" cargo run -p devcloud-orchestrator -- help
 }

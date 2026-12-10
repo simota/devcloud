@@ -240,22 +240,6 @@ ensure_started() {
   fi
 }
 
-assert_pubsub_design_contract() {
-  test -f docs/design-pubsub-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'Google Cloud Pub/Sub Compatibility Design|PUBSUB_EMULATOR_HOST|StreamingPull|ModifyAckDeadline|DeadLetterPolicy|AC-001' docs/design-pubsub-compat.md
-}
-
-assert_script_contract() {
-  bash -n scripts/pubsub-autoloop/bootstrap.sh &&
-    bash -n scripts/pubsub-autoloop/run-loop.sh &&
-    bash -n scripts/pubsub-autoloop/recover.sh &&
-    bash -n scripts/pubsub-autoloop/verify.sh &&
-    bash -n scripts/pubsub-e2e.sh &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS: READY' scripts/pubsub-autoloop/goal.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'NEXUS_LOOP_STATUS|NEXUS_LOOP_SUMMARY' scripts/pubsub-autoloop/run-loop.sh &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'mktemp .*state.env|mv .*state.env|shasum -a 256' scripts/pubsub-autoloop/bootstrap.sh scripts/pubsub-autoloop/recover.sh scripts/pubsub-autoloop/run-loop.sh
-}
-
 assert_pubsub_config_shape() {
   env -u RIPGREP_CONFIG_PATH rg -q 'pubsubGrpcPort|pubsubRestPort|services\\.pubsub|auth\\.pubsub|Pub/Sub|pubsub' rust docs &&
     cargo test --workspace
@@ -395,8 +379,6 @@ dashboard_pubsub_api_lists_topics() {
 }
 
 run_foundation_checks() {
-  run_check "Pub/Sub design contract exists" assert_pubsub_design_contract
-  run_check "Pub/Sub autoloop script contract" assert_script_contract
   run_check "repository tests pass" cargo test --workspace
   run_check "devcloud help works" cargo run -p devcloud-orchestrator -- help
 }

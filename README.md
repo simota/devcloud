@@ -634,7 +634,7 @@ Full service acceptance gates and E2E scripts can require local tools such as `a
 
 ### Manual acceptance gates (per service)
 
-Run before claiming a service MVP is complete or when investigating a service-level regression:
+Run before claiming a service MVP is complete or when investigating a service-level regression. Every gate accepts `VERIFY_STAGE=foundation` (fast) and `full`; `scripts/check-repo.sh` checks that.
 
 | Stage | Command |
 | --- | --- |
@@ -649,10 +649,6 @@ Run before claiming a service MVP is complete or when investigating a service-le
 | Application Auto Scaling MVP | `VERIFY_STAGE=full bash scripts/applicationautoscaling-autoloop/verify.sh` |
 | Lambda MVP | `VERIFY_STAGE=full bash scripts/lambda-autoloop/verify.sh` |
 | Cloud Run MVP | `VERIFY_STAGE=full bash scripts/cloudrun-autoloop/verify.sh` |
-| GCS SDK compat | `VERIFY_STAGE=full-sdk-compat bash scripts/gcs-sdk-compat-autoloop/verify.sh` |
-| BigQuery SDK compat | `VERIFY_STAGE=full-sdk-compat bash scripts/bigquery-sdk-compat-autoloop/verify.sh` |
-| Pub/Sub full compat | `VERIFY_STAGE=full-compat bash scripts/pubsub-full-compat-autoloop/verify.sh` |
-| Redshift advanced compat | `VERIFY_STAGE=full-advanced bash scripts/redshift-advanced-compat-autoloop/verify.sh` |
 
 ### Manual E2E smoke
 
@@ -703,7 +699,8 @@ Useful env vars:
 | `services/dashboard` | Local Web UI, embedded React assets, and dashboard APIs. |
 | `docs/` | Product and compatibility designs. |
 | `mock/` | UI design mocks. |
-| `scripts/*-autoloop/` | Bounded implementation-loop and verification scripts. |
+| `scripts/*-autoloop/verify.sh` | Per-service acceptance gates. |
+| `scripts/check-repo.sh` | Repository rules checked in CI (gate stages, documented config keys, tracked state, commit messages). |
 | `scripts/*-e2e.sh` | End-to-end smoke tests. |
 
 ## Notes

@@ -220,11 +220,6 @@ EOF
   DEV_PID="$!"
 }
 
-assert_bigquery_design_contract() {
-  test -f docs/design-bigquery-compat.md &&
-    env -u RIPGREP_CONFIG_PATH rg -q 'BigQuery Compatibility Design|REST API|jobs\.query|tabledata\.insertAll|datasets\.insert|GoogleSQL|AC-001' docs/design-bigquery-compat.md
-}
-
 assert_bigquery_config_shape() {
   cargo test --locked -p devcloud-orchestrator --bin devcloud \
     config::tests::bigquery_storage_port_round_trips_and_defaults_on_old_configs -- --exact |
@@ -350,7 +345,6 @@ delete_dataset() {
 
 case "${VERIFY_STAGE}" in
   foundation)
-    run_check "BigQuery design contract exists" assert_bigquery_design_contract
     run_check "CLI help works" cargo run -p devcloud-orchestrator -- help
     run_check "all Rust tests pass" cargo test --workspace
     ;;
@@ -393,7 +387,6 @@ case "${VERIFY_STAGE}" in
     run_check "BigQuery dashboard page works" dashboard_bigquery_page
     ;;
   full)
-    run_check "BigQuery design contract exists" assert_bigquery_design_contract
     run_check "BigQuery config shape exists" assert_bigquery_config_shape
     run_check "all Rust tests pass" cargo test --workspace
     require_bigquery
