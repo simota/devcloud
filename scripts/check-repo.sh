@@ -80,6 +80,28 @@ while IFS= read -r doc; do
 done < <(git ls-files 'AGENTS.md' '**/AGENTS.md' 'CLAUDE.md' '**/CLAUDE.md')
 if ((${#bad[@]})); then fail "paths cited in AGENTS.md/CLAUDE.md exist" "${bad[@]}"; else pass "paths cited in AGENTS.md/CLAUDE.md exist"; fi
 
+# 5b. Agent instructions stay single-sourced and small: every CLAUDE.md only imports its AGENTS.md, the root
+#     AGENTS.md stays under 3000 bytes and scoped ones under 1200, gate directories hold only the gate, and
+#     comments do not grow back references to the removed Go implementation. A rule that does not fit
+#     belongs in a check here or in README.md, not in more instruction text.
+bad=()
+while IFS= read -r f; do
+  [[ "$(cat "${f}")" == "@AGENTS.md" ]] || bad+=("${f}: must contain only '@AGENTS.md' (put the text in $(dirname "${f}")/AGENTS.md)")
+  [[ -f "$(dirname "${f}")/AGENTS.md" ]] || bad+=("${f}: no AGENTS.md next to it")
+done < <(git ls-files 'CLAUDE.md' '**/CLAUDE.md')
+while IFS= read -r f; do
+  limit=1200; [[ "${f}" == AGENTS.md ]] && limit=3000
+  size=$(wc -c <"${f}")
+  ((size <= limit)) || bad+=("${f}: ${size} bytes > ${limit}; move detail to README.md or turn the rule into a check")
+done < <(git ls-files 'AGENTS.md' '**/AGENTS.md')
+while IFS= read -r f; do
+  bad+=("${f}: gate directories hold only verify.sh and its helpers (no goals, runners or loop state)")
+done < <(git ls-files 'scripts/*-autoloop/*' | grep -vE '/(verify\.sh|verify_[a-z_]+\.py)$' || true)
+while IFS= read -r hit; do
+  bad+=("${hit}: describe the current behavior, not the old Go implementation")
+done < <(git grep -nIiE '(the|our|old|legacy) go (version|implementation|code|server|binary)|ported from go|go parity' -- '*.rs' '*.ts' '*.tsx' || true)
+if ((${#bad[@]})); then fail "agent instructions single-sourced and within budget" "${bad[@]}"; else pass "agent instructions single-sourced and within budget"; fi
+
 # 6. Every config key the loader accepts is documented in README.md (one spelling of each alias group,
 #    as the full dotted key, a backticked leaf, or a `leaf:` line in a YAML sample).
 missing="$(python3 - <<'PY'
