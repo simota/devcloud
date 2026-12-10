@@ -1,5 +1,5 @@
 //! Parity tests for the SQS dead-letter source listing + message-move-task
-//! lifecycle (start / list / cancel), mirroring deadletter_move_tasks.rs.
+//! lifecycle (start / list / cancel).
 
 use std::collections::BTreeMap;
 

@@ -1,9 +1,7 @@
-//! Mirrors `internal/services/mail/smtp.rs`.
-//!
-//! `goroutine + net.Conn` → `tokio::spawn` + an `AsyncRead + AsyncWrite` stream.
-//! The session is a state machine driven line-by-line, identical in behavior to
-//! the legacy server: same reply codes, same sequence checks, same DATA framing
-//! (dot-unstuffing + cumulative size limit), same AUTH PLAIN/LOGIN flows.
+//! One `tokio::spawn`ed task per connection over an `AsyncRead + AsyncWrite`
+//! stream. The session is a state machine driven line-by-line; reply codes,
+//! sequence checks, DATA framing (dot-unstuffing + cumulative size limit) and
+//! AUTH PLAIN/LOGIN flows are pinned by `tests/smtp_test.rs`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -24,7 +22,6 @@ pub const SMTP_AUTH_OFF: &str = "off";
 pub const SMTP_AUTH_RELAXED: &str = "relaxed";
 pub const SMTP_AUTH_STRICT: &str = "strict";
 
-/// Mirrors legacy `SMTPConfig`.
 #[derive(Clone, Debug, Default)]
 pub struct SmtpConfig {
     pub addr: String,
@@ -45,7 +42,6 @@ impl SmtpConfig {
     }
 }
 
-/// Mirrors legacy `SMTPServer`.
 #[derive(Clone)]
 pub struct SmtpServer {
     config: SmtpConfig,
@@ -122,7 +118,7 @@ impl SmtpServer {
         }
     }
 
-    /// Mirrors `SMTPServer.Run`: accept loop on the configured address. A fresh
+    /// Accept loop on the configured address. A fresh
     /// per-connection `SmtpServer` (cheap: config clone + `Arc` clone) is moved
     /// into each spawned task so the session future is `'static`.
     pub async fn run(&self) -> std::io::Result<()> {
@@ -198,8 +194,7 @@ impl SmtpServer {
         }
     }
 
-    /// Mirrors `SMTPServer.handleConn`. Generic over the transport so tests can
-    /// drive it over an in-memory duplex (the parity of legacy `net.Pipe`).
+    /// Generic over the transport so tests can drive it over an in-memory duplex.
     /// Consumes `self` so the returned future owns its state and is `'static`.
     pub async fn handle_conn<S>(self, io: S)
     where
@@ -364,7 +359,7 @@ where
         Some(buf)
     }
 
-    /// Mirrors `textproto.Reader.ReadLine`: read up to '\n', strip a trailing
+    /// Reads up to '\n' and strips a trailing
     /// '\r\n' or '\n'. `None` on EOF/error.
     async fn read_line_bytes(&mut self) -> Option<Vec<u8>> {
         let mut buf = self.read_line_raw().await?;
@@ -390,7 +385,6 @@ where
         conn.writer.flush().await.is_ok()
     }
 
-    /// Mirrors `smtpSession.handleLine`.
     async fn handle_line(&mut self, line: &str) -> bool {
         let (command, arg) = split_smtp_command(line);
         match command.as_str() {
@@ -569,7 +563,6 @@ where
         true
     }
 
-    /// Mirrors `smtpSession.handleData`.
     async fn handle_data(&mut self) -> bool {
         if !self.reply(354, "End data with <CR><LF>.<CR><LF>").await {
             return false;
@@ -645,7 +638,6 @@ where
         self.has_mail_from = false;
     }
 
-    /// Mirrors `smtpSession.replyEHLO`.
     async fn reply_ehlo(&mut self) -> bool {
         let max = self.config.max_message_bytes;
         let auth_enabled = self.config.auth_mode_normalized() != SMTP_AUTH_OFF;
@@ -675,7 +667,6 @@ where
         conn.writer.flush().await.is_ok()
     }
 
-    /// Mirrors `smtpSession.handleAuth`.
     async fn handle_auth(&mut self, arg: &str) -> bool {
         let (mechanism, initial) = split_auth_arg(arg);
         match mechanism.to_ascii_uppercase().as_str() {
@@ -782,7 +773,6 @@ fn strip_line_end(buf: &mut Vec<u8>) -> bool {
     false
 }
 
-/// Mirrors `splitSMTPCommand`.
 fn split_smtp_command(line: &str) -> (String, String) {
     let line = line.trim_end_matches([' ', '\t']);
     if line.is_empty() {
@@ -797,7 +787,6 @@ fn split_smtp_command(line: &str) -> (String, String) {
     }
 }
 
-/// Mirrors `splitAuthArg`.
 fn split_auth_arg(arg: &str) -> (String, String) {
     let arg = arg.trim();
     if arg.is_empty() {
@@ -809,7 +798,7 @@ fn split_auth_arg(arg: &str) -> (String, String) {
     }
 }
 
-/// Mirrors `parseAddressArg`: path with no trailing content allowed.
+/// Path with no trailing content allowed.
 fn parse_address_arg(arg: &str, prefix: &str) -> Option<String> {
     let (address, rest) = parse_path_arg(arg, prefix, false)?;
     if !rest.trim().is_empty() {
@@ -818,7 +807,7 @@ fn parse_address_arg(arg: &str, prefix: &str) -> Option<String> {
     Some(address)
 }
 
-/// Mirrors `parsePathArg`. Returns `(address, rest)`.
+/// Returns `(address, rest)`.
 fn parse_path_arg(arg: &str, prefix: &str, allow_empty: bool) -> Option<(String, String)> {
     let arg = arg.trim();
     if !arg
@@ -859,7 +848,7 @@ fn parse_path_arg(arg: &str, prefix: &str, allow_empty: bool) -> Option<(String,
     }
 }
 
-/// Mirrors `parseMailFromArg`. Returns `(address, size, has_size)`.
+/// Returns `(address, size, has_size)`.
 fn parse_mail_from_arg(arg: &str) -> Option<(String, i64, bool)> {
     let (address, rest) = parse_path_arg(arg, "FROM:", true)?;
     for field in rest.split_whitespace() {

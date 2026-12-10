@@ -1,6 +1,6 @@
-//! 1:1 port of `internal/services/bigquery/iam_test.rs`, driven through the
-//! routing layer (the legacy test exercises the `:getIamPolicy` / `:setIamPolicy`
-//! / `:testIamPermissions` action suffixes via `server.routes()`).
+//! Dataset/table IAM policy stubs, driven through the routing layer to
+//! exercise the `:getIamPolicy` / `:setIamPolicy` / `:testIamPermissions`
+//! action suffixes.
 
 use devcloud_bigquery::model::IamPolicy;
 use devcloud_bigquery::routes::{handle, Request};
@@ -10,7 +10,6 @@ fn post(server: &Server, target: &str, body: &str) -> devcloud_bigquery::respons
     handle(server, &Request::new("POST", target, body.as_bytes()))
 }
 
-// legacy: TestDatasetAndTableIAMPolicyCompatibilityStubs
 #[test]
 fn dataset_and_table_iam_policy_compatibility_stubs() {
     let dir = tempdir();

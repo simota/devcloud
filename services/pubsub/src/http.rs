@@ -1,10 +1,10 @@
 //! REST HTTP server and request routing.
 //!
-//! Mirrors `internal/services/pubsub/{routes,...}.rs`: a single handler routes by
-//! path shape (`/v1/projects/<p>/<collection>/<id>[:action]`) and method to the
-//! `Server` operations, applies bearer auth, and renders `RestResponse`/`ApiError`
-//! with legacy `writeJSON` headers. A hand-rolled HTTP/1.1 reader/writer on plain
-//! tokio keeps the dependency surface tiny (same pattern as the other crates).
+//! A single handler routes by path shape
+//! (`/v1/projects/<p>/<collection>/<id>[:action]`) and method to the `Server`
+//! operations, applies bearer auth, and renders `RestResponse`/`ApiError` with JSON
+//! headers. A hand-rolled HTTP/1.1 reader/writer on plain tokio keeps the
+//! dependency surface tiny (same pattern as the other crates).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -56,7 +56,7 @@ fn is_iam_action(action: &str) -> bool {
 /// Routes a parsed request to the matching `Server` operation. The path is the
 /// raw (still percent-encoded) request path.
 pub fn route(server: &mut Server, req: &Request) -> RestResponse {
-    // Auth (applies to all paths, mirroring `authorize`). Strict mode also
+    // Auth (applies to all paths). Strict mode also
     // authorizes the caller against topic/subscription IAM policies.
     if server.is_strict_auth() {
         let authorization = req.headers.get("authorization").map_or("", String::as_str);
@@ -127,7 +127,7 @@ pub fn route(server: &mut Server, req: &Request) -> RestResponse {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            // Decode error → invalid json (mirrors decode failure).
+            // Decode error → invalid json.
             if req.body_is_invalid_json() {
                 return render_error(&ApiError::invalid_argument("invalid json request"));
             }
@@ -362,8 +362,8 @@ pub fn route(server: &mut Server, req: &Request) -> RestResponse {
 }
 
 impl Request {
-    /// True when a non-empty body fails to parse as JSON (mirrors a decode
-    /// failure). An empty body is treated as `{}` and is never invalid.
+    /// True when a non-empty body fails to parse as JSON. An empty body is treated
+    /// as `{}` and is never invalid.
     fn body_is_invalid_json(&self) -> bool {
         !self.body.is_empty() && serde_json::from_slice::<Value>(&self.body).is_err()
     }

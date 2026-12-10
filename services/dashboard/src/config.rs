@@ -1,11 +1,8 @@
-//! Dashboard configuration, sourced entirely from environment variables set by
-//! the legacy daemon seam (`internal/app/dashboard_rust.rs`).
-//!
-//! Mirrors the legacy `dashboard.Config` struct (`internal/dashboard/server.rs`): the
-//! legacy dashboard receives in-process pointers, but the Rust dashboard receives the
-//! same information as **network addresses** plus the display metadata the
-//! `/api/services` registry needs. Every endpoint is a full base URL
-//! (`http://127.0.0.1:19324`) the forwarding client can hit directly.
+//! Dashboard configuration: each service as a **network address** plus the
+//! display metadata the `/api/services` registry needs. The standalone binary
+//! reads it from environment variables; the orchestrator builds it directly.
+//! Every endpoint is a full base URL (`http://127.0.0.1:19324`) the forwarding
+//! client can hit directly.
 
 /// Reads an env var, returning an empty string when unset. Empty means
 /// "not configured" — the registry reports such a service as `disabled`.
@@ -29,20 +26,18 @@ pub struct Config {
     /// WebSocket base for the daemon event relay, e.g. `ws://127.0.0.1:18027`.
     pub event_relay_endpoint: String,
 
-    // SQS — the template service for Phase 2.
+    // SQS — the template service.
     /// Base URL of the SQS service HTTP listener (provider protocol +
     /// `/_introspect/`), e.g. `http://127.0.0.1:19324`. Empty == disabled.
     pub sqs_base: String,
     /// Display endpoint, including when disabled. Empty falls back to the base
-    /// URL or the default SQS port for callers using the legacy env contract.
+    /// URL or the default SQS port when no display endpoint is configured.
     pub sqs_endpoint: String,
     pub sqs_region: String,
     pub sqs_auth_mode: String,
     pub sqs_storage_path: String,
 
-    // Remaining services carry only display metadata in the foundation
-    // increment; their `/api/<svc>/*` handlers land in later increments using
-    // the SQS template. The base URL still drives the registry status.
+    // Remaining services. The base URL drives the registry status.
     pub mail_base: String,
     pub mail_endpoint: String,
     pub mail_storage_path: String,
@@ -117,8 +112,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Builds the config from the environment. The daemon seam sets every
-    /// `DEVCLOUD_DASHBOARD_*` variable; unset service bases mean the service is
+    /// Builds the config from the `DEVCLOUD_DASHBOARD_*` environment variables; unset service bases mean the service is
     /// disabled (reported as such by the registry).
     pub fn from_env() -> Self {
         Config {

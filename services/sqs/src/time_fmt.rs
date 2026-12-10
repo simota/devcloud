@@ -1,4 +1,4 @@
-//! RFC 3339 UTC formatting/parsing matching legacy `time.Time` JSON wire form,
+//! RFC 3339 UTC formatting/parsing in the persisted/wire timestamp form,
 //! dependency-free. Shared by the queue model (timestamps) and the computed
 //! queue attributes (`CreatedTimestamp` etc. are UNIX seconds).
 
@@ -37,9 +37,9 @@ pub fn rfc3339_from_unix(secs: i64, nanos: u32) -> String {
     out
 }
 
-/// Parses an RFC 3339 UTC timestamp to UNIX seconds. The legacy zero time
-/// (`0001-01-01T00:00:00Z`) and unparseable input both yield the legacy zero
-/// `time.Time.Unix()` value (`-62135596800`), matching `time.Time{}.Unix()`.
+/// Parses an RFC 3339 UTC timestamp to UNIX seconds. The zero time
+/// (`0001-01-01T00:00:00Z`) and unparseable input both yield the zero time's
+/// UNIX value (`-62135596800`).
 pub fn unix_from_rfc3339(s: &str) -> i64 {
     const GO_ZERO_UNIX: i64 = -62_135_596_800;
     if s == ZERO_TIME {
@@ -49,7 +49,7 @@ pub fn unix_from_rfc3339(s: &str) -> i64 {
 }
 
 /// Total nanoseconds since the UNIX epoch for an RFC 3339 UTC timestamp, for
-/// chronological comparison and arithmetic at full precision. The legacy zero time
+/// chronological comparison and arithmetic at full precision. The zero time
 /// and unparseable input sort oldest (`i128::MIN`).
 pub fn unix_nanos_from_rfc3339(s: &str) -> i128 {
     if s.is_empty() || s == ZERO_TIME {
@@ -58,13 +58,13 @@ pub fn unix_nanos_from_rfc3339(s: &str) -> i128 {
     parse_rfc3339_nanos(s).unwrap_or(i128::MIN)
 }
 
-/// Mirrors legacy `time.Time.UnixMilli()` for an RFC 3339 timestamp.
+/// UNIX milliseconds for an RFC 3339 timestamp.
 pub fn unix_millis_from_rfc3339(s: &str) -> i64 {
     (unix_nanos_from_rfc3339(s) / 1_000_000) as i64
 }
 
 /// Returns the RFC 3339 timestamp `seconds` after `base` (RFC3339Nano form,
-/// trailing-zero-trimmed fraction), mirroring `t.Add(d).UTC()`.
+/// trailing-zero-trimmed fraction).
 pub fn add_seconds(base: &str, seconds: i64) -> String {
     let nanos = unix_nanos_from_rfc3339(base) + (seconds as i128) * 1_000_000_000;
     let total_secs = (nanos.div_euclid(1_000_000_000)) as i64;
@@ -72,12 +72,12 @@ pub fn add_seconds(base: &str, seconds: i64) -> String {
     rfc3339_from_unix(total_secs, frac)
 }
 
-/// `true` when `a` is strictly before `b` (mirrors `a.Before(b)`).
+/// `true` when `a` is strictly before `b`.
 pub fn before(a: &str, b: &str) -> bool {
     unix_nanos_from_rfc3339(a) < unix_nanos_from_rfc3339(b)
 }
 
-/// `true` when the RFC 3339 timestamp is the legacy zero time (or empty).
+/// `true` when the RFC 3339 timestamp is the zero time (or empty).
 pub fn is_zero(s: &str) -> bool {
     s.is_empty() || s == ZERO_TIME
 }

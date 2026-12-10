@@ -1,7 +1,4 @@
 //! PostgreSQL wire type constants and the SQL value/type inference rules.
-//!
-//! Parity: `internal/services/redshift/pgwire.rs` (the type OID constants) and
-//! `internal/services/redshift/sql_types.rs`.
 
 pub const PG_TYPE_BOOL_OID: i32 = 16;
 pub const PG_TYPE_BYTEA_OID: i32 = 17;
@@ -26,7 +23,7 @@ pub const PG_TYPE_NUMERIC_OID: i32 = 1700;
 pub const PG_DEFAULT_BACKEND_PID: i32 = 1;
 
 /// One result-column descriptor (name + PG type OID + type size), as carried in
-/// a pgwire RowDescription. Mirrors legacy `pgField`.
+/// a pgwire RowDescription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PgField {
     pub name: String,
@@ -34,8 +31,8 @@ pub struct PgField {
     pub type_size: i16,
 }
 
-/// Mirrors `inferLiteralPGType`: integers → int4, true/false → bool, values
-/// containing `.`/`e`/`E` that parse as floats → float8, everything else varchar.
+/// Integers → int4, true/false → bool, values containing `.`/`e`/`E` that parse
+/// as floats → float8, everything else varchar.
 pub fn infer_literal_pg_type(value: &str) -> (i32, i16) {
     if value.parse::<i64>().is_ok() {
         return (PG_TYPE_INT4_OID, 4);
@@ -49,10 +46,9 @@ pub fn infer_literal_pg_type(value: &str) -> (i32, i16) {
     (PG_TYPE_VARCHAR_OID, -1)
 }
 
-/// Maps a declared column type (`bigint`, `varchar(64)`, `timestamp`, ...)
-/// to its PG type OID. Types outside the table keep the legacy `pgTypeOID`
-/// rules: anything containing "int" is int4, "double"/"float" is float8, and
-/// the rest varchar.
+/// Maps a declared column type (`bigint`, `varchar(64)`, `timestamp`, ...) to
+/// its PG type OID. Types outside the table fall back to these rules: anything
+/// containing "int" is int4, "double"/"float" is float8, and the rest varchar.
 pub fn pg_type_oid(data_type: &str) -> i32 {
     let normalized = data_type.to_lowercase();
     let base = normalized
@@ -110,8 +106,8 @@ pub fn pg_oid_type_size(type_oid: i32) -> i16 {
     }
 }
 
-/// OID → short PG type name (`pgFieldTypeName`), also the declared type a
-/// result column gets in `CREATE TABLE AS`.
+/// OID → short PG type name, also the declared type a result column gets in
+/// `CREATE TABLE AS`.
 pub fn pg_field_type_name(field: &PgField) -> &'static str {
     match field.type_oid {
         PG_TYPE_BOOL_OID => "bool",

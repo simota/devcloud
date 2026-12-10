@@ -1,6 +1,6 @@
-//! Differential-parity tests for message operations (Publish / Pull /
-//! Acknowledge / ModifyAckDeadline + lease expiry / redelivery) against golden
-//! oracles captured from the legacy Pub/Sub REST service.
+//! Differential-parity tests for message operations (Publish / Pull / Acknowledge /
+//! ModifyAckDeadline + lease expiry / redelivery) against recorded fixtures that
+//! pin the exact REST response and persisted-state bytes.
 
 use devcloud_pubsub::model::Subscription;
 use devcloud_pubsub::server::{Config, Server};

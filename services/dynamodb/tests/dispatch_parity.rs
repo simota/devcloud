@@ -1,5 +1,5 @@
-//! Parity tests for tags / resource policy and the `dispatch` HTTP routing
-//! layer, against golden oracles captured from the legacy service.
+//! Parity tests for tags / resource policy and the `dispatch` HTTP routing layer,
+//! against recorded fixtures that pin the exact response and state.json bytes.
 
 use devcloud_dynamodb::model::{AttributeDefinition, KeySchemaElement, Tag};
 use devcloud_dynamodb::requests::{

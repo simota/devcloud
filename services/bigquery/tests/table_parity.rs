@@ -1,10 +1,8 @@
-//! 1:1 port of `internal/services/bigquery/table_test.rs`.
+//! Table and routine catalog tests.
 //!
-//! The legacy tests drive `server.routes().ServeHTTP`; the routing layer arrives
-//! in part 4, so these call the table/routine handlers with the already-routed
-//! parameters — same scenarios, same expected statuses and JSON. The legacy
-//! `TableSnapshot`/`DatasetSnapshot` assertions (dashboard.rs, part 4) are
-//! checked through the storage layer the snapshots read from.
+//! These call the table/routine handlers with already-routed parameters.
+//! Snapshot-level assertions are checked through the storage layer the
+//! dashboard snapshots read from.
 
 use devcloud_bigquery::model::{
     RoutineResource, RoutinesListResponse, TableResource, TablesListResponse,
@@ -33,7 +31,6 @@ fn create_dataset_for_test(server: &Server, project_id: &str, dataset_id: &str) 
     );
 }
 
-/// legacy `createTableForTest` (server_test.rs).
 fn create_table_for_test(server: &Server, project_id: &str, dataset_id: &str, table_id: &str) {
     let body = format!(
         "{{\"tableReference\":{{\"tableId\":\"{table_id}\"}},\"schema\":{{\"fields\":[{{\"name\":\"id\",\"type\":\"STRING\",\"mode\":\"REQUIRED\"}},{{\"name\":\"name\",\"type\":\"STRING\"}},{{\"name\":\"age\",\"type\":\"INTEGER\"}},{{\"name\":\"active\",\"type\":\"BOOLEAN\"}}]}}}}"
@@ -48,7 +45,6 @@ fn create_table_for_test(server: &Server, project_id: &str, dataset_id: &str, ta
     );
 }
 
-// legacy: TestTableCatalogCRUDPersistsBigQueryShape
 #[test]
 fn table_catalog_crud_persists_bigquery_shape() {
     let dir = tempdir();
@@ -147,7 +143,6 @@ fn table_catalog_crud_persists_bigquery_shape() {
     );
 }
 
-// legacy: TestTableListPaginatesWithNextPageToken
 #[test]
 fn table_list_paginates_with_next_page_token() {
     let dir = tempdir();
@@ -200,7 +195,6 @@ fn table_list_paginates_with_next_page_token() {
     );
 }
 
-// legacy: TestTablePartitioningAndClusteringMetadataPersists
 #[test]
 fn table_partitioning_and_clustering_metadata_persists() {
     let dir = tempdir();
@@ -308,8 +302,7 @@ fn table_partitioning_and_clustering_metadata_persists() {
         listed.tables
     );
 
-    // legacy asserts via server.TableSnapshot (dashboard seam, part 4); the
-    // snapshot reads the same persisted table resource.
+    // The table snapshot reads the same persisted table resource.
     let snapshot = server
         .read_table("local-project", "analytics", "events")
         .expect("read table")
@@ -322,7 +315,6 @@ fn table_partitioning_and_clustering_metadata_persists() {
     );
 }
 
-// legacy: TestTableViewAndRoutineMetadataCatalogPersists
 #[test]
 fn table_view_and_routine_metadata_catalog_persists() {
     let dir = tempdir();
@@ -433,8 +425,7 @@ fn table_view_and_routine_metadata_catalog_persists() {
         "listed routines = {listed:?}"
     );
 
-    // legacy asserts via server.DatasetSnapshot (dashboard seam, part 4); the
-    // snapshot reads the same persisted tables/routines.
+    // The dataset snapshot reads the same persisted tables/routines.
     let snapshot_routines = server
         .read_routines("local-project", "analytics")
         .expect("read routines");
@@ -461,7 +452,6 @@ fn table_view_and_routine_metadata_catalog_persists() {
     );
 }
 
-// legacy: TestTableCreateRejectsMissingDatasetDuplicateAndInvalidSchema
 #[test]
 fn table_create_rejects_missing_dataset_duplicate_and_invalid_schema() {
     let dir = tempdir();

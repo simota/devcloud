@@ -1,11 +1,7 @@
-//! Rust reimplementation of the devcloud SQS service (strangler-fig increment
-//! #3 of the legacy-to-Rust transmute).
-//!
-//! Lands incrementally: hashing + validation (part 1), model + persistence
-//! (part 2), queue lifecycle/attributes/tags/policy (part 3), and the message
-//! lifecycle — send/receive/delete/visibility + batches + FIFO dedup + DLQ
-//! redrive + retention cleanup (part 4). The dual-protocol HTTP layer, SigV4,
-//! and the daemon seam follow.
+//! The devcloud SQS service: hashing + validation, model + persistence, queue
+//! lifecycle/attributes/tags/policy, the message lifecycle (send/receive/delete/
+//! visibility + batches + FIFO dedup + DLQ redrive + retention cleanup), SigV4,
+//! and the dual-protocol (JSON + Query) HTTP layer.
 
 pub mod errors;
 pub mod hashing;

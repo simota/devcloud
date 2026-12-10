@@ -1,9 +1,9 @@
 //! Parity tests for the read-only introspection API
-//! (`/_introspect/queues[...]`), asserting the routes and JSON shapes captured
-//! from the legacy server (`internal/services/sqs/{introspect,dashboard}.rs`).
+//! (`/_introspect/queues[...]`), asserting the routes and the JSON shapes the
+//! dashboard depends on.
 //!
 //! `handle_introspect` serializes the body to bytes in struct field-declaration
-//! order (matching legacy `encoding/json`). Content assertions parse those bytes
+//! order. Content assertions parse those bytes
 //! into a `serde_json::Value` (which sorts keys — fine for value equality),
 //! while field-order assertions inspect the raw JSON string directly.
 
@@ -112,7 +112,7 @@ fn snapshot_shape_and_counts() {
     assert!(q.get("tags").is_none(), "empty tags must be omitted");
     assert!(q.get("createdAt").is_some());
 
-    // Field order matches the legacy QueueSnapshot declaration order. Asserted on
+    // Field order is the queue snapshot declaration order. Asserted on
     // the raw JSON string, since a Value round-trip would re-sort the keys.
     let raw = body_str(&out);
     let order = [
@@ -148,11 +148,11 @@ fn queue_detail_messages_and_state() {
     assert_eq!(m["receiveCount"], json!(0));
     // A freshly-sent, unreceived message has no lease and no firstReceiveAt.
     assert!(m.get("firstReceiveAt").is_none());
-    // invisibleUntil is always present (legacy time.Time omitempty keeps the zero).
+    // invisibleUntil is always present (the zero time when unset).
     assert_eq!(m["invisibleUntil"], json!("0001-01-01T00:00:00Z"));
     assert_eq!(value["leases"], json!([]));
 
-    // Message field order matches the legacy MessageSnapshot declaration order.
+    // Message field order is the message snapshot declaration order.
     let raw = body_str(&out);
     assert_keys_in_order(
         &raw,

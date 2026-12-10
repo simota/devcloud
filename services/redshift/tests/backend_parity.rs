@@ -1,5 +1,4 @@
-//! 1:1 port of `internal/services/redshift/backend_test.rs` (memory backend
-//! plus the translator seam tests deferred from part 1).
+//! Memory backend plus translator seam tests.
 
 mod common;
 
@@ -121,7 +120,6 @@ fn redshift_translator_defaults_to_passthrough() {
     );
 }
 
-/// Mirrors legacy `rewriteTranslator` test double.
 struct RewriteTranslator {
     backend_sql: String,
     side_effects: Vec<SideEffect>,
@@ -184,7 +182,6 @@ fn redshift_translator_rejects_unwired_side_effects() {
 
 #[test]
 fn redshift_translator_extracts_table_attributes_for_postgres_backend() {
-    /// Mirrors legacy `recordingBackend`.
     struct RecordingBackend {
         statement: Mutex<String>,
     }

@@ -1,10 +1,9 @@
 //! `devcloud-redshift` binary: serves the Redshift control-plane + Data API
-//! over HTTP and the pgwire SQL protocol over TCP on the loopback addresses the
-//! legacy daemon would have used, persisting state to the same storage root and
-//! reaching COPY/UNLOAD `s3://` URIs through the shared S3 bucket store.
+//! over HTTP and the pgwire SQL protocol over TCP on loopback addresses,
+//! persisting state to the configured storage root and reaching COPY/UNLOAD
+//! `s3://` URIs through the shared S3 bucket store.
 //!
-//! Configuration comes from environment variables (set by
-//! `internal/app/redshift_rust.rs`):
+//! Configuration comes from environment variables:
 //!
 //!   DEVCLOUD_REDSHIFT_ADDR              pgwire (SQL) listen address (host:port)
 //!   DEVCLOUD_REDSHIFT_API_ADDR         control-plane + Data API HTTP address

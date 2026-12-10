@@ -1,9 +1,8 @@
-//! Rust reimplementation of the devcloud **S3** service (strangler-fig increment
-//! #7 — the hub). S3 owns the `BucketStore` boundary that GCS, BigQuery, and
-//! Redshift share, so it is migrated last among the storage services.
+//! devcloud **S3** service. S3 owns the `BucketStore` boundary that GCS,
+//! BigQuery, and Redshift share.
 //!
-//! The crate now covers the repo's S3 full acceptance gate: legacy-compatible JSON
-//! persistence (`json.MarshalIndent` byte-for-byte), bucket/object/multipart
+//! The crate covers the repo's S3 full acceptance gate: JSON persistence
+//! byte-compatible with existing on-disk data, bucket/object/multipart
 //! models, on-disk store behavior, XML responses, selected S3 subresources,
 //! SigV4, HTTP routing, daemon integration, and dashboard event bridging.
 

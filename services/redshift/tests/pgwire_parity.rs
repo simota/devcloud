@@ -1,8 +1,6 @@
-//! 1:1 port of `internal/services/redshift/pgwire_test.rs`.
-//!
-//! Connection-level tests replace legacy `net.Pipe` + goroutine with
-//! `tokio::io::duplex` + `tokio::spawn`; handler-level tests drive the
-//! extended-protocol session over byte buffers exactly as legacy does.
+//! pgwire tests. Connection-level tests use `tokio::io::duplex` +
+//! `tokio::spawn`; handler-level tests drive the extended-protocol session
+//! over byte buffers.
 
 mod common;
 
@@ -35,7 +33,6 @@ fn parse_payload(name: &str, statement: &str, parameter_oids: &[i32]) -> Vec<u8>
     parse
 }
 
-/// Mirrors `bindPayload`.
 fn bind_payload(portal_name: &str, statement_name: &str) -> Vec<u8> {
     let mut bind = Vec::new();
     put_cstring(&mut bind, portal_name);
@@ -46,7 +43,6 @@ fn bind_payload(portal_name: &str, statement_name: &str) -> Vec<u8> {
     bind
 }
 
-/// Mirrors `executePayload`.
 fn execute_payload(portal_name: &str, max_rows: i32) -> Vec<u8> {
     let mut execute = Vec::new();
     put_cstring(&mut execute, portal_name);
@@ -54,7 +50,6 @@ fn execute_payload(portal_name: &str, max_rows: i32) -> Vec<u8> {
     execute
 }
 
-/// Mirrors `bindPayloadWithResultFormats`.
 fn bind_payload_with_result_formats(
     portal_name: &str,
     statement_name: &str,
@@ -72,7 +67,6 @@ fn bind_payload_with_result_formats(
     bind
 }
 
-/// Mirrors `bindPayloadWithTextParams`.
 fn bind_payload_with_text_params(
     portal_name: &str,
     statement_name: &str,

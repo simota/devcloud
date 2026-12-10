@@ -1,9 +1,8 @@
-//! 1:1 port of `internal/services/bigquery/jobs_load_extract_test.rs`.
+//! Load/extract job tests.
 //!
 //! Load/extract jobs read/write `gs://` URIs through the shared S3
-//! `FileBucketStore` (the same on-disk layout the legacy `s3svc.BucketStore`
-//! uses). The upload-load test drives the multipart route through
-//! `routes::handle` exactly like legacy drives `/upload/bigquery/v2/...`.
+//! `FileBucketStore`. The upload-load test drives the multipart
+//! `/upload/bigquery/v2/...` route through `routes::handle`.
 
 use devcloud_bigquery::model::{JobResource, TableDataListResponse, TableResource};
 use devcloud_bigquery::responses::ApiResponse;
@@ -80,7 +79,6 @@ fn insert_rows_for_test(server: &Server, project_id: &str, dataset_id: &str, tab
     );
 }
 
-// legacy: TestJobsInsertLoadJobReadsGCSNDJSON
 #[test]
 fn jobs_insert_load_job_reads_gcs_ndjson() {
     let store_dir = tempdir();
@@ -131,7 +129,6 @@ fn jobs_insert_load_job_reads_gcs_ndjson() {
     );
 }
 
-// legacy: TestJobsInsertLoadJobCanCreateDestinationTableWithSchema
 #[test]
 fn jobs_insert_load_job_can_create_destination_table_with_schema() {
     let store_dir = tempdir();
@@ -200,7 +197,6 @@ fn jobs_insert_load_job_can_create_destination_table_with_schema() {
     );
 }
 
-// legacy: TestJobsInsertLoadJobReadsGCSCSV
 #[test]
 fn jobs_insert_load_job_reads_gcs_csv() {
     let store_dir = tempdir();
@@ -247,7 +243,6 @@ fn jobs_insert_load_job_reads_gcs_csv() {
     );
 }
 
-// legacy: TestJobsInsertLoadJobCSVSkipsLeadingRows
 #[test]
 fn jobs_insert_load_job_csv_skips_leading_rows() {
     let store_dir = tempdir();
@@ -293,7 +288,6 @@ fn jobs_insert_load_job_csv_skips_leading_rows() {
     );
 }
 
-// legacy: TestJobsInsertUploadLoadJobReadsMultipartNDJSON
 #[test]
 fn jobs_insert_upload_load_job_reads_multipart_ndjson() {
     let dir = tempdir();
@@ -336,7 +330,6 @@ fn jobs_insert_upload_load_job_reads_multipart_ndjson() {
     );
 }
 
-// legacy: TestJobsInsertExtractJobWritesGCSNDJSON
 #[test]
 fn jobs_insert_extract_job_writes_gcs_ndjson() {
     let store_dir = tempdir();
@@ -381,7 +374,6 @@ fn jobs_insert_extract_job_writes_gcs_ndjson() {
     );
 }
 
-// legacy: TestJobsInsertExtractJobWritesGCSCSV
 #[test]
 fn jobs_insert_extract_job_writes_gcs_csv() {
     let store_dir = tempdir();

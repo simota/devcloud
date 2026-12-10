@@ -1,9 +1,8 @@
-//! Mirrors the persisted schema from `internal/services/sqs/persistence.rs`.
+//! The persisted `state.json` schema.
 //!
-//! `state.json` is written with legacy `json.NewEncoder(...).Encode(...)`, which
-//! appends a trailing newline. The struct tags below reproduce legacy field
-//! names and `omitempty` semantics exactly so the Rust store and the legacy
-//! dashboard interoperate on the same file during the strangler-fig window.
+//! `state.json` is compact JSON with a trailing newline. The field names and
+//! omit-when-empty rules below are kept exactly so existing data directories
+//! written by earlier devcloud versions still load and round-trip.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{DeduplicationState, MessageState, MoveTaskState};
 
 /// Top-level persisted document. `queues` is always emitted; `moveTasks` is
-/// omitempty (dropped when empty), matching legacy.
+/// dropped when empty.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PersistedState {
     #[serde(rename = "queues", default)]
@@ -25,9 +24,9 @@ pub struct PersistedState {
     pub move_tasks: BTreeMap<String, MoveTaskState>,
 }
 
-/// Mirrors `persistedQueue`. `name`/`url`/`arn`/`attributes`/`createdAt` are
+/// `name`/`url`/`arn`/`attributes`/`createdAt` are
 /// always present; `tags`/`modifiedAt`/`messages`/`sequence`/`dedup` are
-/// omitempty.
+/// omitted when empty.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PersistedQueue {
     #[serde(rename = "name", default)]
@@ -50,7 +49,7 @@ pub struct PersistedQueue {
     pub modified_at: String,
     #[serde(rename = "messages", default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<MessageState>,
-    // legacy: `sequence,omitempty` on a uint64 — dropped only when 0.
+    // Dropped only when 0.
     #[serde(rename = "sequence", default, skip_serializing_if = "is_zero_u64")]
     pub sequence: u64,
     #[serde(rename = "dedup", default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -62,13 +61,13 @@ fn is_zero_u64(v: &u64) -> bool {
 }
 
 impl PersistedState {
-    /// Parses `state.json` content. Mirrors the decode half of `Server.load`.
+    /// Parses `state.json` content.
     pub fn from_json(data: &[u8]) -> Result<Self, String> {
         serde_json::from_slice(data).map_err(|e| e.to_string())
     }
 
-    /// Serializes to the exact bytes legacy writes: compact JSON + a trailing
-    /// newline (from `json.Encoder.Encode`).
+    /// Serializes to the exact `state.json` bytes: compact JSON + a trailing
+    /// newline.
     pub fn to_json_bytes(&self) -> Vec<u8> {
         let mut out = serde_json::to_vec(self).expect("serialize persisted state");
         out.push(b'\n');

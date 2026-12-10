@@ -1,6 +1,6 @@
 //! Differential-parity tests for UpdateItem (SET/REMOVE/ADD/DELETE, arithmetic,
-//! if_not_exists, list_append) against golden oracles captured from the legacy
-//! service.
+//! if_not_exists, list_append) against recorded fixtures that pin the exact
+//! response and state.json bytes.
 
 use std::collections::BTreeMap;
 
@@ -77,7 +77,7 @@ fn update(s: &mut Server, key: Item, expr: &str, v: BTreeMap<String, Value>, ret
     .expect("update")
 }
 
-/// Reproduces the legacy oracle scenario end-to-end and checks every response body
+/// Runs the recorded scenario end-to-end and checks every response body
 /// plus the final state.json, all byte-for-byte.
 #[test]
 fn update_scenario_matches_legacy_oracle() {

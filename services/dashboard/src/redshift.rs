@@ -1,19 +1,19 @@
-//! Redshift dashboard handler — ports `internal/dashboard/redshift_handlers.rs`.
+//! Redshift dashboard handler.
 //!
-//!   READS  -> the redshift service's `/_introspect/` API (redshift/introspect.rs):
+//!   READS  -> the redshift service's `/_introspect/` API (redshift/src/http_api.rs):
 //!             GET {redshift_base}/_introspect/clusters              (full Snapshot)
 //!             GET {redshift_base}/_introspect/catalog               (CatalogSnapshot)
 //!             GET {redshift_base}/_introspect/statements            (StatementSnapshots)
 //!             GET {redshift_base}/_introspect/tables/{schema}/{table}?limit= (TableDetailSnapshot)
 //!
-//!   MUTATION -> the redshift service's `/_control/` API (redshift/control.rs):
+//!   MUTATION -> the redshift service's `/_control/` API:
 //!             POST {redshift_base}/_control/query   {sql,maxRows}  (ExecuteDashboardSQL)
 //!
-//! The introspection bodies are the raw snapshot structs; the legacy dashboard
-//! re-wrapped them into `{clusters}` / `{catalog}` / `{statements}` and the
-//! table detail into `{schema,table,detail,columns,rows}`. We reproduce those
-//! envelopes exactly. The `/_control/query` response (`{result: ...}`) is already
-//! byte-identical to the legacy dashboard, so it relays verbatim.
+//! The introspection bodies are the raw snapshot structs; the dashboard
+//! re-wraps them into `{clusters}` / `{catalog}` / `{statements}` and the
+//! table detail into `{schema,table,detail,columns,rows}` (fixed envelopes the
+//! SPA depends on). The `/_control/query` response (`{result: ...}`) already has
+//! the dashboard's shape, so it relays verbatim.
 
 use serde_json::Value;
 
@@ -191,8 +191,8 @@ pub async fn handle_table(config: &Config, req: &Request) -> Response {
                 .get("columns")
                 .cloned()
                 .unwrap_or(Value::Array(vec![]));
-            // `rows` is `omitempty` in the detail; the legacy dashboard surfaces
-            // `detail.Rows` which marshals to null when empty.
+            // `rows` is omitted from the detail when empty; the dashboard body
+            // carries it as null in that case.
             let rows = detail.get("rows").cloned().unwrap_or(Value::Null);
             Response::json(
                 200,
@@ -274,8 +274,7 @@ fn forward_failure(err: ForwardError) -> Response {
     }
 }
 
-/// Parses the `limit` query parameter (default 100). Mirrors
-/// `positiveLimitFromRequest`: a present-but-invalid value is an error.
+/// Parses the `limit` query parameter (default 100). A present-but-invalid value is an error.
 fn parse_limit(query: &str) -> Result<i64, ()> {
     for pair in query.split('&') {
         if let Some(v) = pair.strip_prefix("limit=") {

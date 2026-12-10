@@ -1,5 +1,4 @@
-//! Response envelope and shared helpers — port of
-//! `internal/services/bigquery/responses.rs`.
+//! Response envelope and shared helpers.
 
 use std::path::Path;
 
@@ -8,9 +7,9 @@ use serde::Serialize;
 use crate::model::{ErrorBody, ErrorItem, ErrorResponse, IamPolicy};
 use crate::wire_json;
 
-/// A rendered handler response: HTTP status + legacy-encoded body (empty for 204),
-/// plus the optional headers the legacy handlers set (`Location` on dataset/table
-/// creation, `Allow` on 405). The HTTP layer (part 4) adds `Server` /
+/// A rendered handler response: HTTP status + encoded body (empty for 204),
+/// plus the optional headers handlers set (`Location` on dataset/table
+/// creation, `Allow` on 405). The HTTP layer adds `Server` /
 /// `WWW-Authenticate` and writes this to the wire.
 #[derive(Debug)]
 pub struct ApiResponse {
@@ -18,13 +17,13 @@ pub struct ApiResponse {
     pub body: Vec<u8>,
     pub location: Option<String>,
     pub allow: Option<String>,
-    /// Set on auth failures (legacy: `WWW-Authenticate: Bearer realm="devcloud-bigquery"`).
+    /// Set on auth failures (`WWW-Authenticate: Bearer realm="devcloud-bigquery"`).
     pub www_authenticate: bool,
 }
 
 impl ApiResponse {
-    /// legacy `writeJSON`: `Content-Type: application/json; charset=utf-8` +
-    /// `json.NewEncoder(w).Encode(value)`.
+    /// `Content-Type: application/json; charset=utf-8` with a newline-terminated
+    /// JSON body.
     pub fn json<T: Serialize>(status: u16, value: &T) -> Self {
         ApiResponse {
             status,
@@ -35,7 +34,7 @@ impl ApiResponse {
         }
     }
 
-    /// legacy `writeError`: the BigQuery error envelope.
+    /// The BigQuery error envelope.
     pub fn error(status: u16, reason: &str, message: &str) -> Self {
         ApiResponse::json(
             status,
@@ -54,14 +53,14 @@ impl ApiResponse {
         )
     }
 
-    /// legacy `methodNotAllowed`: `Allow` header + 405 error envelope.
+    /// `Allow` header + 405 error envelope.
     pub fn method_not_allowed(allow: &str) -> Self {
         let mut response = ApiResponse::error(405, "methodNotAllowed", "method not allowed");
         response.allow = Some(allow.to_string());
         response
     }
 
-    /// Bare `w.WriteHeader(http.StatusNoContent)`.
+    /// Bare 204 with an empty body.
     pub fn no_content() -> Self {
         ApiResponse {
             status: 204,
@@ -87,7 +86,6 @@ impl ApiResponse {
     }
 }
 
-/// legacy `hasChildren`.
 pub(crate) fn has_children(path: &Path) -> bool {
     match std::fs::read_dir(path) {
         Ok(mut entries) => entries.next().is_some(),
@@ -95,17 +93,16 @@ pub(crate) fn has_children(path: &Path) -> bool {
     }
 }
 
-/// legacy `datasetETag`: `"\"<UnixNano>\""`.
+/// `"\"<UnixNano>\""`.
 pub(crate) fn dataset_etag(unix_nanos: i64) -> String {
     format!("\"{unix_nanos}\"")
 }
 
-/// legacy `unixMillisString` for the same instant (`UnixMilli`).
+/// Milliseconds since the epoch for the same instant.
 pub(crate) fn unix_millis_string(unix_nanos: i64) -> String {
     (unix_nanos / 1_000_000).to_string()
 }
 
-/// legacy `defaultString`.
 pub(crate) fn default_string(value: String, fallback: &str) -> String {
     if value.is_empty() {
         fallback.to_string()
@@ -114,8 +111,7 @@ pub(crate) fn default_string(value: String, fallback: &str) -> String {
     }
 }
 
-/// legacy `defaultIAMPolicy`: version 1, etag for `time.Unix(0, 0)` (`"0"`),
-/// empty bindings.
+/// Version 1, etag `"0"`, empty bindings.
 pub(crate) fn default_iam_policy() -> IamPolicy {
     IamPolicy {
         version: 1,
@@ -124,8 +120,7 @@ pub(crate) fn default_iam_policy() -> IamPolicy {
     }
 }
 
-/// legacy `normalizeIAMPolicy`. `now_unix_nanos` feeds the replacement etag when
-/// the stored one is empty (legacy calls `time.Now()` inline).
+/// `now_unix_nanos` feeds the replacement etag when the stored one is empty.
 pub(crate) fn normalize_iam_policy(mut policy: IamPolicy, now_unix_nanos: i64) -> IamPolicy {
     if policy.version == 0 {
         policy.version = 1;
@@ -136,7 +131,7 @@ pub(crate) fn normalize_iam_policy(mut policy: IamPolicy, now_unix_nanos: i64) -
     policy
 }
 
-/// legacy `statusText`: explicit overrides, otherwise `http.StatusText` upper-cased
+/// Explicit overrides, otherwise the standard HTTP reason phrase upper-cased
 /// with spaces replaced by underscores (unknown codes → "").
 pub(crate) fn status_text(status: u16) -> String {
     match status {
@@ -154,7 +149,7 @@ pub(crate) fn status_text(status: u16) -> String {
     .to_string()
 }
 
-/// `net/http.StatusText` for the codes this service can produce.
+/// Standard HTTP reason phrases for the codes this service can produce.
 fn legacy_http_status_text(status: u16) -> &'static str {
     match status {
         200 => "OK",

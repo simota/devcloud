@@ -1,12 +1,11 @@
-//! Mirrors `internal/services/sqs/deadletter_move_tasks.rs` +
-//! `resolveOriginalSourceLocked` (from dashboard.rs): dead-letter source-queue
-//! listing and the message-move-task lifecycle (start / list / cancel).
+//! Dead-letter source-queue listing and the message-move-task lifecycle (start /
+//! list / cancel).
 
 use crate::model::{MoveTaskState, ZERO_TIME};
 use crate::server::{queue_name_from_url, QueueState, Server};
 use crate::time_fmt::{now_rfc3339, unix_nanos_from_rfc3339};
 
-/// A single move-task result projection (mirrors legacy `messageMoveTaskResult`).
+/// A single move-task result projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MessageMoveTaskResult {
     pub task_handle: String,
@@ -29,7 +28,7 @@ impl From<&MoveTaskState> for MessageMoveTaskResult {
 }
 
 impl Server {
-    /// Mirrors `listDeadLetterSourceQueueURLs`: URLs of queues whose RedrivePolicy
+    /// URLs of queues whose RedrivePolicy
     /// names `queue_url`'s queue as the dead-letter target, sorted.
     pub fn list_dead_letter_source_queue_urls(
         &self,
@@ -55,7 +54,7 @@ impl Server {
         Ok(sources)
     }
 
-    /// Mirrors `startMessageMoveTask`: redrives non-deleted messages from the
+    /// Redrives non-deleted messages from the
     /// source queue back to the destination (or each message's original source
     /// when no destination is given), records a COMPLETED task, and persists.
     pub fn start_message_move_task(
@@ -75,7 +74,7 @@ impl Server {
             return Err("destination queue does not exist".into());
         }
 
-        // Mirrors legacy exactly: no retention cleanup here; moved messages are
+        // No retention cleanup here; moved messages are
         // tombstoned in place (Deleted=true), not removed from the slice.
         let now = now_rfc3339();
 
@@ -164,7 +163,7 @@ impl Server {
         Ok(task)
     }
 
-    /// Mirrors `listMessageMoveTasks`: tasks for `source_arn`, newest-first,
+    /// Tasks for `source_arn`, newest-first,
     /// capped at `max_results` (0 → all).
     pub fn list_message_move_tasks(
         &self,
@@ -186,7 +185,7 @@ impl Server {
         tasks.sort_by(|a, b| {
             unix_nanos_from_rfc3339(&b.started_at).cmp(&unix_nanos_from_rfc3339(&a.started_at))
         });
-        // Mirrors legacy: maxResults defaults to and is capped at 10.
+        // maxResults defaults to and is capped at 10.
         let mut limit = max_results;
         if limit <= 0 || limit > 10 {
             limit = 10;
@@ -197,8 +196,8 @@ impl Server {
         Ok(tasks)
     }
 
-    /// Mirrors `cancelMessageMoveTask`: returns the moved count for an existing
-    /// task. (The legacy server does not change task status on cancel.)
+    /// Returns the moved count for an existing task. Cancel does not change the
+    /// task status.
     pub fn cancel_message_move_task(&mut self, task_handle: &str) -> Result<i64, String> {
         if task_handle.is_empty() {
             return Err("TaskHandle is required".into());
@@ -216,7 +215,7 @@ impl Server {
             .map(|(n, _)| n.clone())
     }
 
-    /// Mirrors `resolveOriginalSourceLocked`: the queue whose ARN equals the
+    /// The queue whose ARN equals the
     /// message's recorded dead-letter source.
     fn resolve_original_source(&self, message: &crate::model::MessageState) -> Option<String> {
         if message.dead_letter_source_arn.is_empty() {
@@ -226,7 +225,7 @@ impl Server {
     }
 }
 
-/// Mirrors `redrivePolicyFromQueue`: the policy iff valid (count ≥ 1, ARN set).
+/// The queue's redrive policy iff valid (count ≥ 1, ARN set).
 fn redrive_policy_or_none(
     queue: &crate::server::QueueState,
 ) -> Option<crate::policy::RedrivePolicy> {
@@ -241,7 +240,7 @@ fn redrive_policy_or_none(
     Some(policy)
 }
 
-/// Mirrors `newOpaqueID` — a unique, non-behaviorally-observable id.
+/// A unique, non-behaviorally-observable id.
 fn new_opaque_id(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};

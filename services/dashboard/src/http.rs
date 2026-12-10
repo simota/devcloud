@@ -1,4 +1,4 @@
-//! Minimal HTTP/1.1 socket server for the dashboard, mirroring the hand-rolled
+//! Minimal HTTP/1.1 socket server for the dashboard, following the hand-rolled
 //! pattern in `services/sqs/src/http.rs` (plain tokio reader/writer, tiny
 //! dependency surface — no web framework).
 //!
@@ -31,8 +31,7 @@ pub struct Request {
     pub method: String,
     /// Decoded path component (no query string), e.g. `/api/sqs/queues`.
     pub path: String,
-    /// Raw escaped path exactly as received (used for percent-encoded segments,
-    /// mirroring legacy `r.URL.EscapedPath()` usage in the dashboard handlers).
+    /// Raw escaped path exactly as received (used for percent-encoded segments).
     pub raw_path: String,
     pub query: String,
     pub headers: HashMap<String, String>,
@@ -74,8 +73,7 @@ impl Response {
         }
     }
 
-    /// A `text/plain` error body matching legacy `http.Error` (which appends a
-    /// trailing newline).
+    /// A `text/plain` error body with a trailing newline.
     pub fn text_error(status: u16, message: &str) -> Self {
         Response::new(
             status,
@@ -218,7 +216,7 @@ pub async fn route(config: &Config, req: &Request) -> Response {
         return sqs::handle_queue(config, req).await;
     }
 
-    // Mail — legacy `/api/messages` paths (NOT `/api/mail/*`).
+    // Mail — `/api/messages` paths (NOT `/api/mail/*`).
     if path == "/api/messages" {
         return mail::handle_messages(config, req).await;
     }
@@ -577,8 +575,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Decodes a single percent-encoded path segment, rejecting traversal and
-/// embedded separators — mirrors legacy `dashboardPathParts`
-/// (`internal/dashboard/helpers.rs`). Returns `None` for an invalid segment.
+/// embedded separators. Returns `None` for an invalid segment.
 pub fn path_segment_decode(raw: &str) -> Option<String> {
     let decoded = percent_decode(raw);
     if decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\') {

@@ -1,6 +1,6 @@
-//! Deterministic checksum/ETag helpers matching the legacy S3 store byte-for-byte:
-//! MD5 ETags, the multipart composite ETag, the CRC32C (Castagnoli) base64
-//! checksum, and `Content-MD5` validation.
+//! Deterministic checksum/ETag helpers, byte-stable because stored metadata and
+//! clients depend on them: MD5 ETags, the multipart composite ETag, the CRC32C
+//! (Castagnoli) base64 checksum, and `Content-MD5` validation.
 
 use crate::base64;
 use hmac::{Hmac, Mac};
@@ -26,8 +26,8 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     out
 }
 
-/// CRC32C (Castagnoli) of `data`, big-endian, base64-StdEncoding — matching legacy
-/// `base64.StdEncoding.EncodeToString(be32(crc32.Checksum(data, Castagnoli)))`.
+/// CRC32C (Castagnoli) of `data`, as big-endian bytes encoded with padded
+/// standard base64.
 pub fn crc32c_base64(data: &[u8]) -> String {
     let checksum = crc32c(data);
     base64::std_encode(&checksum.to_be_bytes())
@@ -57,8 +57,7 @@ pub fn md5_etag(data: &[u8]) -> String {
 }
 
 /// Composite multipart ETag: MD5 of the concatenated raw part-MD5s, suffixed with
-/// `-<count>`. If any part ETag is not 16 bytes of hex, falls back to `"<count>"`
-/// (matching the legacy `multipartETag`).
+/// `-<count>`. If any part ETag is not 16 bytes of hex, falls back to `"<count>"`.
 pub fn multipart_etag(part_etags: &[String]) -> String {
     let mut hashes = Vec::with_capacity(part_etags.len() * 16);
     for etag in part_etags {
@@ -73,7 +72,7 @@ pub fn multipart_etag(part_etags: &[String]) -> String {
     format!("\"{:x}-{}\"", hasher.finalize(), part_etags.len())
 }
 
-/// `Content-MD5` validation failure, mirroring the legacy sentinel errors.
+/// `Content-MD5` validation failure.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ContentMd5Error {
     Invalid,
@@ -81,7 +80,7 @@ pub enum ContentMd5Error {
 }
 
 /// Validates a base64 `Content-MD5` header against `body`. An empty header is a
-/// no-op (matching the legacy `validateContentMD5`).
+/// no-op.
 pub fn validate_content_md5(header: &str, body: &[u8]) -> Result<(), ContentMd5Error> {
     if header.is_empty() {
         return Ok(());

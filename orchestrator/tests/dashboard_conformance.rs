@@ -1,16 +1,11 @@
-//! Dashboard GOLDEN CONFORMANCE replay (docs/ROADMAP-go-removal.md Phase 3).
+//! Dashboard golden-file conformance replay.
 //!
-//! This is the legacy-independent half of the dashboard cross-engine oracle. The legacy
-//! side (internal/app/dashboard_golden_test.rs, env-gated capture) froze the legacy
-//! dashboard's normalized responses to repo-root testdata/golden/dashboard/*.json.
-//! This test boots the REAL Rust product (`devcloud up`, the in-process
-//! orchestrator that runs every service + the dashboard), replays the IDENTICAL
-//! seed sequence and route probes, applies the IDENTICAL normalization, and
-//! asserts the normalized live response equals each committed golden.
-//!
-//! Together they replace the live legacy<->Rust differential harness once legacy is gone:
-//! the goldens are the frozen legacy behavior, this replay proves the Rust product
-//! still matches it byte-for-byte (post-normalization).
+//! The committed fixtures in repo-root testdata/golden/dashboard/*.json hold the
+//! dashboard's normalized responses. This test boots the REAL product
+//! (`devcloud up`, the in-process orchestrator that runs every service + the
+//! dashboard), replays the seed sequence and route probes the goldens were
+//! captured with, applies the normalization below, and asserts the normalized
+//! live response equals each committed golden byte-for-byte.
 //!
 //! Boot model: subprocess. We spawn the built `devcloud` binary
 //! (env!("CARGO_BIN_EXE_devcloud")) with `up` inside a temp workspace, after a
@@ -21,11 +16,11 @@
 //!
 //! Seeding reuses `devcloud_dashboard::forward` (the crate's hand-rolled HTTP/1.1
 //! client) for every provider-protocol call, and a raw tokio TCP SMTP dialog for
-//! the mail message — mirroring seedMail in the legacy harness.
+//! the mail message.
 //!
-//! ── NORMALIZATION SPEC (BYTE-CRITICAL — IDENTICAL to dashboard_golden_test.rs) ─
+//! ── NORMALIZATION SPEC (BYTE-CRITICAL — the goldens were normalized this way) ─
 //!
-//! The legacy golden was captured from random temp dirs + random ports; this replay
+//! The goldens were captured from random temp dirs + random ports; this replay
 //! runs the default config (fixed ports, .devcloud/data). Nondeterministic AND
 //! config-dependent fields are collapsed to placeholders on BOTH sides before
 //! compare. Applied to the PARSED JSON body:
@@ -45,27 +40,24 @@
 //!
 //! Plus ONE documented wiring-difference mask, applied to the two registry routes
 //! (/api/services, /api/dashboard/services) on BOTH sides: the `status` field of
-//! the `redshift` and `redis` service entries is replaced with "<WIRING>". The legacy
-//! golden world (bootParityWorld) does not boot redshift/redis, so it reports them
+//! the `redshift` and `redis` service entries is replaced with "<WIRING>". The
+//! goldens were captured without redshift/redis booted, so they report them
 //! "disabled"; the real orchestrator always wires the redshift base (-> "running")
 //! while redis stays "disabled". That status is pure wiring, not behavior, and is
-//! the only field that legitimately differs between the artificial parity world
-//! and the shipped product, so it is masked symmetrically. Every other service's
-//! status is asserted unmasked.
+//! the only field that legitimately differs between the capture setup and the
+//! shipped product, so it is masked symmetrically. Every other service's status
+//! is asserted unmasked.
 //!
-//! Deliberate post-legacy additions: the `applicationautoscaling`, `ssm`, `sts`,
-//! `lambda`, and `cloudrun` entries in the two registry goldens. The legacy dashboard never had
-//! those services; the entries were appended when the Rust dashboard gained their
-//! pages, so the goldens track intended current behavior, not a byte-frozen
-//! legacy capture, for those rows.
+//! Later additions: the `applicationautoscaling`, `ssm`, `sts`, `lambda`, and
+//! `cloudrun` entries in the two registry goldens were appended when the
+//! dashboard gained their pages, so the goldens track intended current behavior
+//! for those rows.
 //!
 //! ── ROUTE SET ─────────────────────────────────────────────────────────────────
 //!
-//! The 20 body-bearing routes captured by the legacy side (compareBody=true rows).
-//! Header-only/SPA/legacy-redirect rows and /api/events (WS) are intentionally NOT
-//! golden-replayed here (no stable body); their status/header/substring parity is
-//! covered by the differential harness while it lives, and by the dashboard
-//! crate's own unit tests. Omissions are listed in the Builder report.
+//! The 20 body-bearing routes. Header-only/SPA/redirect rows and /api/events (WS)
+//! are intentionally NOT golden-replayed here (no stable body); their
+//! status/header behavior is covered by the dashboard crate's own unit tests.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -98,7 +90,7 @@ fn svc_base(port: u16) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-// ── golden file shape (mirrors goldenFile in dashboard_golden_test.rs) ─────────
+// ── golden file shape ─────────────────────────────────────────────────────────
 
 #[derive(serde::Deserialize)]
 struct GoldenFile {
@@ -114,7 +106,7 @@ struct GoldenFile {
     body: Value,
 }
 
-/// Route names captured by the legacy side, in the same order.
+/// Golden route names, in capture order.
 const GOLDEN_ROUTE_NAMES: &[&str] = &[
     "api-services",
     "api-dashboard-services",
@@ -279,7 +271,7 @@ async fn check_route(dir: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
-// ── normalization (shared spec; mirror of dashboard_golden_test.rs) ────────────
+// ── normalization (must match how the goldens were normalized) ────────────────
 
 /// Applies the per-route wiring mask (registry routes only), then the recursive
 /// value normalization.
@@ -291,7 +283,7 @@ fn normalize_root(route: &str, mut v: Value) -> Value {
 }
 
 /// Replaces the `status` of the redshift + redis service entries with "<WIRING>"
-/// (the one documented parity-world vs shipped-product wiring difference).
+/// (the one documented capture-setup vs shipped-product wiring difference).
 fn mask_registry_wiring(v: &mut Value) {
     if let Some(services) = v.get_mut("services").and_then(Value::as_array_mut) {
         for entry in services {
@@ -359,7 +351,7 @@ fn is_generated_id_key(key: &str) -> bool {
 }
 
 /// RFC3339 / RFC3339Nano: "YYYY-MM-DDTHH:MM:SS" + optional ".<digits>" +
-/// ("Z" | "±HH:MM"). Hand-rolled to mirror the legacy isRFC3339Timestamp exactly.
+/// ("Z" | "±HH:MM"). Hand-rolled; must classify exactly as the goldens were normalized.
 fn is_rfc3339_timestamp(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() < 20 {
@@ -426,7 +418,7 @@ fn normalize_url_authority(s: &str) -> Option<String> {
     None
 }
 
-/// Filesystem path that varies between runs. Mirror of legacy isStoragePath.
+/// Filesystem path that varies between runs.
 fn is_storage_path(s: &str) -> bool {
     if s.contains("://") {
         return false; // a URL, handled above
@@ -437,7 +429,7 @@ fn is_storage_path(s: &str) -> bool {
     s.contains(".devcloud") || s.contains("/buckets")
 }
 
-/// >=32 hex chars (ETag/md5/sha), optional surrounding quotes. Mirror of legacy.
+/// >=32 hex chars (ETag/md5/sha), optional surrounding quotes.
 fn is_long_hex(s: &str) -> bool {
     let t = s.trim_matches('"');
     if t.len() < 32 {
@@ -447,7 +439,6 @@ fn is_long_hex(s: &str) -> bool {
 }
 
 /// Canonical JSON: sorted keys (BTreeMap), compact, no trailing newline.
-/// Mirrors the legacy marshalCanonical sorted-key serialization.
 fn canonical(v: &Value) -> String {
     let sorted = to_sorted(v);
     serde_json::to_string(&sorted).expect("serialize canonical")
@@ -614,7 +605,7 @@ async fn seed_s3() {
     };
     put("/parity-bucket", "").await;
     put("/parity-bucket/docs/a.txt", "hello parity").await;
-    // Deletable keys (one per engine) mirror the legacy seed; harmless extras here.
+    // Deletable keys (one per engine) are part of the seed the goldens were captured with.
     put("/parity-bucket/delete-go.txt", "delete me (go)").await;
     put("/parity-bucket/delete-rust.txt", "delete me (rust)").await;
 }
@@ -637,7 +628,7 @@ async fn seed_gcs() {
     .await;
 }
 
-/// Raw SMTP dialog over tokio TCP, mirroring seedMail: deliver one "Parity"
+/// Raw SMTP dialog over tokio TCP: deliver one "Parity"
 /// message. The Rust SMTP server greets 220, replies 250 to HELO/MAIL/RCPT, 354
 /// to DATA, 250 after the terminating ".".
 async fn seed_mail() {

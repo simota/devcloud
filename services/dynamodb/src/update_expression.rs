@@ -1,9 +1,7 @@
 //! UpdateExpression evaluation: SET / REMOVE / ADD / DELETE.
 //!
-//! Mirrors `internal/services/dynamodb/{update_expressions,expression_tokens}.rs`.
-//! Operates in place on a mutable item (the merged key + existing attributes),
-//! exactly as legacy `applyUpdateExpression` does. Number arithmetic delegates to
-//! `crate::number` (legacy `big.Rat` semantics).
+//! Operates in place on a mutable item (the merged key + existing attributes).
+//! Number arithmetic delegates to `crate::number` (exact decimals).
 
 use std::collections::BTreeMap;
 
@@ -16,8 +14,7 @@ use crate::number;
 type Names = BTreeMap<String, String>;
 type Values = BTreeMap<String, Value>;
 
-/// Applies an UpdateExpression to `target` in place. Mirrors
-/// `applyUpdateExpression`.
+/// Applies an UpdateExpression to `target` in place.
 pub fn apply_update_expression(
     target: &mut Item,
     expression: &str,
@@ -136,7 +133,7 @@ fn evaluate_update_value(
     Err(format!("missing expression attribute value {expression}"))
 }
 
-/// `addAttributeValue`: numeric add, or set union for SS/NS/BS. `current == None`
+/// Numeric add, or set union for SS/NS/BS. `current == None`
 /// means the attribute is absent.
 pub fn add_attribute_value(current: Option<&Value>, increment: &Value) -> Result<Value, String> {
     let inc_obj = increment.as_object();
@@ -177,7 +174,7 @@ fn negate_number_attribute(value: &Value) -> Result<Value, String> {
     Ok(json!({ "N": negated }))
 }
 
-/// `deleteAttributeValue`: removes set members. Returns `(updated, remove)`:
+/// Removes set members. Returns `(updated, remove)`:
 /// `remove == true` means delete the whole attribute; `updated == None &&
 /// !remove` means leave the attribute unchanged (absent current).
 pub fn delete_attribute_value(
@@ -255,7 +252,7 @@ fn subtract_strings(left: &[String], right: &[String]) -> Vec<String> {
         .collect()
 }
 
-// --- tokenizers (mirror expression_tokens.rs) ------------------------------
+// --- tokenizers ------------------------------------------------------------
 
 struct UpdateClause {
     keyword: String,

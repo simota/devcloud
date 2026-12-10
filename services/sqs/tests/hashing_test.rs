@@ -1,5 +1,4 @@
-//! Golden-oracle parity tests for the SQS MD5 hashing, captured from the legacy
-//! `md5Hex` / `md5OfMessageAttributes` for identical inputs.
+//! Parity tests for the SQS MD5 hashing against known digests for fixed inputs.
 
 use std::collections::BTreeMap;
 
@@ -14,8 +13,7 @@ fn attr(data_type: &str, string_value: &str, binary_value: &str) -> MessageAttri
     }
 }
 
-// All expected digests below are captured from the legacy md5Hex /
-// md5OfMessageAttributes for identical inputs (golden oracle).
+// All expected digests below are known-good values for these inputs.
 #[test]
 fn md5_hex_matches_legacy() {
     assert_eq!(md5_hex("hello"), "5d41402abc4b2a76b9719d911017c592");

@@ -1,4 +1,4 @@
-//! WebSocket event relay — Rust port of legacy `internal/eventsrelay`.
+//! WebSocket event relay.
 //!
 //! Taps a single `tokio::sync::mpsc::UnboundedReceiver<String>` (each item is
 //! a JSON object `{"type":..,"service":..,"payload":..}` emitted by a service
@@ -7,7 +7,7 @@
 //!
 //! ## Wire protocol
 //!
-//! Matches legacy `eventsrelay` frame-for-frame:
+//! Frames (kept exactly; dashboard clients depend on them):
 //!
 //! | Frame | JSON |
 //! |-------|------|
@@ -16,7 +16,7 @@
 //! | keepalive     | `{"type":"ping","seq":<current>}` |
 //! | slow consumer | `{"type":"resync","seq":<n>,"reason":"slow-consumer"}` |
 //!
-//! Fields that would be zero/false/empty are omitted (`omitempty`-equivalent via
+//! Fields that would be zero/false/empty are omitted (via
 //! `#[serde(skip_serializing_if)]`).
 //!
 //! ## Public entry point
@@ -47,14 +47,14 @@ use tokio_tungstenite::tungstenite::handshake::server::{
 use tokio_tungstenite::tungstenite::Message;
 
 // ---------------------------------------------------------------------------
-// Constants (mirror legacy eventsrelay)
+// Constants
 // ---------------------------------------------------------------------------
 
 /// Bounded send-queue per client. On overflow the event is dropped and the
 /// client receives a resync frame before the next delivered event.
 const CLIENT_QUEUE_SIZE: usize = 256;
 
-/// Keepalive ping interval — mirrors legacy `pingInterval = 15 * time.Second`.
+/// Keepalive ping interval.
 const PING_INTERVAL: Duration = Duration::from_secs(15);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -64,8 +64,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A single JSON text frame sent to a relay client.
 ///
-/// Serialisation matches legacy `json:",omitempty"` semantics: `event`, `dropped`,
-/// and `reason` are skipped when absent/false/empty.
+/// `event`, `dropped`, and `reason` are skipped when absent/false/empty.
 #[derive(Debug, Serialize)]
 struct Frame {
     #[serde(rename = "type")]
@@ -162,7 +161,7 @@ impl Client {
     }
 
     /// Non-blocking enqueue. Silently skips events that don't match the topic
-    /// filter. Sets `dropped` on queue overflow (mirrors legacy client.enqueue).
+    /// filter. Sets `dropped` on queue overflow.
     fn enqueue(&self, se: &SeqEvent) {
         if !self.topics.is_empty() && !self.topics.contains(&se.service) {
             return;
@@ -172,7 +171,7 @@ impl Client {
         }
     }
 
-    /// Atomically reports and clears the dropped flag (mirrors legacy takeDropped).
+    /// Atomically reports and clears the dropped flag.
     fn take_dropped(&self) -> bool {
         self.dropped.swap(false, Ordering::AcqRel)
     }
@@ -223,10 +222,8 @@ impl RelayState {
 
 /// Returns an RFC3339 / ISO-8601 UTC timestamp string from `SystemTime`.
 ///
-/// Produces the same layout as legacy `time.Time` JSON marshaling:
-/// `"2006-01-02T15:04:05.999999Z"` (sub-second digits omitted when zero,
-/// microseconds when non-zero). Matches what the legacy relay injects when it
-/// wraps `events.Event`.
+/// Layout: `"2006-01-02T15:04:05.999999Z"` (sub-second digits omitted when zero,
+/// microseconds when non-zero), the wire timestamp format clients expect.
 fn now_rfc3339() -> String {
     let now = SystemTime::now();
     let dur = now
@@ -301,7 +298,7 @@ fn is_leap(y: u64) -> bool {
 
 /// Parses the incoming event JSON string and injects a `"timestamp"` field if
 /// absent (the source service crates omit it — the relay is the authority for
-/// wire timestamps, mirroring legacy `events.Bus.Publish` behaviour).
+/// wire timestamps).
 ///
 /// Returns the enriched `serde_json::Value` plus the `service` string for topic
 /// filtering.
@@ -309,7 +306,7 @@ fn enrich_event(raw: &str) -> Option<(serde_json::Value, String)> {
     let mut obj: serde_json::Value = serde_json::from_str(raw).ok()?;
     let map = obj.as_object_mut()?;
 
-    // Inject timestamp when absent (matches legacy bus.Publish: "if zero, set now").
+    // Inject timestamp when absent.
     if !map.contains_key("timestamp") {
         map.insert(
             "timestamp".to_string(),
@@ -363,8 +360,6 @@ fn query_param(query: &str, key: &str) -> String {
 
 /// Drives a single WebSocket connection: sends hello, then relays events from
 /// the client queue interleaved with keepalive pings.
-///
-/// Mirrors legacy `Relay.ServeHTTP` inner loop.
 async fn serve_client(
     ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
     state: Arc<RelayState>,
@@ -527,8 +522,7 @@ async fn run_listener(
 
     // Accept loop: upgrades each TCP connection to a WebSocket and spawns a
     // per-client serve task. Uses `accept_hdr_async` to extract `?topics=` from
-    // the HTTP upgrade request during the handshake (mirrors legacy parseTopics
-    // call inside ServeHTTP).
+    // the HTTP upgrade request during the handshake.
     let mut srx_accept = shutdown_rx.clone();
     let mut clients = tokio::task::JoinSet::new();
     loop {
@@ -840,7 +834,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["type"], "hello");
         assert_eq!(v["seq"], 42);
-        // dropped=false and empty reason are omitted (omitempty-equivalent).
+        // dropped=false and empty reason are omitted.
         assert!(v.get("dropped").is_none());
         assert!(v.get("event").is_none());
         assert!(v.get("reason").is_none());

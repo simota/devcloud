@@ -1,4 +1,4 @@
-//! Standalone Mail server binary for the strangler-fig seam.
+//! Standalone Mail server binary.
 //!
 //! Configuration is passed via environment variables:
 //!   DEVCLOUD_MAIL_ADDR          SMTP listen address, e.g. 127.0.0.1:11025 (required)
@@ -237,8 +237,7 @@ async fn wait_watch(mut rx: watch::Receiver<bool>) {
     }
 }
 
-/// Resolves when SIGINT or SIGTERM arrives, mirroring the legacy daemon's
-/// context-cancellation shutdown.
+/// Resolves when SIGINT or SIGTERM arrives.
 async fn shutdown_signal() {
     #[cfg(unix)]
     {

@@ -17,8 +17,8 @@ fn main() {
     tonic_build::configure()
         // Clients are emitted for the in-process gRPC conformance test
         // (`tests/grpc_conformance.rs`), which drives the tonic servers via the
-        // generated `*Client` types over a loopback channel. The legacy daemon seam
-        // never uses them, so they sit unused in non-test builds — harmless.
+        // generated `*Client` types over a loopback channel. The server never
+        // uses them, so they sit unused in non-test builds — harmless.
         .build_client(true)
         .build_server(true)
         .compile_protos(&protos, &[proto_root])

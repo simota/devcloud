@@ -2,7 +2,7 @@
 name = "devcloud-event-relay"
 version = "0.1.0"
 edition = "2021"
-description = "WebSocket event relay for the devcloud dashboard — Rust port of internal/eventsrelay. Fans dashboard event JSON out to connected clients."
+description = "WebSocket event relay for the devcloud dashboard. Fans dashboard event JSON out to connected clients."
 
 [lib]
 name = "devcloud_event_relay"

@@ -1,9 +1,7 @@
-//! Mirrors `internal/services/applicationautoscaling/types.rs`.
-//!
-//! Wire serialization is pinned to legacy `encoding/json`: struct fields keep
-//! their declaration order, `omitempty` maps to `skip_serializing_if`, and
-//! map-valued fields use `BTreeMap` / `serde_json::Value` (both sorted) to
-//! match legacy sorted-key map marshaling.
+//! Wire and `state.json` serialization is pinned so existing clients and data
+//! keep working: struct fields keep their declaration order, optional fields use
+//! `skip_serializing_if`, and map-valued fields use `BTreeMap` /
+//! `serde_json::Value` (both sorted) so map keys are emitted in sorted order.
 
 use std::collections::BTreeMap;
 
@@ -21,12 +19,11 @@ pub struct ScalableTarget {
     pub MaxCapacity: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub RoleARN: String,
-    // legacy tags this `omitempty`, but `encoding/json`'s omitempty has NO effect on
-    // struct values (only nil pointers / empty maps/slices / zero scalars), so
-    // legacy always emits `"SuspendedState":{}`. Match that — do NOT skip it.
+    // Always emitted, even when empty: existing state files and clients expect
+    // `"SuspendedState":{}`. Do NOT skip it.
     #[serde(default)]
     pub SuspendedState: SuspendedState,
-    /// RFC 3339 UTC string (legacy `time.Time`).
+    /// RFC 3339 UTC string.
     pub CreationTime: String,
 }
 
@@ -75,8 +72,8 @@ pub struct ScheduledAction {
     pub CreationTime: String,
 }
 
-// --- Request types (all fields optional on the wire; mirror legacy pointer/zero
-//     semantics with Option/defaults) ---
+// --- Request types (all fields optional on the wire; absent fields map to
+//     Option/defaults) ---
 
 #[derive(Debug, Default, Deserialize)]
 pub struct RegisterScalableTargetRequest {
@@ -261,7 +258,7 @@ pub struct ListTagsForResourceResponse {
     pub Tags: BTreeMap<String, String>,
 }
 
-// --- Persistence schema (mirrors legacy `persistedState`) ---
+// --- Persistence schema ---
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct PersistedState {

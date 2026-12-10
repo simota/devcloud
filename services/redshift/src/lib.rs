@@ -1,17 +1,12 @@
-//! devcloud Redshift service — Rust reimplementation (strangler-fig increment #10).
+//! devcloud Redshift service.
 //!
-//! Parity target: `internal/services/redshift`. Part 1 ports the SQL
-//! foundation: the PG value/type system, statement parsing, predicate
-//! evaluation, the in-memory SQL engine, the catalog emulation
-//! (information_schema / pg_catalog / SVV / STL / STV), the dashboard catalog
-//! snapshot, and the `SqlBackend` trait boundary with its closure-backed
-//! memory implementation. Part 2 ports the Redshift→PostgreSQL SQL translator
-//! (`internal/services/redshift/translator`) and wires it into `execute_sql`.
-//! Part 3 ports the pgwire protocol server (codec, simple + extended query
-//! protocols), SQL batch execution, statement history, and state.json
-//! persistence. Later parts add the Data API + control plane, COPY/UNLOAD,
-//! and the Postgres backend.
-//! See `README.md` for the migration order and parity discipline.
+//! Covers the PG value/type system, statement parsing, predicate evaluation,
+//! the in-memory SQL engine, the catalog emulation (information_schema /
+//! pg_catalog / SVV / STL / STV), the dashboard catalog snapshot, the
+//! `SqlBackend` trait boundary with its memory and Postgres implementations,
+//! the Redshift→PostgreSQL SQL translator, the pgwire protocol server (codec,
+//! simple + extended query protocols), SQL batch execution, statement history,
+//! state.json persistence, the Data API + control plane, and COPY/UNLOAD.
 
 use std::sync::OnceLock;
 use tokio::sync::mpsc::UnboundedSender;

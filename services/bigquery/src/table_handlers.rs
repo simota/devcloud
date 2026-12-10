@@ -1,9 +1,8 @@
-//! Table CRUD handlers — port of
-//! `internal/services/bigquery/table_handlers.rs`.
+//! Table CRUD handlers.
 //!
 //! Same shape as `dataset_handlers`: plain methods on [`Server`] taking
 //! pre-routed parameters and returning an [`ApiResponse`]; the HTTP routing
-//! layer (part 4) maps paths/methods onto them.
+//! layer (`routes`) maps paths/methods onto them.
 
 use crate::model::{TableListItem, TableResource, TablesListResponse};
 use crate::responses::{dataset_etag, default_string, unix_millis_string, ApiResponse};
@@ -14,7 +13,7 @@ use crate::validation::{
 };
 
 impl Server {
-    /// `POST /bigquery/v2/projects/{p}/datasets/{d}/tables` (legacy `createTable`).
+    /// `POST /bigquery/v2/projects/{p}/datasets/{d}/tables`.
     pub fn create_table(&self, project_id: &str, dataset_id: &str, body: &[u8]) -> ApiResponse {
         match self.read_dataset(project_id, dataset_id) {
             Err(_) => return ApiResponse::error(500, "backendError", "internal error"),
@@ -103,7 +102,7 @@ impl Server {
         ApiResponse::json(200, &resource).with_location(location)
     }
 
-    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/tables/{t}` (legacy `getTable`).
+    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/tables/{t}`.
     pub fn get_table(&self, project_id: &str, dataset_id: &str, table_id: &str) -> ApiResponse {
         match self.read_table(project_id, dataset_id, table_id) {
             Err(_) => ApiResponse::error(500, "backendError", "internal error"),
@@ -116,7 +115,7 @@ impl Server {
         }
     }
 
-    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/tables` (legacy `listTables`).
+    /// `GET /bigquery/v2/projects/{p}/datasets/{d}/tables`.
     pub fn list_tables(&self, project_id: &str, dataset_id: &str, query: &Query) -> ApiResponse {
         match self.read_dataset(project_id, dataset_id) {
             Err(_) => return ApiResponse::error(500, "backendError", "internal error"),
@@ -172,7 +171,7 @@ impl Server {
     }
 
     /// `PATCH`/`PUT /bigquery/v2/projects/{p}/datasets/{d}/tables/{t}`
-    /// (legacy `patchTable`; `replace` distinguishes PUT from PATCH).
+    /// (`replace` distinguishes PUT from PATCH).
     pub fn patch_table(
         &self,
         project_id: &str,
@@ -207,9 +206,8 @@ impl Server {
         {
             return ApiResponse::error(400, "invalid", "tableReference must match request table");
         }
-        // legacy gates on `request.Schema.Fields != nil`; the Rust model keeps a
-        // plain Vec, so an explicit `"fields": []` patch (which clears the
-        // schema in legacy) is indistinguishable from an absent schema here.
+        // The model keeps a plain Vec, so an explicit `"fields": []` patch is
+        // indistinguishable from an absent schema and does not clear it.
         if !request.schema.fields.is_empty() {
             if let Err(message) = validate_table_schema(&request.schema) {
                 return ApiResponse::error(400, "invalid", &message);
@@ -264,8 +262,7 @@ impl Server {
         ApiResponse::json(200, &existing)
     }
 
-    /// `DELETE /bigquery/v2/projects/{p}/datasets/{d}/tables/{t}`
-    /// (legacy `deleteTable`).
+    /// `DELETE /bigquery/v2/projects/{p}/datasets/{d}/tables/{t}`.
     pub fn delete_table(&self, project_id: &str, dataset_id: &str, table_id: &str) -> ApiResponse {
         let table_lock = self.table_lock(project_id, dataset_id, table_id);
         let _guard = table_lock.lock().unwrap();

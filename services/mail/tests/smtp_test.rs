@@ -1,7 +1,5 @@
-//! 1:1 parity port of `internal/services/mail/smtp_test.rs`.
-//!
-//! `net.Pipe` + goroutine → `tokio::io::duplex` + spawned task. The client
-//! helper mirrors the legacy `smtpTestClient`, including multiline-reply assembly.
+//! SMTP session tests over `tokio::io::duplex` + a spawned task. The client
+//! helper assembles multiline replies.
 
 use std::sync::Arc;
 
@@ -51,7 +49,7 @@ impl TestClient {
         }
     }
 
-    /// Mirrors `smtpTestClient.readReply`: assemble multiline replies (`NNN-`).
+    /// Assembles multiline replies (`NNN-`).
     async fn read_reply(&mut self) -> String {
         let mut line = self.read_raw_line().await;
         let mut lines = vec![line.clone()];

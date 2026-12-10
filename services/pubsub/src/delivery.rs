@@ -1,13 +1,12 @@
 //! Delivery-record time helpers.
 //!
-//! Mirrors the `time.Time` arithmetic in
-//! `internal/services/pubsub/{message_handlers,retention_leases}.rs`. Delivery
-//! timestamps are RFC3339 strings; the legacy zero time is `0001-01-01T00:00:00Z`.
+//! Delivery timestamps are RFC3339 strings; the zero time is
+//! `0001-01-01T00:00:00Z`.
 //! These helpers compare/add seconds in UNIX space.
 
 use crate::model::ZERO_TIME;
 
-/// True for the legacy zero time (`0001-01-01T00:00:00Z`) or an empty string.
+/// True for the zero time (`0001-01-01T00:00:00Z`) or an empty string.
 pub fn is_zero(value: &str) -> bool {
     value.is_empty() || value == ZERO_TIME
 }
@@ -22,7 +21,7 @@ pub fn unix_secs(value: &str) -> i64 {
         .unwrap_or(i64::MIN)
 }
 
-/// True when `value` is strictly after `now_secs` (legacy `t.After(now)`); the
+/// True when `value` is strictly after `now_secs`; the
 /// zero time is never after.
 pub fn after(value: &str, now_secs: i64) -> bool {
     !is_zero(value) && unix_secs(value) > now_secs

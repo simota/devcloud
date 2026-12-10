@@ -1,14 +1,9 @@
 //! Rust-native gRPC **conformance** test for the Pub/Sub gRPC wire surface.
 //!
-//! This is the Phase-3 (legacy-removal) successor to the legacy-hosted differential
-//! harness `internal/services/pubsub/grpc_parity_test.rs`. That harness ran each
-//! engine-agnostic RPC sequence against BOTH the in-process legacy server (bufconn,
-//! "source of truth") AND the Rust `devcloud-pubsub` subprocess, applying the
-//! SAME hardcoded behavioral assertions to each. When legacy is deleted that oracle
-//! is gone — so the assertions are lifted here verbatim and run against the Rust
-//! gRPC server only. The assertions ARE the spec: this is behavioral
-//! conformance, not byte-golden comparison, and no legacy / subprocess / golden file
-//! is involved.
+//! Each test runs an engine-agnostic RPC sequence against the gRPC server and
+//! applies hardcoded behavioral assertions. The assertions ARE the spec: this is
+//! behavioral conformance, not byte-exact comparison, and no subprocess or
+//! fixture file is involved.
 //!
 //! How the server boots in-process (no subprocess): each test constructs a
 //! `Server` over a fresh temp storage dir, wraps it in `Arc<Mutex<…>>` (the same
@@ -48,8 +43,8 @@ use tonic::Code;
 
 const PROJECT: &str = "devcloud";
 
-/// Engine-agnostic config for a conformance scenario — the Rust counterpart of
-/// the legacy harness's `parityConfig` (only the knobs the scenarios share).
+/// Engine-agnostic config for a conformance scenario (only the knobs the
+/// scenarios share).
 #[derive(Clone, Default)]
 struct EngineConfig {
     default_ack_deadline: i64,
@@ -57,8 +52,7 @@ struct EngineConfig {
     streaming_pull_disabled: bool,
 }
 
-/// A connected set of tonic clients plus the project the engine serves —
-/// the Rust counterpart of the legacy harness's `engineConn`.
+/// A connected set of tonic clients plus the project the engine serves.
 struct Engine {
     publisher: PublisherClient<Channel>,
     subscriber: SubscriberClient<Channel>,
@@ -128,7 +122,7 @@ async fn connect(endpoint: &str) -> Channel {
     panic!("connect {endpoint}: {last_err:?}");
 }
 
-/// Unique temp dir per call (mirrors the legacy `t.TempDir()` per-engine isolation).
+/// Unique temp dir per call (per-engine isolation).
 fn temp_dir() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -143,12 +137,12 @@ fn temp_dir() -> String {
     dir.to_string_lossy().to_string()
 }
 
-/// `topicName` — the legacy harness's resource-name helper.
+/// Topic resource name helper.
 fn topic_name(project: &str, id: &str) -> String {
     format!("projects/{project}/topics/{id}")
 }
 
-/// `paritySubName` — subscription resource name helper.
+/// Subscription resource name helper.
 fn sub_name(project: &str, id: &str) -> String {
     format!("projects/{project}/subscriptions/{id}")
 }
@@ -162,9 +156,7 @@ fn schema_name(project: &str, id: &str) -> String {
 }
 
 // --- Scenarios -------------------------------------------------------------
-// Each #[tokio::test] is the Rust port of one `t.Run(...)` subtest in
-// grpc_parity_test.rs, with the legacy bufconn leg dropped. Default config matches
-// the legacy `parityConfig{project: "devcloud", defaultAckDeadline: 30}`.
+// Default config: project "devcloud", default ack deadline 30s.
 
 fn default_cfg() -> EngineConfig {
     EngineConfig {
@@ -555,8 +547,7 @@ async fn streaming_pull_flow_control() {
         .expect("Publish");
 
     // Drive the bidi stream from an mpsc channel so the test can interleave
-    // sending acks with awaiting responses (mirrors the legacy stream.Send /
-    // stream.Recv interleaving).
+    // sending acks with awaiting responses.
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<StreamingPullRequest>();
     tx.send(StreamingPullRequest {
         subscription: subscription.clone(),
@@ -819,7 +810,6 @@ async fn streaming_pull_disabled() {
 
 /// Retention expiry: with a 1s retention window, a published message aged past
 /// the window must be expired before delivery — a unary Pull returns 0 messages.
-/// Mirrors `TestPubSubGRPCParityRetentionExpiry` (Rust leg).
 #[tokio::test]
 async fn retention_expiry() {
     const RETENTION_SECONDS: i64 = 1;
@@ -862,7 +852,7 @@ async fn retention_expiry() {
         .expect("Publish");
 
     // Let the message age past the 1s retention window (real wall-clock: the
-    // cleanup runs off system time, same as the legacy subprocess leg).
+    // cleanup runs off system time).
     tokio::time::sleep(Duration::from_millis(
         (RETENTION_SECONDS as u64) * 1000 + 1200,
     ))
@@ -888,8 +878,8 @@ async fn retention_expiry() {
 // --- streaming helpers -----------------------------------------------------
 
 /// Await the next StreamingPullResponse that actually carries messages.
-/// The legacy test treats each `Recv()` as delivering messages; the Rust server may
-/// surface empty keep-alive frames, so skip those to match the legacy semantics.
+/// The server may surface empty keep-alive frames, so skip those: each call
+/// returns a response that delivers messages.
 async fn next_response(
     stream: &mut tonic::Streaming<StreamingPullResponse>,
 ) -> Result<StreamingPullResponse, tonic::Status> {

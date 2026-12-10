@@ -1,6 +1,5 @@
 //! The inventory plane on `FileBucketStore`: configuration CRUD plus CSV report
-//! generation (header + per-object rows + manifest). Ported 1:1 from the legacy
-//! `store_inventory.rs`.
+//! generation (header + per-object rows + manifest).
 
 use crate::base64;
 use crate::csv::write_csv;

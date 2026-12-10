@@ -1,9 +1,4 @@
 //! Dashboard catalog + statement snapshot types and safe SQL preview helpers.
-//!
-//! Parity: the catalog/statement slice of `internal/services/redshift/snapshot.rs`
-//! (`CatalogSnapshot`, `StatementSnapshot`, `Server.StatementSnapshots`) plus
-//! `safeSQLPreview` / `redshiftQueryID` from `dataapi.rs`. The dashboard SQL
-//! runner (`ExecuteDashboardSQL`) arrives with the Data API port (part 4).
 
 use serde::Serialize;
 
@@ -19,8 +14,7 @@ use crate::server::{default_str, Server, ServerShared, StatementRecord};
 use crate::sql_parse::split_sql_statements;
 use crate::storage::unix_seconds;
 
-/// Carries the failing statement snapshot alongside the error, mirroring legacy
-/// `ExecuteDashboardSQL` returning `(QueryResultSnapshot{Statement: ...}, err)`.
+/// Carries the failing statement snapshot alongside the error.
 #[derive(Debug)]
 pub struct DashboardSqlError {
     pub statement: StatementSnapshot,
@@ -35,7 +29,7 @@ impl std::fmt::Display for DashboardSqlError {
 
 impl std::error::Error for DashboardSqlError {}
 
-/// Mirrors the service-level `Snapshot` (control-plane status + clusters).
+/// Service-level snapshot (control-plane status + clusters).
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ServiceSnapshot {
     pub status: String,
@@ -100,7 +94,6 @@ pub struct TableColumnSnapshot {
     pub identity: bool,
 }
 
-/// Mirrors `TableDetailSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TableDetailSnapshot {
     pub table: TableSnapshot,
@@ -109,7 +102,6 @@ pub struct TableDetailSnapshot {
     pub rows: Vec<Vec<String>>,
 }
 
-/// Mirrors `QueryFieldSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct QueryFieldSnapshot {
     pub name: String,
@@ -117,7 +109,6 @@ pub struct QueryFieldSnapshot {
     pub type_name: String,
 }
 
-/// Mirrors `QueryResultSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct QueryResultSnapshot {
     pub statement: StatementSnapshot,
@@ -129,7 +120,6 @@ pub struct QueryResultSnapshot {
     pub command_tag: String,
 }
 
-/// Mirrors `StatementSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct StatementSnapshot {
     pub id: String,
@@ -160,8 +150,7 @@ pub struct StatementSnapshot {
 }
 
 impl Server {
-    /// Mirrors `Server.StatementSnapshots` (ids sorted byte-wise, which is the
-    /// BTreeMap iteration order).
+    /// Ids sorted byte-wise, which is the BTreeMap iteration order.
     pub fn statement_snapshots(&self) -> Vec<StatementSnapshot> {
         let state = self.shared.lock_state();
         state
@@ -171,8 +160,8 @@ impl Server {
             .collect()
     }
 
-    /// Mirrors `Server.TableDetailSnapshot`: table metadata, columns, and up to
-    /// `limit` rows (default 100). Returns `None` when the table is missing.
+    /// Table metadata, columns, and up to `limit` rows (default 100). Returns
+    /// `None` when the table is missing.
     pub fn table_detail_snapshot(
         &self,
         schema_name: &str,
@@ -214,9 +203,9 @@ impl Server {
         Some(detail)
     }
 
-    /// Mirrors `Server.ExecuteDashboardSQL`: runs each `;`-split statement
-    /// through the translator+backend path, records redacted SQL history, and
-    /// returns the last statement's columns/rows (capped at `max_rows`).
+    /// Runs each `;`-split statement through the translator+backend path,
+    /// records redacted SQL history, and returns the last statement's
+    /// columns/rows (capped at `max_rows`).
     pub fn execute_dashboard_sql(
         &self,
         sql: &str,
@@ -281,7 +270,7 @@ impl Server {
         })
     }
 
-    /// Mirrors `Server.Snapshot` (service status snapshot).
+    /// Service status snapshot.
     pub fn service_snapshot(&self) -> ServiceSnapshot {
         let config = &self.shared.config;
         ServiceSnapshot {
@@ -297,12 +286,12 @@ impl Server {
 }
 
 impl ServerShared {
-    /// Mirrors `clusterSnapshotsLocked` (sorted by identifier = BTreeMap order).
+    /// Sorted by identifier (BTreeMap order).
     pub(crate) fn cluster_snapshots_locked(&self) -> Vec<ClusterSnapshot> {
         self.lock_state().clusters.values().cloned().collect()
     }
 
-    /// Mirrors `Server.clusterSnapshot` (the configured/default cluster).
+    /// The configured/default cluster.
     pub(crate) fn cluster_snapshot(&self) -> ClusterSnapshot {
         let id = default_cluster_identifier(&self.config.cluster_identifier);
         if let Some(cluster) = self.lock_state().clusters.get(&id) {
@@ -311,7 +300,6 @@ impl ServerShared {
         cluster_snapshot_from_config(&self.config)
     }
 
-    /// Mirrors `Server.serverlessNamespace`.
     pub(crate) fn serverless_namespace(&self) -> ServerlessNamespace {
         let cluster = self.cluster_snapshot();
         let database = default_str(
@@ -325,7 +313,6 @@ impl ServerShared {
         }
     }
 
-    /// Mirrors `Server.serverlessWorkgroup`.
     pub(crate) fn serverless_workgroup(&self) -> ServerlessWorkgroup {
         let cluster = self.cluster_snapshot();
         ServerlessWorkgroup {
@@ -343,7 +330,6 @@ impl ServerShared {
     }
 }
 
-/// Mirrors `statementSnapshotFromStatement`.
 pub(crate) fn statement_snapshot_from_record(stmt: &StatementRecord) -> StatementSnapshot {
     let (preview, redacted, truncated) = safe_sql_preview(&stmt.query_string, 200);
     StatementSnapshot {
@@ -365,7 +351,6 @@ pub(crate) fn statement_snapshot_from_record(stmt: &StatementRecord) -> Statemen
 }
 
 impl ServerShared {
-    /// Mirrors `Server.CatalogSnapshot`.
     pub(crate) fn catalog_snapshot(&self) -> CatalogSnapshot {
         let state = self.lock_state();
         let mut snapshot = CatalogSnapshot {
@@ -407,9 +392,9 @@ impl ServerShared {
     }
 }
 
-/// Mirrors `safeSQLPreview`: whitespace-collapsed preview, fully redacted when
-/// any credential-ish token appears, truncated to `max_bytes` otherwise.
-/// Returns (preview, redacted, truncated).
+/// Whitespace-collapsed preview, fully redacted when any credential-ish token
+/// appears, truncated to `max_bytes` otherwise. Returns (preview, redacted,
+/// truncated).
 pub(crate) fn safe_sql_preview(sql: &str, max_bytes: usize) -> (String, bool, bool) {
     let preview = sql.split_whitespace().collect::<Vec<_>>().join(" ");
     if preview.is_empty() || max_bytes == 0 {
@@ -439,8 +424,8 @@ pub(crate) fn safe_sql_preview(sql: &str, max_bytes: usize) -> (String, bool, bo
     (preview[..end].to_string(), false, true)
 }
 
-/// Mirrors `redshiftQueryID`: deterministic numeric id derived from the
-/// statement id with legacy exact wrapping/negation arithmetic (never 0).
+/// Deterministic numeric id derived from the statement id (never 0). The exact
+/// wrapping/negation arithmetic is kept so ids match earlier devcloud versions.
 pub(crate) fn redshift_query_id(id: &str) -> i64 {
     let mut result: i64 = 0;
     for ch in id.chars() {

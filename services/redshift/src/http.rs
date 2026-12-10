@@ -2,9 +2,8 @@
 //!
 //! Same idiom as `services/bigquery/src/http.rs`: reads one request per
 //! connection, dispatches through [`crate::http_api::Server::dispatch_http`]
-//! (the `ServeHTTP` parity entry point), and writes a legacy-shaped response.
-//! This is the HTTP half of legacy `Server.Run` (`runAPI`); the pgwire half
-//! (`runSQL`) is started concurrently from `serve_sql` in `pgwire.rs`.
+//! and writes the response. The pgwire half is started concurrently from
+//! `serve_sql` in `pgwire.rs`.
 
 use std::collections::BTreeMap;
 use std::future::Future;

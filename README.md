@@ -697,7 +697,7 @@ Useful env vars:
 | `services/lambda` | AWS Lambda-compatible REST API with local python/node handler execution. |
 | `services/cloudrun` | Cloud Run Admin API v2 plus a reverse proxy to locally run service processes. |
 | `services/dashboard` | Local Web UI, embedded React assets, and dashboard APIs. |
-| `docs/` | Product and compatibility designs. |
+| `docs/` | Design-time records; README and code win where they differ. |
 | `mock/` | UI design mocks. |
 | `scripts/*-autoloop/verify.sh` | Per-service acceptance gates. |
 | `scripts/check-repo.sh` | Repository rules checked in CI (gate stages, documented config keys, tracked state, commit messages). |
@@ -708,4 +708,4 @@ Useful env vars:
 - devcloud is a local emulator. It intentionally does not implement cloud IAM, billing, availability, or production security guarantees.
 - Runtime data under `.devcloud/` should not be committed.
 - Default development credentials are `dev/dev` for local S3 and DynamoDB strict-mode smoke tests.
-- Compatibility targets are driven by the scripts and design docs in `docs/`; unsupported provider APIs should be added deliberately with tests.
+- Unsupported provider APIs should be added deliberately, with tests and an acceptance-gate check.

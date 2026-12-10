@@ -1,8 +1,7 @@
 //! Catalog emulation: information_schema, pg_catalog, SVV/STL/STV views.
 //!
-//! Parity: `internal/services/redshift/catalog.rs` — substring-based dispatch
-//! over the statement, fixed synthetic result shapes, and a post-shaping pass
-//! (`shapeCatalogResult`) that applies projection/WHERE/ORDER BY/LIMIT/COUNT
+//! Substring-based dispatch over the statement, fixed synthetic result shapes,
+//! and a post-shaping pass that applies projection/WHERE/ORDER BY/LIMIT/COUNT
 //! to the synthetic rows.
 
 use std::sync::Arc;
@@ -23,7 +22,6 @@ use crate::sql_predicates::{
     sort_rows_by_source_column,
 };
 
-/// Mirrors `isCatalogSelect`.
 pub(crate) fn is_catalog_select(lower: &str) -> bool {
     lower.starts_with("select ")
         && (lower.contains(" information_schema.")
@@ -35,7 +33,7 @@ pub(crate) fn is_catalog_select(lower: &str) -> bool {
 }
 
 impl ServerShared {
-    /// Mirrors `selectCatalog`: dispatch by substring, then shape the result.
+    /// Dispatch by substring, then shape the result.
     pub(crate) fn select_catalog(
         self: &Arc<Self>,
         statement: &str,
@@ -86,7 +84,6 @@ impl ServerShared {
     }
 }
 
-/// Mirrors `shapeCatalogResult`.
 fn shape_catalog_result(statement: &str, result: QueryResult) -> Result<QueryResult, SqlError> {
     let lower = statement.to_ascii_lowercase();
     let Some(from_index) = lower.find(" from ") else {
@@ -143,7 +140,6 @@ fn shape_catalog_result(statement: &str, result: QueryResult) -> Result<QueryRes
     Ok(QueryResult { fields, rows, tag })
 }
 
-/// Mirrors `splitCatalogFromClause`.
 fn split_catalog_from_clause(rest: &str) -> (String, String) {
     for separator in [" where ", " order by ", " limit "] {
         let (table_part, clause_part) = split_clause(rest, separator);
@@ -157,7 +153,6 @@ fn split_catalog_from_clause(rest: &str) -> (String, String) {
     (first_catalog_token(rest), String::new())
 }
 
-/// Mirrors `firstCatalogToken`.
 fn first_catalog_token(value: &str) -> String {
     value
         .split_whitespace()
@@ -166,8 +161,8 @@ fn first_catalog_token(value: &str) -> String {
         .to_string()
 }
 
-/// Mirrors `splitSelectClauses`, quirks included (a trailing `order by ... limit`
-/// split can reset an already-found LIMIT, exactly like legacy).
+/// Quirks included: a trailing `order by ... limit` split can reset an
+/// already-found LIMIT.
 fn split_select_clauses(value: &str) -> (String, String, String) {
     let clause_part = value.trim();
     let lower = clause_part.to_ascii_lowercase();
@@ -196,8 +191,8 @@ fn split_select_clauses(value: &str) -> (String, String, String) {
     (where_part, order_part, limit_part)
 }
 
-/// Mirrors `tableFromQueryResult`: a synthetic table whose columns mirror the
-/// result fields (used to evaluate WHERE/ORDER BY against catalog rows).
+/// A synthetic table whose columns mirror the result fields (used to evaluate
+/// WHERE/ORDER BY against catalog rows).
 pub(crate) fn table_from_query_result(result: &QueryResult) -> Table {
     Table {
         columns: columns_from_fields(&result.fields),
@@ -225,7 +220,6 @@ fn select_tag(rows: &[Vec<String>]) -> String {
     format!("SELECT {}", rows.len())
 }
 
-/// Mirrors `catalogSchemata`.
 fn catalog_schemata(config: &SharedConfig, db: &Database) -> QueryResult {
     let rows: Vec<Vec<String>> = db
         .schemas
@@ -249,7 +243,6 @@ fn catalog_schemata(config: &SharedConfig, db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogTables`.
 fn catalog_tables(config: &SharedConfig, db: &Database) -> QueryResult {
     let rows = catalog_table_rows(config, db);
     QueryResult {
@@ -264,7 +257,6 @@ fn catalog_tables(config: &SharedConfig, db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogColumns`.
 fn catalog_columns(config: &SharedConfig, db: &Database) -> QueryResult {
     let rows = catalog_column_rows(config, db);
     QueryResult {
@@ -283,7 +275,6 @@ fn catalog_columns(config: &SharedConfig, db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGNamespace`.
 fn catalog_pg_namespace(db: &Database) -> QueryResult {
     let rows: Vec<Vec<String>> = db
         .schemas
@@ -298,7 +289,6 @@ fn catalog_pg_namespace(db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGDatabase`.
 fn catalog_pg_database(config: &SharedConfig) -> QueryResult {
     QueryResult {
         fields: vec![
@@ -321,7 +311,6 @@ fn catalog_pg_database(config: &SharedConfig) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGClass`.
 fn catalog_pg_class(db: &Database) -> QueryResult {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -344,7 +333,6 @@ fn catalog_pg_class(db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGAttribute`.
 fn catalog_pg_attribute(db: &Database) -> QueryResult {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -371,7 +359,6 @@ fn catalog_pg_attribute(db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGTables`.
 fn catalog_pg_tables(config: &SharedConfig, db: &Database) -> QueryResult {
     let mut rows = Vec::new();
     for row in catalog_table_rows(config, db) {
@@ -395,7 +382,6 @@ fn catalog_pg_tables(config: &SharedConfig, db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGType`.
 fn catalog_pg_type() -> QueryResult {
     let rows = vec![
         vec![
@@ -435,7 +421,6 @@ fn catalog_pg_type() -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGUser`.
 fn catalog_pg_user(config: &SharedConfig) -> QueryResult {
     QueryResult {
         fields: vec![
@@ -456,7 +441,7 @@ fn catalog_pg_user(config: &SharedConfig) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogSVVTableInfo` (skips plain views, includes MVs).
+/// Skips plain views, includes MVs.
 fn catalog_svv_table_info(db: &Database) -> QueryResult {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -488,7 +473,6 @@ fn catalog_svv_table_info(db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogSVVColumns`.
 fn catalog_svv_columns(config: &SharedConfig, db: &Database) -> QueryResult {
     let rows = catalog_column_rows(config, db);
     QueryResult {
@@ -507,7 +491,6 @@ fn catalog_svv_columns(config: &SharedConfig, db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogSVVMVInfo`.
 fn catalog_svv_mv_info(config: &SharedConfig, db: &Database) -> QueryResult {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -539,7 +522,7 @@ fn catalog_svv_mv_info(config: &SharedConfig, db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogPGTableDef` (skips plain views, includes MVs).
+/// Skips plain views, includes MVs.
 fn catalog_pg_table_def(db: &Database) -> QueryResult {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -585,7 +568,7 @@ fn catalog_pg_table_def(db: &Database) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogSTLQuery` (statement history; populated by parts 3-4).
+/// Statement history.
 fn catalog_stl_query(state: &ServerState) -> QueryResult {
     let rows: Vec<Vec<String>> = state
         .statements
@@ -610,7 +593,6 @@ fn catalog_stl_query(state: &ServerState) -> QueryResult {
     }
 }
 
-/// Mirrors `catalogSTVRecents`.
 fn catalog_stv_recents() -> QueryResult {
     QueryResult {
         fields: vec![int4_field("pid"), varchar_field("status")],
@@ -619,7 +601,6 @@ fn catalog_stv_recents() -> QueryResult {
     }
 }
 
-/// Mirrors `catalogTableRowsLocked`.
 fn catalog_table_rows(config: &SharedConfig, db: &Database) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -635,7 +616,6 @@ fn catalog_table_rows(config: &SharedConfig, db: &Database) -> Vec<Vec<String>> 
     rows
 }
 
-/// Mirrors `catalogColumnRowsLocked`.
 fn catalog_column_rows(config: &SharedConfig, db: &Database) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     for (schema_name, schema_state) in &db.schemas {
@@ -657,8 +637,8 @@ fn catalog_column_rows(config: &SharedConfig, db: &Database) -> Vec<Vec<String>>
     rows
 }
 
-/// Mirrors `catalogTableOID`: a deterministic hash of `schema.table` with
-/// legacy exact wrapping/negation arithmetic.
+/// A deterministic hash of `schema.table`. The exact wrapping/negation
+/// arithmetic is kept so OIDs match earlier devcloud versions.
 fn catalog_table_oid(schema_name: &str, table_name: &str) -> String {
     let mut value: i64 = 10000;
     for ch in format!("{schema_name}.{table_name}").chars() {

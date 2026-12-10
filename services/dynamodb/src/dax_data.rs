@@ -426,7 +426,7 @@ fn item_operation(
 
     server.expire_ttl_items(server.now_unix())?;
     let state = &server.tables[table];
-    // The legacy JSON store preserves the spelling of numeric keys. Recover
+    // The JSON item store preserves the spelling of numeric keys. Recover
     // that spelling when a CBOR number refers to an item written via HTTP.
     if !state.items.contains_key(&canonical_key) && key.values().any(|attr| attr.get("N").is_some())
     {

@@ -1,6 +1,5 @@
 //! The multipart-upload plane on `FileBucketStore`: create/upload-part/list/
-//! complete/abort and the per-bucket upload listing. Ported 1:1 from the legacy
-//! `store_multipart.rs`. The on-disk layout is
+//! complete/abort and the per-bucket upload listing. The on-disk layout is
 //! `multipart/<uploadId>/{upload.json, parts/<00001>/{part.json, body}}`.
 
 use crate::hashes::{md5_etag, multipart_etag, validate_content_md5, ContentMd5Error};

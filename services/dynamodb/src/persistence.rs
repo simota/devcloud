@@ -1,11 +1,10 @@
-//! `state.json` persistence — byte-compatible with the legacy service.
+//! `state.json` persistence, byte-compatible with the files earlier devcloud
+//! versions wrote so existing data directories still load.
 //!
-//! Mirrors `persistedState` / `persistedTable` in
-//! `internal/services/dynamodb/persistence.rs`. The legacy service writes
-//! `state.json` via `json.NewEncoder(file).Encode` — **compact, trailing
-//! newline**, struct fields in declaration order, map keys sorted. `tables` is
+//! `state.json` is **compact with a trailing newline**, struct fields in
+//! declaration order, map keys sorted. `tables` is
 //! always present; the other three top-level maps and the per-table optional
-//! fields all use legacy `omitempty` (an empty map/slice/string/nil pointer is
+//! fields are omitted when empty (an empty map/slice/string/absent value is
 //! dropped). `to_state_json` routes through `wire_json::to_vec`.
 
 use std::collections::BTreeMap;
@@ -107,7 +106,7 @@ impl PersistedState {
         serde_json::from_slice(data)
     }
 
-    /// Encodes to the exact `state.json` byte layout the legacy service writes:
+    /// Encodes to the exact `state.json` byte layout existing data depends on:
     /// compact, struct-field-ordered, sorted map keys, HTML-escaped, trailing
     /// newline.
     pub fn to_state_json(&self) -> Vec<u8> {
@@ -121,8 +120,8 @@ mod tests {
 
     #[test]
     fn basic_state_round_trips_byte_for_byte() {
-        // Golden oracle captured from the legacy service (CreateTable + PutItem with
-        // `<`, `>`, `&`, nested L/M, BOOL, N attributes).
+        // Fixture state after CreateTable + PutItem with `<`, `>`, `&`, nested
+        // L/M, BOOL, N attributes.
         let fixture = include_bytes!("../tests/fixtures/state_basic.json");
         let state = PersistedState::from_slice(fixture).expect("decode fixture");
         let encoded = state.to_state_json();
@@ -137,8 +136,8 @@ mod tests {
 
     #[test]
     fn empty_state_emits_only_tables() {
-        // `tables` has no omitempty; the other three top-level maps are dropped
-        // when empty, matching legacy.
+        // `tables` is always written; the other three top-level maps are dropped
+        // when empty.
         let state = PersistedState::default();
         assert_eq!(state.to_state_json(), b"{\"tables\":{}}\n".to_vec());
     }

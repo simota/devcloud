@@ -1,8 +1,5 @@
-//! 1:1 port of `internal/services/bigquery/dataset_test.rs`.
-//!
-//! The legacy tests drive `server.routes().ServeHTTP`; the routing layer arrives
-//! in part 4, so these call the dataset handlers with the already-routed
-//! parameters — same scenarios, same expected statuses and JSON.
+//! Dataset catalog tests. These call the dataset handlers with already-routed
+//! parameters.
 
 use devcloud_bigquery::model::{DatasetResource, DatasetsListResponse};
 use devcloud_bigquery::responses::ApiResponse;
@@ -30,7 +27,6 @@ fn create_dataset_for_test(server: &Server, project_id: &str, dataset_id: &str) 
     );
 }
 
-// legacy: TestDatasetCatalogCRUDPersistsBigQueryShape
 #[test]
 fn dataset_catalog_crud_persists_bigquery_shape() {
     let dir = tempdir();
@@ -136,7 +132,6 @@ fn dataset_catalog_crud_persists_bigquery_shape() {
     );
 }
 
-// legacy: TestDatasetCreateRejectsDuplicateAndUnsafeIDs
 #[test]
 fn dataset_create_rejects_duplicate_and_unsafe_ids() {
     let dir = tempdir();
@@ -173,7 +168,6 @@ fn dataset_create_rejects_duplicate_and_unsafe_ids() {
     );
 }
 
-// legacy: TestDatasetListPaginatesWithNextPageToken
 #[test]
 fn dataset_list_paginates_with_next_page_token() {
     let dir = tempdir();

@@ -1,35 +1,21 @@
-# Repository Guidelines
+# devcloud
 
-## Project Structure & Module Organization
+One Rust binary (`devcloud-orchestrator`) that runs local emulators of Mail, S3, GCS, DynamoDB, BigQuery, SQS, Pub/Sub, Redshift, Redis, Application Auto Scaling, SSM, STS, Lambda, and Cloud Run, plus a React dashboard. The goal is deterministic local testing, not provider parity.
 
-`orchestrator` contains the main CLI and in-process supervisor (`init`, `up`, `reset`, `dashboard`). Runtime service crates live under `services/*`, including the local dashboard and every provider-compatible service. The React dashboard source lives in `web/dashboard/`, and its built assets are embedded from `services/dashboard/assets/react`. Product and UI designs are in `docs/`; the `design-*.md` and `spec-v0.md` files are design-time records, so `README.md` and the code win where they differ (see `docs/ROADMAP.md`). Design mocks live in `mock/mail` and `mock/s3`; these are reference artifacts, not production runtime code. Automation and acceptance gates live in `scripts/`, including `mail-autoloop` and `s3-autoloop`.
+## Verify
 
-## Build, Test, and Development Commands
+- `cargo test --workspace` and `cargo fmt --all -- --check`. Building requires `protoc` (`protobuf-compiler`). `scripts/check-repo.sh` checks the repository rules.
+- To check a service's behavior end to end, run `VERIFY_STAGE=full bash scripts/<svc>-autoloop/verify.sh`. `foundation` is the fast stage.
+- If you could not run a check, report it as not run. Do not report it as passing.
 
-- `cargo test --workspace`: run all Rust unit and integration tests.
-- `cargo run -p devcloud-orchestrator -- help`: verify CLI command routing.
-- `cargo run -p devcloud-orchestrator -- up`: start local services using `.devcloud/config.yaml`.
-- `cargo build -p devcloud-orchestrator`: build the CLI binary.
-- `VERIFY_STAGE=full bash scripts/mail-autoloop/verify.sh`: run the Mail MVP acceptance gate.
-- `VERIFY_STAGE=foundation bash scripts/s3-autoloop/verify.sh`: run the current S3 foundation gate.
-- `scripts/mail-e2e.sh`: run the Mail browser/API smoke test.
+## Rules
 
-For mocks, run commands inside the mock directory, for example `cd mock/s3 && npm install && npm run build`.
+- Never log credentials, Authorization headers, signatures, message bodies, or object payloads.
+- Each service has a `relaxed` auth mode and a stricter mode. `relaxed` is the default, and the tests and gates assume it. Gate any new credential check on the mode string.
+- Config keys are parsed in `orchestrator/src/config.rs` and documented in the README "Configuration" section; check-repo fails on undocumented keys. Each standalone `devcloud-<svc>` binary reads the `DEVCLOUD_*` variables listed at the top of its `src/main.rs`.
+- Runtime data belongs under `.devcloud/`, which is gitignored. Never commit it.
+- Commit messages use Conventional Commits (`fix(s3): ...`) with no Co-Authored-By or "generated with" lines. CI checks this.
 
-## Coding Style & Naming Conventions
+## Layout
 
-Use idiomatic Rust with `cargo fmt` formatting and standard-library-first implementations where practical. Keep crate/module names short and lowercase (`mail`, `dashboard`, `s3`). Tests should sit beside the module or under the crate's `tests/` directory and use clear behavior names. Keep runtime data under `.devcloud/` and avoid adding production dependencies unless justified.
-
-"Legacy" in code comments: unless it names a provider feature (BigQuery Legacy SQL / `useLegacySql`, GCS legacy bucket and object ACL roles), "legacy" means devcloud's former Go implementation (its daemon, dashboard, handlers, tests, and golden oracles, including the on-disk formats it wrote). That code is not in this repository: such references record where a behavior came from, while the contract is what the Rust tests pin. Describe the behavior itself in new comments instead of citing the Go code.
-
-## Testing Guidelines
-
-Add focused Rust tests for new behavior and keep `cargo test --workspace` passing. Acceptance scripts should remain deterministic and stage-based. Use `VERIFY_STAGE=foundation` for fast checks and `VERIFY_STAGE=full` before claiming a service MVP is complete.
-
-## Commit & Pull Request Guidelines
-
-Follow the existing Conventional Commit style: `feat(mail): ...`, `docs(s3): ...`, `test: ...`, `fix: ...`. Keep commits scoped and avoid mixing generated loop state with source changes. PRs should include a concise summary, verification commands run, linked issue or design reference when relevant, and screenshots for Web UI changes.
-
-## Security & Configuration Tips
-
-Do not log credentials, authorization headers, signatures, message bodies, or object payloads. Keep generated state files such as `runner.log`, `state.env`, and `.devcloud/` out of commits. The production dashboard is served by the Rust dashboard crate from embedded Vite assets.
+`orchestrator/` holds the CLI (`init`, `up`, `reset`), the config, and the supervisor. `services/<svc>/` has one crate per service. `web/dashboard/` is the dashboard UI source. Some directories have their own AGENTS.md with notes for that area. `docs/` contains design-time records. Where they disagree with README.md or the code, README.md and the code are correct.

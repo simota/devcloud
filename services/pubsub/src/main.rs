@@ -1,10 +1,8 @@
 //! `devcloud-pubsub` binary: serves BOTH the Pub/Sub **gRPC** and **REST**
-//! protocols, sharing one in-memory state behind an `Arc<Mutex<Server>>` — the
-//! same way the legacy daemon shares one `*Server` between its gRPC adapter and REST
-//! handlers. State persists to byte-compatible `resources.json` / `pubsub.json`.
+//! protocols, sharing one in-memory state behind an `Arc<Mutex<Server>>`. State
+//! persists to byte-compatible `resources.json` / `pubsub.json`.
 //!
-//! Configuration comes from environment variables (set by the legacy daemon seam in
-//! `internal/app/pubsub_rust.rs`):
+//! Configuration comes from environment variables:
 //!
 //!   DEVCLOUD_PUBSUB_REST_ADDR        REST listen address (host:port)
 //!   DEVCLOUD_PUBSUB_GRPC_ADDR        gRPC listen address (host:port)
@@ -77,7 +75,7 @@ fn main() {
         .expect("build tokio runtime");
 
     runtime.block_on(async move {
-        // The gRPC and REST tasks share ONE state (mirrors the legacy single *Server).
+        // The gRPC and REST tasks share ONE state.
         let shared = Arc::new(Mutex::new(server));
 
         let rest_handle = if rest_addr.is_empty() {

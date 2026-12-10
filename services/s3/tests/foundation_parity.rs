@@ -1,6 +1,6 @@
-//! Part 1 parity: the bucket/object metadata JSON and the helper outputs must
-//! match golden oracles captured from the legacy S3 store (`writeJSONFile`,
-//! `crc32cBase64`, `multipartETag`).
+//! The bucket/object metadata JSON and the helper outputs (indented JSON
+//! writer, CRC32C base64, multipart ETag) must match the expected bytes
+//! exactly, since existing on-disk data depends on them.
 
 use devcloud_s3::hashes::{crc32c_base64, multipart_etag};
 use devcloud_s3::model::{

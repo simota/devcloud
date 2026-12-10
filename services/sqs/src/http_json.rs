@@ -1,11 +1,8 @@
-//! JSON-protocol (AWS JSON 1.0) HTTP dispatch for SQS, mirroring the JSON paths
-//! of `routes.rs` + the per-operation handlers.
+//! JSON-protocol (AWS JSON 1.0) HTTP dispatch for SQS.
 //!
 //! `dispatch_json(target, body)` is the directly-testable core: it takes an
 //! `X-Amz-Target` operation name + a JSON request body and returns the HTTP
-//! status, the `__type` error code (if any), and the JSON response value —
-//! exactly what `writeJSON` / `writeJSONError` would emit. The Query/XML
-//! protocol and the socket server land in a later part.
+//! status, the `__type` error code (if any), and the JSON response value.
 
 use serde_json::{json, Map, Value};
 
@@ -53,8 +50,8 @@ fn json_error(status: u16, code: &str, message: &str) -> JsonOutcome {
     JsonOutcome::error(status, code, message)
 }
 
-/// Maps a logic error to its AWS code (via the responses.rs substring rules) at
-/// HTTP 400, matching the per-operation `writeProtocolError(errorCode(err), …)`.
+/// Maps a logic error to its AWS code (via the `errors::error_code` substring
+/// rules) at HTTP 400.
 /// `pub(crate)`: also used by the async `ReceiveMessage` long-poll dispatcher
 /// in `http.rs`, which bypasses `dispatch_json` to avoid holding the server
 /// lock across the wait (see `Server::receive_messages_once`).
@@ -117,7 +114,7 @@ impl Server {
     fn json_create_queue(&mut self, req: &Value) -> JsonOutcome {
         let name = str_field(req, "QueueName");
         let attrs = string_map(req.get("Attributes"));
-        // legacy accepts both `Tags` and lowercase `tags`.
+        // Both `Tags` and lowercase `tags` are accepted.
         let tags = if req.get("Tags").is_some() {
             string_map(req.get("Tags"))
         } else {
@@ -429,7 +426,7 @@ fn str_field(v: &Value, key: &str) -> String {
         .to_string()
 }
 
-/// Reads an optional integer (mirrors legacy `*int` request fields). Absent →
+/// Reads an optional integer request field. Absent →
 /// None; present numeric → Some.
 fn int_field(v: &Value, key: &str) -> Option<i64> {
     v.get(key).and_then(|x| x.as_i64())
@@ -520,7 +517,7 @@ pub(crate) fn receive_message_success(messages: &[ReceivedMessage]) -> JsonOutco
     JsonOutcome::ok(json!({ "Messages": arr }))
 }
 
-// --- JSON encoding helpers (typed → Value, matching legacy shapes) ---
+// --- JSON encoding helpers (typed → Value) ---
 
 fn map_to_value(m: &std::collections::BTreeMap<String, String>) -> Value {
     let mut obj = Map::new();
@@ -554,7 +551,7 @@ fn message_attributes_to_value(
     Value::Object(obj)
 }
 
-/// Mirrors the JSON shape of legacy `receivedMessage` (omitempty fields dropped).
+/// The JSON shape of a received message (empty optional fields dropped).
 fn received_message_to_json(m: &ReceivedMessage) -> Value {
     let mut out = Map::new();
     out.insert("MessageId".into(), json!(m.message_id));

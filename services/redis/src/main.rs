@@ -1,8 +1,7 @@
-//! `devcloud-redis` binary: owns a local `redis-server` child process for the
-//! legacy daemon's opt-in Rust seam.
+//! `devcloud-redis` binary: owns a local `redis-server` child process.
 //!
 //! This intentionally does not implement RESP. Protocol parity stays delegated
-//! to upstream `redis-server`, matching the legacy managed Redis design.
+//! to upstream `redis-server`.
 
 use std::process::Stdio;
 

@@ -1,12 +1,10 @@
 //! COPY ingest / UNLOAD export over local files and `s3://` URIs.
 //!
-//! Parity: `internal/services/redshift/sql_copy_unload.rs`. COPY reads CSV or
-//! line-delimited JSON into a table; UNLOAD runs a SELECT and writes CSV (or
-//! Parquet with `FORMAT AS PARQUET`, plus `MANIFEST [VERBOSE]`). Both
-//! reach `s3://` URIs through the shared `FileBucketStore` (legacy
-//! `Config.ObjectStore`), which is the same on-disk layout the legacy
-//! `s3svc.BucketStore` uses. `gs://` URIs are not a COPY/UNLOAD prefix in legacy —
-//! only local paths and `s3://` are recognized, so this matches.
+//! COPY reads CSV or line-delimited JSON into a table; UNLOAD runs a SELECT and
+//! writes CSV (or Parquet with `FORMAT AS PARQUET`, plus `MANIFEST [VERBOSE]`).
+//! Both reach `s3://` URIs through the shared `FileBucketStore`, the same
+//! on-disk layout the S3 service uses. `gs://` URIs are not a COPY/UNLOAD
+//! prefix: only local paths and `s3://` are recognized.
 
 use std::sync::Arc;
 
@@ -46,7 +44,6 @@ impl Default for CopyCsvOptions {
 }
 
 impl ServerShared {
-    /// Mirrors `copyFromLocalCSV`.
     pub(crate) fn copy_from_local_csv(
         self: &Arc<Self>,
         statement: &str,
@@ -133,8 +130,8 @@ impl ServerShared {
         Ok(QueryResult::tag_only(&format!("COPY {count}")))
     }
 
-    /// Mirrors `unloadToLocalCSV`, plus `FORMAT AS PARQUET` and
-    /// `MANIFEST [VERBOSE]`. Other formats keep the legacy CSV output.
+    /// CSV output, plus `FORMAT AS PARQUET` and `MANIFEST [VERBOSE]`. Other
+    /// formats fall back to CSV.
     pub(crate) fn unload_to_local_csv(
         self: &Arc<Self>,
         statement: &str,
@@ -236,7 +233,6 @@ impl ServerShared {
             .map_err(|err| SqlError::new(format!("UNLOAD write target file: {err}")))
     }
 
-    /// Mirrors `readCopyRecords`.
     fn read_copy_records(
         &self,
         source: &str,
@@ -250,7 +246,6 @@ impl ServerShared {
         }
     }
 
-    /// Mirrors `readCopyCSVRecords`.
     fn read_copy_csv_records(
         &self,
         source: &str,
@@ -260,7 +255,7 @@ impl ServerShared {
         let text =
             String::from_utf8(data).map_err(|_| SqlError::new("COPY read CSV: invalid UTF-8"))?;
         let mut records = read_csv_records(&text, options.delimiter)?;
-        // Per-record size validation (legacy validateCopyRecordSize).
+        // Per-record size validation.
         for record in &records {
             self.validate_copy_record_size(record, options.delimiter)?;
         }
@@ -283,7 +278,6 @@ impl ServerShared {
         Ok(records)
     }
 
-    /// Mirrors `readCopyJSONRecords`.
     fn read_copy_json_records(
         &self,
         source: &str,
@@ -314,7 +308,6 @@ impl ServerShared {
         }
     }
 
-    /// Mirrors `validateCopyJSONLineSize`.
     fn validate_copy_json_line_size(&self, line: &str) -> Result<(), SqlError> {
         let max = self.config.max_copy_input_bytes;
         if max <= 0 {
@@ -326,7 +319,6 @@ impl ServerShared {
         Ok(())
     }
 
-    /// Mirrors `validateCopyRecordSize`.
     fn validate_copy_record_size(
         &self,
         record: &[String],
@@ -350,7 +342,6 @@ impl ServerShared {
         Ok(())
     }
 
-    /// Mirrors `readS3Object`.
     fn read_s3_object(&self, uri: &str) -> Result<Vec<u8>, SqlError> {
         let Some(store) = &self.config.object_store else {
             return Err(SqlError::new(
@@ -367,7 +358,6 @@ impl ServerShared {
         }
     }
 
-    /// Mirrors `writeS3Object`.
     fn write_s3_object(
         &self,
         uri: &str,
@@ -398,7 +388,8 @@ impl ServerShared {
     }
 }
 
-/// Renders a `StoreError` to text (parity with legacy wrapped store error string).
+/// Renders a `StoreError` to text. The wording is kept stable because COPY/
+/// UNLOAD error messages embed it.
 fn store_error_text(err: &StoreError) -> String {
     match err {
         StoreError::InvalidBucketName => "invalid bucket name".to_string(),
@@ -422,7 +413,6 @@ fn unload_object_url(target_prefix: &str, suffix: &str) -> String {
     }
 }
 
-/// Mirrors `parseS3URI`.
 fn parse_s3_uri(uri: &str) -> Result<(String, String), SqlError> {
     if !uri.to_ascii_lowercase().starts_with("s3://") {
         return Err(SqlError::new("expected s3 URI"));
@@ -436,7 +426,6 @@ fn parse_s3_uri(uri: &str) -> Result<(String, String), SqlError> {
     }
 }
 
-/// Mirrors `jsonLineToRecord`.
 fn json_line_to_record(line: &str, columns: &[Column]) -> Result<Vec<String>, SqlError> {
     let object: serde_json::Map<String, serde_json::Value> = serde_json::from_str(line)
         .map_err(|err| SqlError::new(format!("COPY read JSON: {err}")))?;
@@ -456,7 +445,7 @@ fn json_line_to_record(line: &str, columns: &[Column]) -> Result<Vec<String>, Sq
     Ok(record)
 }
 
-/// Mirrors `jsonCopyValueString` (UseNumber preserves number literals).
+/// Number literals are preserved as written.
 fn json_copy_value_string(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => s.clone(),
@@ -472,7 +461,6 @@ fn json_copy_value_string(value: &serde_json::Value) -> String {
     }
 }
 
-/// Mirrors `parseCopyCSVOptions`.
 fn parse_copy_csv_options(value: &str) -> Result<CopyCsvOptions, SqlError> {
     let tokens = tokenize_sql_options(value)?;
     let mut options = CopyCsvOptions::default();
@@ -544,8 +532,7 @@ fn parse_copy_csv_options(value: &str) -> Result<CopyCsvOptions, SqlError> {
     Ok(options)
 }
 
-/// Mirrors `tokenizeSQLOptions`: whitespace/`;`-separated tokens with `'...'`
-/// string literals.
+/// Whitespace/`;`-separated tokens with `'...'` string literals.
 pub(crate) fn tokenize_sql_options(value: &str) -> Result<Vec<String>, SqlError> {
     let bytes = value.as_bytes();
     let mut tokens = Vec::new();
@@ -571,7 +558,6 @@ pub(crate) fn tokenize_sql_options(value: &str) -> Result<Vec<String>, SqlError>
     Ok(tokens)
 }
 
-/// Mirrors `parseCSVDelimiter`.
 pub(crate) fn parse_csv_delimiter(value: &str) -> Result<char, SqlError> {
     if value == "\\t" {
         return Ok('\t');
@@ -591,8 +577,8 @@ pub(crate) fn parse_csv_delimiter(value: &str) -> Result<char, SqlError> {
     Ok(r)
 }
 
-/// Mirrors legacy `encoding/csv` reading with `FieldsPerRecord = -1` (variable
-/// field counts allowed) and a configurable comma. Blank lines are skipped.
+/// CSV reading with variable field counts allowed and a configurable comma.
+/// Blank lines are skipped.
 fn read_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, SqlError> {
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut chars = text.chars().peekable();
@@ -661,9 +647,9 @@ fn read_csv_records(text: &str, delimiter: char) -> Result<Vec<Vec<String>>, Sql
     Ok(records)
 }
 
-/// Mirrors legacy `csv.Writer.Write` for a single record with the default `,`
-/// delimiter: quotes a field when it contains `,`, `"`, `\r`, or `\n`, doubles
-/// embedded quotes, and terminates with `\n`.
+/// Writes a single CSV record with the `,` delimiter: quotes a field when it
+/// contains `,`, `"`, `\r`, or `\n`, doubles embedded quotes, and terminates
+/// with `\n`.
 fn write_csv_record(out: &mut String, record: &[String]) {
     for (i, field) in record.iter().enumerate() {
         if i > 0 {
@@ -691,8 +677,8 @@ fn field_needs_quotes(field: &str) -> bool {
         .any(|c| c == ',' || c == '"' || c == '\r' || c == '\n')
 }
 
-/// Mirrors `filepath.Clean` closely enough for the local-target paths COPY/
-/// UNLOAD see (the tests use already-clean absolute temp paths).
+/// Path normalization, close enough for the local-target paths COPY/UNLOAD
+/// see (the tests use already-clean absolute temp paths).
 fn clean_path(path: &str) -> String {
     std::path::Path::new(path)
         .components()
@@ -723,7 +709,6 @@ mod tests {
         dir
     }
 
-    /// Mirrors `TestCopyAndUnloadLocalCSVWorkflow`.
     #[test]
     fn copy_and_unload_local_csv_workflow() {
         let server = Server::new(Config::default());
@@ -751,7 +736,6 @@ mod tests {
         assert_eq!(String::from_utf8(data).unwrap(), "1,copy\n2,unload\n");
     }
 
-    /// Mirrors `TestCopyLocalCSVOptions`.
     #[test]
     fn copy_local_csv_options() {
         let server = Server::new(Config::default());
@@ -786,7 +770,6 @@ mod tests {
         assert_eq!(result.rows, want);
     }
 
-    /// Mirrors `TestCopyAndUnloadLocalS3CSVWorkflow`.
     #[test]
     fn copy_and_unload_local_s3_csv_workflow() {
         let dir = temp_dir("s3-csv");
@@ -823,7 +806,6 @@ mod tests {
         assert_eq!(String::from_utf8(data).unwrap(), "1,copy\n2,unload\n");
     }
 
-    /// Mirrors `TestCopyFromLocalJSONAutoMapsObjectsByColumnName`.
     #[test]
     fn copy_from_local_json_auto_maps_objects_by_column_name() {
         let dir = temp_dir("json-auto");
@@ -855,7 +837,6 @@ mod tests {
         assert_eq!(result.rows, want);
     }
 
-    /// Mirrors `TestCopyFromJSONRejectsRowsExceedingConfiguredInputLimit`.
     #[test]
     fn copy_from_json_rejects_rows_exceeding_configured_input_limit() {
         let dir = temp_dir("json-limit");
@@ -889,7 +870,6 @@ mod tests {
         assert_eq!(result.rows, vec![vec!["0".to_string()]]);
     }
 
-    /// Mirrors `TestCopyFromS3RequiresObjectStore`.
     #[test]
     fn copy_from_s3_requires_object_store() {
         let server = Server::new(Config::default());
@@ -905,7 +885,6 @@ mod tests {
         );
     }
 
-    /// Mirrors `TestCopyRejectsRowsExceedingConfiguredInputLimit`.
     #[test]
     fn copy_rejects_rows_exceeding_configured_input_limit() {
         let dir = temp_dir("csv-limit");

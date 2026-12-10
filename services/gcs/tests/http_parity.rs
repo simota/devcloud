@@ -1,6 +1,5 @@
-//! 1:1 port of the legacy GCS test suite (`internal/services/gcs/*_test.rs`).
-//! Each test function mirrors one legacy test function — same scenario, same
-//! expected statuses/headers/JSON. The legacy implementation is the oracle.
+//! GCS JSON API HTTP tests: each test pins a scenario's expected statuses,
+//! headers, and JSON.
 
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,8 +32,7 @@ fn server() -> Server {
     Server::new(Config::default(), FileBucketStore::new(temp_root("store")))
 }
 
-/// Mirrors the legacy `performRequestWithHeaders` helper: a JSON content type is
-/// assumed for non-empty bodies, custom headers override it.
+/// A JSON content type is assumed for non-empty bodies, custom headers override it.
 fn perform_h(
     s: &mut Server,
     method: &str,
@@ -106,10 +104,9 @@ fn upload_text(s: &mut Server, bucket: &str, name: &str, body: &str) -> serde_js
 }
 
 // ---------------------------------------------------------------------------
-// bucket_test.rs
+// buckets
 // ---------------------------------------------------------------------------
 
-/// legacy: TestBucketLifecycleAndListBuckets
 #[test]
 fn bucket_lifecycle_and_list_buckets() {
     let mut s = Server::new(
@@ -156,7 +153,6 @@ fn bucket_lifecycle_and_list_buckets() {
     assert_eq!(missing.status, 404);
 }
 
-/// legacy: TestBucketInsertRejectsDuplicateAndInvalidJSON
 #[test]
 fn bucket_insert_rejects_duplicate_and_invalid_json() {
     let mut s = server();
@@ -186,7 +182,6 @@ fn bucket_insert_rejects_duplicate_and_invalid_json() {
     assert_eq!(invalid.status, 400, "{}", body_str(&invalid));
 }
 
-/// legacy: TestBucketsListSupportsPagination
 #[test]
 fn buckets_list_supports_pagination() {
     let mut s = server();
@@ -231,7 +226,6 @@ fn buckets_list_supports_pagination() {
     assert_eq!(invalid.status, 400, "{}", body_str(&invalid));
 }
 
-/// legacy: TestBucketsListSupportsPrefixFilter
 #[test]
 fn buckets_list_supports_prefix_filter() {
     let mut s = server();
@@ -253,7 +247,6 @@ fn buckets_list_supports_prefix_filter() {
     assert_eq!(items[1]["name"], "app-logs");
 }
 
-/// legacy: TestBucketDeleteRequiresEmptyBucket
 #[test]
 fn bucket_delete_requires_empty_bucket() {
     let mut s = server();
@@ -265,10 +258,9 @@ fn bucket_delete_requires_empty_bucket() {
 }
 
 // ---------------------------------------------------------------------------
-// copy_test.rs
+// copy
 // ---------------------------------------------------------------------------
 
-/// legacy: TestObjectCopyEnforcesSourcePreconditions
 #[test]
 fn object_copy_enforces_source_preconditions() {
     let mut s = server();
@@ -294,7 +286,6 @@ fn object_copy_enforces_source_preconditions() {
     assert_eq!(json_body(&copy)["name"], "docs/copy.txt");
 }
 
-/// legacy: TestObjectCopyUsesDestinationMetadataWhenProvided
 #[test]
 fn object_copy_uses_destination_metadata_when_provided() {
     let mut s = server();
@@ -335,7 +326,6 @@ fn object_copy_uses_destination_metadata_when_provided() {
     assert_eq!(header(&download, "Content-Type"), "text/markdown");
 }
 
-/// legacy: TestObjectRewriteCopiesExistingObject
 #[test]
 fn object_rewrite_copies_existing_object() {
     let mut s = server();
@@ -378,7 +368,6 @@ fn object_rewrite_copies_existing_object() {
     assert_eq!(download.body, b"rewrite source");
 }
 
-/// legacy: TestObjectComposeConcatenatesSources
 #[test]
 fn object_compose_concatenates_sources() {
     let mut s = server();
@@ -411,7 +400,6 @@ fn object_compose_concatenates_sources() {
     assert_eq!(download.body, b"hello compose");
 }
 
-/// legacy: TestObjectComposeRejectsSourceGenerationMismatch
 #[test]
 fn object_compose_rejects_source_generation_mismatch() {
     let mut s = server();
@@ -436,10 +424,9 @@ fn object_compose_rejects_source_generation_mismatch() {
 }
 
 // ---------------------------------------------------------------------------
-// object_test.rs
+// objects
 // ---------------------------------------------------------------------------
 
-/// legacy: TestObjectMediaLifecycleListRangeAndCopy
 #[test]
 fn object_media_lifecycle_list_range_and_copy() {
     let mut s = server();
@@ -541,7 +528,6 @@ fn object_media_lifecycle_list_range_and_copy() {
     assert_eq!(delete.status, 204, "{}", body_str(&delete));
 }
 
-/// legacy: TestObjectHeadReturnsGCSMetadataHeadersWithoutBody
 #[test]
 fn object_head_returns_gcs_metadata_headers_without_body() {
     let mut s = server();
@@ -607,7 +593,6 @@ fn object_head_returns_gcs_metadata_headers_without_body() {
     assert_eq!(header(&range, "Content-Length"), "5");
 }
 
-/// legacy: TestObjectsListSupportsDelimiterPrefixes
 #[test]
 fn objects_list_supports_delimiter_prefixes() {
     let mut s = server();
@@ -638,7 +623,6 @@ fn objects_list_supports_delimiter_prefixes() {
     assert_eq!(prefixes[0], "docs/guides/");
 }
 
-/// legacy: TestObjectsListSupportsIncludeTrailingDelimiter
 #[test]
 fn objects_list_supports_include_trailing_delimiter() {
     let mut s = server();
@@ -683,7 +667,6 @@ fn objects_list_supports_include_trailing_delimiter() {
     assert_eq!(prefixes[0], "docs/folder/");
 }
 
-/// legacy: TestObjectsListSupportsPaginationAcrossItemsAndPrefixes
 #[test]
 fn objects_list_supports_pagination_across_items_and_prefixes() {
     let mut s = server();
@@ -727,7 +710,6 @@ fn objects_list_supports_pagination_across_items_and_prefixes() {
     assert!(second.get("nextPageToken").is_none());
 }
 
-/// legacy: TestObjectsListSupportsStartAndEndOffset
 #[test]
 fn objects_list_supports_start_and_end_offset() {
     let mut s = server();
@@ -765,7 +747,6 @@ fn objects_list_supports_start_and_end_offset() {
     assert_eq!(prefixes[0], "docs/c/");
 }
 
-/// legacy: TestObjectPatchUpdatesMetadataAndMetageneration
 #[test]
 fn object_patch_updates_metadata_and_metageneration() {
     let mut s = server();
@@ -816,10 +797,9 @@ fn object_patch_updates_metadata_and_metageneration() {
 }
 
 // ---------------------------------------------------------------------------
-// preconditions_test.rs
+// preconditions
 // ---------------------------------------------------------------------------
 
-/// legacy: TestObjectInsertRejectsGenerationPreconditionMismatch
 #[test]
 fn object_insert_rejects_generation_precondition_mismatch() {
     let mut s = server();
@@ -844,7 +824,6 @@ fn object_insert_rejects_generation_precondition_mismatch() {
     assert_eq!(create_only.status, 200, "{}", body_str(&create_only));
 }
 
-/// legacy: TestObjectReadDownloadAndDeleteRejectGenerationPreconditionMismatch
 #[test]
 fn object_read_download_and_delete_reject_generation_precondition_mismatch() {
     let mut s = server();
@@ -890,7 +869,6 @@ fn object_read_download_and_delete_reject_generation_precondition_mismatch() {
     assert_eq!(delete.status, 204, "{}", body_str(&delete));
 }
 
-/// legacy: TestObjectOperationsRejectInvalidPreconditionValues
 #[test]
 fn object_operations_reject_invalid_precondition_values() {
     let mut s = server();
@@ -946,7 +924,6 @@ fn object_operations_reject_invalid_precondition_values() {
     }
 }
 
-/// legacy: TestObjectOperationsHonorGenerationQuery
 #[test]
 fn object_operations_honor_generation_query() {
     let mut s = server();
@@ -1029,7 +1006,7 @@ fn object_operations_honor_generation_query() {
 }
 
 // ---------------------------------------------------------------------------
-// resumable_test.rs
+// resumable uploads
 // ---------------------------------------------------------------------------
 
 /// Extracts the session target (path + query) from a resumable `Location`.
@@ -1042,7 +1019,6 @@ fn session_target(resp: &Response) -> String {
         .to_string()
 }
 
-/// legacy: TestResumableUploadCreatesSessionAndCommitsObject
 #[test]
 fn resumable_upload_creates_session_and_commits_object() {
     let mut s = server();
@@ -1094,7 +1070,6 @@ fn resumable_upload_creates_session_and_commits_object() {
     assert_eq!(download.body, b"resumable body");
 }
 
-/// legacy: TestResumableUploadUsesJSONMetadataFromInitiationRequest
 #[test]
 fn resumable_upload_uses_json_metadata_from_initiation_request() {
     let mut s = server();
@@ -1135,7 +1110,6 @@ fn resumable_upload_uses_json_metadata_from_initiation_request() {
     assert_eq!(committed["metadata"]["override"], "header");
 }
 
-/// legacy: TestResumableUploadReadsJSONMetadataWithQueryNameAndUploadContentType
 #[test]
 fn resumable_upload_reads_json_metadata_with_query_name_and_upload_content_type() {
     let mut s = server();
@@ -1174,7 +1148,6 @@ fn resumable_upload_reads_json_metadata_with_query_name_and_upload_content_type(
     assert_eq!(committed["contentDisposition"], "inline");
 }
 
-/// legacy: TestResumableUploadRechecksStoredPreconditionsAtCommit
 #[test]
 fn resumable_upload_rechecks_stored_preconditions_at_commit() {
     let mut s = server();
@@ -1218,7 +1191,6 @@ fn resumable_upload_rechecks_stored_preconditions_at_commit() {
     assert_eq!(download.body, b"existing body");
 }
 
-/// legacy: TestResumableUploadPersistsChunkStatusAcrossServerRestart
 #[test]
 fn resumable_upload_persists_chunk_status_across_server_restart() {
     let root = temp_root("resumable-restart");
@@ -2037,7 +2009,6 @@ fn resumable_upload_rejects_missing_committed_bytes_without_padding() {
     fs::remove_dir_all(root).unwrap();
 }
 
-/// legacy: TestResumableUploadRejectsMalformedCommitRequests
 #[test]
 fn resumable_upload_rejects_malformed_commit_requests() {
     let mut s = server();
@@ -2094,10 +2065,9 @@ fn resumable_upload_rejects_malformed_commit_requests() {
 }
 
 // ---------------------------------------------------------------------------
-// server_test.rs
+// server
 // ---------------------------------------------------------------------------
 
-/// legacy: TestAuthModes
 #[test]
 fn auth_modes() {
     let root = temp_root("auth-modes");
@@ -2162,10 +2132,9 @@ fn auth_modes() {
 }
 
 // ---------------------------------------------------------------------------
-// upload_test.rs
+// uploads
 // ---------------------------------------------------------------------------
 
-/// legacy: TestObjectMultipartUploadUsesMetadataAndMediaParts
 #[test]
 fn object_multipart_upload_uses_metadata_and_media_parts() {
     let mut s = server();

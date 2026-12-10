@@ -1,4 +1,4 @@
-//! BigQuery dashboard handler — ports `internal/dashboard/bigquery_handlers.rs`.
+//! BigQuery dashboard handler.
 //!
 //!   READS  -> the BigQuery service's `/_introspect/` API (bigquery/introspect.rs):
 //!             GET {bq_base}/_introspect/projects                              (full Snapshot)
@@ -9,15 +9,15 @@
 //!             GET {bq_base}/_introspect/projects/{p}/jobs                     (Jobs)
 //!             GET {bq_base}/_introspect/projects/{p}/jobs/{jobId}             (JobSnapshot)
 //!
-//!   MUTATIONS -> the BigQuery REST PROVIDER PROTOCOL. The legacy dashboard forwarded
-//!             these via `s.bq.ServeHTTP` (transparent body/header/query
-//!             passthrough) to the real REST paths under `/bigquery/v2/...`:
+//!   MUTATIONS -> the BigQuery REST PROVIDER PROTOCOL, forwarded with transparent
+//!             body/header/query passthrough to the real REST paths under
+//!             `/bigquery/v2/...`:
 //!               POST .../queries, .../jobs, .../datasets, .../datasets/{d}/tables,
 //!               .../datasets/{d}/tables/{t}/insertAll.
 //!
-//! The legacy dashboard re-wrapped each introspection read into a bespoke envelope
-//! (e.g. `{projectId, datasets}`); the table `schema` sub-resource is derived
-//! from the full `TableSnapshot.schema`. We reproduce each envelope exactly.
+//! Each introspection read is re-wrapped into a bespoke envelope (e.g.
+//! `{projectId, datasets}`) that the SPA depends on; the table `schema`
+//! sub-resource is derived from the full `TableSnapshot.schema`.
 
 use serde_json::Value;
 
@@ -183,7 +183,7 @@ pub async fn handle_project_resource(config: &Config, req: &Request) -> Response
     }
 
     // --- REST mutation routes (DELETE), forwarded to the provider protocol.
-    // The real BigQuery REST API takes no request body on DELETE, so — mirroring
+    // The real BigQuery REST API takes no request body on DELETE, so — like
     // `dynamodb::forward_operation`'s confirmation guard — the dashboard requires a
     // JSON `{confirmation}` envelope matching the resource id before forwarding.
     if req.method == "DELETE" {
@@ -356,7 +356,7 @@ pub async fn handle_project_resource(config: &Config, req: &Request) -> Response
 }
 
 /// Forwards a dashboard REST mutation to the BigQuery provider protocol: a
-/// transparent body + query passthrough to `path`, mirroring `forwardBigQueryRequest`.
+/// transparent body + query passthrough to `path`.
 async fn forward_rest(config: &Config, req: &Request, path: &str) -> Response {
     let full_path = if req.query.is_empty() {
         path.to_string()

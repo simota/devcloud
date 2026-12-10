@@ -1,11 +1,8 @@
-//! 1:1 port of the job tests in `internal/services/bigquery/jobs_test.rs`,
-//! including the copy-job tests (`TestJobsInsertCopyJob*`) that exercise
+//! Job handler tests, including the copy-job tests that exercise
 //! `job_load_extract.rs`.
 //!
-//! The legacy tests drive `server.routes().ServeHTTP`; these call the job
-//! handlers with the already-routed parameters — same scenarios, same
-//! expected statuses and JSON. The routing layer itself is covered by
-//! `server_parity.rs` / `iam_parity.rs`.
+//! These call the job handlers with already-routed parameters. The routing
+//! layer itself is covered by `server_parity.rs` / `iam_parity.rs`.
 
 use devcloud_bigquery::model::{
     JobCancelResponse, JobResource, JobsListResponse, QueryResponse, TableDataListResponse,
@@ -76,7 +73,6 @@ fn insert_query_job_for_test(server: &Server, project_id: &str, job_id: &str) {
     );
 }
 
-// legacy: TestJobsInsertQueryJobCanOverrideDefaultLegacySQL
 #[test]
 fn jobs_insert_query_job_can_override_default_legacy_sql() {
     let dir = tempdir();
@@ -117,7 +113,6 @@ fn jobs_insert_query_job_can_override_default_legacy_sql() {
     );
 }
 
-// legacy: TestJobsInsertQueryJobPersistsNamedQueryParameters
 #[test]
 fn jobs_insert_query_job_persists_named_query_parameters() {
     let dir = tempdir();
@@ -168,7 +163,6 @@ fn jobs_insert_query_job_persists_named_query_parameters() {
     );
 }
 
-// legacy: TestJobsInsertQueryJobPersistsResults
 #[test]
 fn jobs_insert_query_job_persists_results() {
     let dir = tempdir();
@@ -222,7 +216,6 @@ fn jobs_insert_query_job_persists_results() {
     );
 }
 
-// legacy: TestJobsInsertQueryJobDryRunPersistsSchemaOnly
 #[test]
 fn jobs_insert_query_job_dry_run_persists_schema_only() {
     let dir = tempdir();
@@ -267,7 +260,6 @@ fn jobs_insert_query_job_dry_run_persists_schema_only() {
     );
 }
 
-// legacy: TestJobsInsertQueryJobWritesDestinationTable
 #[test]
 fn jobs_insert_query_job_writes_destination_table() {
     let dir = tempdir();
@@ -328,7 +320,6 @@ fn jobs_insert_query_job_writes_destination_table() {
     );
 }
 
-// legacy: TestJobsInsertQueryJobHonorsDestinationDispositions
 #[test]
 fn jobs_insert_query_job_honors_destination_dispositions() {
     let dir = tempdir();
@@ -385,7 +376,6 @@ fn jobs_insert_query_job_honors_destination_dispositions() {
     );
 }
 
-// legacy: TestJobsListCancelAndDeleteMetadata
 #[test]
 fn jobs_list_cancel_and_delete_metadata() {
     let dir = tempdir();
@@ -429,7 +419,6 @@ fn jobs_list_cancel_and_delete_metadata() {
         "cancel response = {cancel_response:?}"
     );
 
-    // legacy DELETEs /jobs/job_a/delete (custom verb) ...
     let delete = server.delete_job_metadata("local-project", "job_a");
     assert_eq!(
         delete.status,
@@ -500,7 +489,6 @@ fn jobs_list_honours_state_filter() {
     assert_eq!(invalid.status, 400, "{}", invalid.body_str());
 }
 
-// legacy: TestJobsInsertCopyJobCopiesTableMetadataAndRows
 #[test]
 fn jobs_insert_copy_job_copies_table_metadata_and_rows() {
     let dir = tempdir();
@@ -564,7 +552,6 @@ fn jobs_insert_copy_job_copies_table_metadata_and_rows() {
     );
 }
 
-// legacy: TestJobsInsertCopyJobCopiesMultipleSourceTables
 #[test]
 fn jobs_insert_copy_job_copies_multiple_source_tables() {
     let dir = tempdir();
@@ -606,7 +593,6 @@ fn jobs_insert_copy_job_copies_multiple_source_tables() {
     );
 }
 
-// legacy: TestJobsInsertCopyJobHonorsCreateNeverAndWriteEmpty
 #[test]
 fn jobs_insert_copy_job_honors_create_never_and_write_empty() {
     let dir = tempdir();

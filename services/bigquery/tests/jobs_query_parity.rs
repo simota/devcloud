@@ -1,10 +1,7 @@
-//! 1:1 port of `internal/services/bigquery/jobs_query_test.rs` (all 10 tests,
-//! deferred from part 2 until the `/queries` handlers existed).
+//! `/queries` and getQueryResults tests.
 //!
-//! The legacy tests drive `server.routes().ServeHTTP`; the routing layer arrives
-//! in part 4, so these call `query_rows`/`get_query_results`/`get_job` with
-//! the already-routed parameters — same scenarios, same expected statuses
-//! and JSON.
+//! These call `query_rows`/`get_query_results`/`get_job` with already-routed
+//! parameters.
 
 use devcloud_bigquery::model::{JobReference, JobResource, QueryJobConfiguration, QueryResponse};
 use devcloud_bigquery::server::{Config, Server};
@@ -58,7 +55,6 @@ fn insert_rows_for_test(server: &Server, project_id: &str, dataset_id: &str, tab
     );
 }
 
-// legacy: TestJobsQueryPersistsResultsAndGetQueryResultsReturnsBigQueryShape
 #[test]
 fn jobs_query_persists_results_and_get_query_results_returns_bigquery_shape() {
     let dir = tempdir();
@@ -128,7 +124,7 @@ fn jobs_query_persists_results_and_get_query_results_returns_bigquery_shape() {
     );
 
     // ... and the canonical GET /jobs/{jobId}/getQueryResults?maxResults=1
-    // (same legacy handler mounted on both paths).
+    // (same handler mounted on both paths).
     let canonical_results = server.get_query_results(
         "local-project",
         &response.job_reference.job_id,
@@ -160,7 +156,6 @@ fn jobs_query_persists_results_and_get_query_results_returns_bigquery_shape() {
     );
 }
 
-// legacy: TestJobsQueryCanReadViewMetadataQuery
 #[test]
 fn jobs_query_can_read_view_metadata_query() {
     let dir = tempdir();
@@ -228,7 +223,6 @@ fn jobs_query_can_read_view_metadata_query() {
     );
 }
 
-// legacy: TestJobsQueryRejectsLegacySQLWithoutLeakingQueryText
 #[test]
 fn jobs_query_rejects_legacy_sql_without_leaking_query_text() {
     let dir = tempdir();
@@ -257,7 +251,6 @@ fn jobs_query_rejects_legacy_sql_without_leaking_query_text() {
     );
 }
 
-// legacy: TestJobsQueryUsesConfiguredDefaultLegacySQLWhenUseLegacySQLIsMissing
 #[test]
 fn jobs_query_uses_configured_default_legacy_sql_when_use_legacy_sql_is_missing() {
     let dir = tempdir();
@@ -287,7 +280,6 @@ fn jobs_query_uses_configured_default_legacy_sql_when_use_legacy_sql_is_missing(
     );
 }
 
-// legacy: TestJobsQueryMaxResultsPagesResponseWithoutTruncatingPersistedResults
 #[test]
 fn jobs_query_max_results_pages_response_without_truncating_persisted_results() {
     let dir = tempdir();
@@ -334,7 +326,6 @@ fn jobs_query_max_results_pages_response_without_truncating_persisted_results() 
     );
 }
 
-// legacy: TestJobsQueryHonorsConfiguredMaxResultRows
 #[test]
 fn jobs_query_honors_configured_max_result_rows() {
     let dir = tempdir();
@@ -366,7 +357,6 @@ fn jobs_query_honors_configured_max_result_rows() {
     );
 }
 
-// legacy: TestJobsQueryDryRunValidatesAndReturnsSchemaWithoutRows
 #[test]
 fn jobs_query_dry_run_validates_and_returns_schema_without_rows() {
     let dir = tempdir();
@@ -417,7 +407,6 @@ fn jobs_query_dry_run_validates_and_returns_schema_without_rows() {
     );
 }
 
-// legacy: TestJobsQuerySupportsNamedScalarQueryParameters
 #[test]
 fn jobs_query_supports_named_scalar_query_parameters() {
     let dir = tempdir();
@@ -455,7 +444,6 @@ fn jobs_query_supports_named_scalar_query_parameters() {
     );
 }
 
-// legacy: TestJobsQueryRejectsMissingParameterWithoutLeakingQueryText
 #[test]
 fn jobs_query_rejects_missing_parameter_without_leaking_query_text() {
     let dir = tempdir();
@@ -479,7 +467,6 @@ fn jobs_query_rejects_missing_parameter_without_leaking_query_text() {
     );
 }
 
-// legacy: TestJobsQueryRejectsUnsupportedQueryWithoutLeakingQueryText
 #[test]
 fn jobs_query_rejects_unsupported_query_without_leaking_query_text() {
     let dir = tempdir();

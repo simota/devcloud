@@ -1,10 +1,5 @@
 //! In-memory server state + the topic operations.
 //!
-//! Mirrors `internal/services/pubsub/{server,topic_handlers,persistence}.rs`.
-//! This part lands topic lifecycle (Create/Get/Patch/Delete/List) plus the
-//! topic→subscriptions / topic→snapshots listings. Subscriptions, snapshots,
-//! schemas, messages, IAM, and the HTTP server arrive in later parts.
-//!
 //! Each operation returns `Result<RestResponse, ApiError>`. The response carries
 //! the HTTP status and the already-encoded body so the HTTP layer is a thin
 //! renderer.
@@ -18,7 +13,7 @@ use crate::model::{Schema, Snapshot, Subscription, Topic};
 use crate::paths;
 use crate::persistence::{MessageStateFile, ResourceFile};
 
-/// Default project, defaulted like legacy `defaultString(cfg.Project, "devcloud")`.
+/// Default project when none is configured.
 const DEFAULT_PROJECT: &str = "devcloud";
 
 #[derive(Clone, Debug, Default)]
@@ -32,8 +27,7 @@ pub struct Config {
     pub message_retention_seconds: i64,
     pub max_ack_deadline_seconds: i64,
     pub max_pull_messages: i64,
-    /// Mirrors legacy `Config.StreamingPullDisabled` (= `!EnableStreamingPull`). When
-    /// true, `StreamingPull` returns `Unimplemented "streaming pull is disabled"`.
+    /// When true, `StreamingPull` returns `Unimplemented "streaming pull is disabled"`.
     pub streaming_pull_disabled: bool,
 }
 
@@ -152,8 +146,8 @@ impl Server {
         crate::time_fmt::parse_rfc3339(&self.now()).unwrap_or((0, 0))
     }
 
-    /// Default-resolved project for the dashboard snapshot, mirroring legacy
-    /// `defaultString(s.config.Project, "devcloud")`.
+    /// Default-resolved project for the dashboard snapshot (`devcloud` when
+    /// unset).
     pub(crate) fn snapshot_project(&self) -> String {
         self.config.project().to_string()
     }
@@ -277,7 +271,7 @@ impl Server {
         self.next_ack_id = next_ack_id;
     }
 
-    /// Persists state byte-compatibly with `saveResourcesLocked`: resources.json
+    /// Persists state in the byte layout existing data depends on: resources.json
     /// (topics/subscriptions/snapshots/schemas, plus message state when no
     /// separate message store) and pubsub.json (message state) when a message
     /// store is configured.
@@ -359,8 +353,7 @@ impl Server {
         Ok(())
     }
 
-    /// Drops messages no subscription/snapshot references, mirroring
-    /// `cleanupUnreferencedMessagesLocked`.
+    /// Drops messages no subscription/snapshot references.
     fn cleanup_unreferenced_messages(&mut self) {
         if self.messages.is_empty() {
             return;
@@ -391,7 +384,7 @@ impl Server {
         }
     }
 
-    /// Mirrors `cleanupRetainedMessagesLocked`: folds (a) expired-snapshot
+    /// Folds (a) expired-snapshot
     /// cleanup and (b) message-retention expiry. `now_secs` is whole UNIX seconds
     /// from the shared clock (`now_parts()`); retention math is exact to the
     /// nanosecond against each message's publishTime.
@@ -415,8 +408,7 @@ impl Server {
                     Some(message) => match crate::time_fmt::parse_rfc3339(&message.publish_time) {
                         Some((secs, nanos)) => {
                             let published = (secs as i128) * 1_000_000_000 + nanos as i128;
-                            // Keep when NOT before cutoff (matches legacy
-                            // `!publishedAt.Before(cutoff)`).
+                            // Keep when NOT before cutoff.
                             published >= cutoff
                         }
                         None => false,
@@ -466,11 +458,9 @@ impl Server {
         self.cleanup_unreferenced_messages();
     }
 
-    /// Mirrors `cleanupExpiredSnapshotsLocked`.
     fn cleanup_expired_snapshots(&mut self, _now_secs: i64) {
         // `snapshot_expired` reads the shared clock (`self.now()`), the same
-        // instant `now_secs` derives from, so the verdict matches legacy
-        // `snapshotExpired(snapshot, now)`.
+        // instant `now_secs` derives from, so both agree on expiry.
         let expired: Vec<String> = self
             .snapshots
             .iter()
@@ -485,7 +475,7 @@ impl Server {
         }
     }
 
-    /// Mirrors `subscriptionMessageRetentionLocked` — returns the effective
+    /// Returns the effective
     /// retention as nanoseconds: subscription override, else topic override, else
     /// the configured global fallback.
     fn subscription_message_retention_nanos(&self, subscription_name: &str) -> i128 {
@@ -666,7 +656,7 @@ impl Server {
         if !paths::valid_project_id(project) {
             return Err(ApiError::invalid_argument("invalid project name"));
         }
-        // BTreeMap iteration is name-sorted, matching legacy explicit sort.
+        // BTreeMap iteration is name-sorted.
         let topics: Vec<&Topic> = self
             .topics
             .values()
@@ -1880,8 +1870,7 @@ impl Server {
         Ok(RestResponse::ok_struct(&serde_json::Map::new()))
     }
 
-    /// Expires leases past their deadline, applying retry backoff. Mirrors
-    /// `expireLeasesLocked`.
+    /// Expires leases past their deadline, applying retry backoff.
     pub(crate) fn expire_leases(&mut self, now_secs: i64) {
         let names: Vec<String> = self.deliveries.keys().cloned().collect();
         for sub_name in names {
@@ -1910,8 +1899,7 @@ impl Server {
         }
     }
 
-    /// Retry backoff in seconds for the next attempt, mirroring
-    /// `subscriptionRetryBackoffLocked`.
+    /// Retry backoff in seconds for the next attempt.
     fn retry_backoff(&self, sub_name: &str, delivery_attempt: i64) -> i64 {
         let Some(sub) = self.subscriptions.get(sub_name) else {
             return 0;
@@ -1953,7 +1941,7 @@ impl Server {
 
     // --- IAM (policies stored; enforced in strict mode, see `strict_auth`) --
 
-    /// IAM action for a topic, mirroring `handleTopicIAM` + `handleIAMAction`.
+    /// IAM action for a topic.
     pub fn topic_iam(
         &mut self,
         project: &str,
@@ -1974,7 +1962,7 @@ impl Server {
         self.iam_action(&name, action, body)
     }
 
-    /// IAM action for a subscription, mirroring `handleSubscriptionIAM`.
+    /// IAM action for a subscription.
     pub fn subscription_iam(
         &mut self,
         project: &str,
@@ -2069,8 +2057,7 @@ impl Server {
         Ok(RestResponse::ok_struct(&serde_json::Map::new()))
     }
 
-    /// Replays deliveries published at or after `seek_secs`, mirroring
-    /// `seekDeliveriesByTimeLocked`.
+    /// Replays deliveries published at or after `seek_secs`.
     fn seek_deliveries_by_time(
         &self,
         sub_name: &str,
@@ -2107,8 +2094,8 @@ impl Server {
         self.load_err.is_none()
     }
 
-    /// Whether a request is authorized under the configured auth mode, mirroring
-    /// `authorize`. `bearer_token` is the token extracted from `Authorization:
+    /// Whether a request is authorized under the configured auth mode.
+    /// `bearer_token` is the token extracted from `Authorization:
     /// Bearer <token>` (empty if absent).
     pub fn authorized(&self, bearer_token: &str) -> bool {
         match self.config.auth_mode.trim().to_lowercase().as_str() {
@@ -2133,19 +2120,17 @@ impl Server {
     // ====================================================================
     // gRPC business logic.
     //
-    // These methods mirror the legacy gRPC adapter in
-    // `internal/services/pubsub/{topic,subscription,pull,snapshot,schema}_grpc.rs`
-    // — NOT the REST handlers above. The two protocols share state but differ in
-    // several behaviors (DeleteTopic orphans vs rejects, name auto-generation,
-    // snapshot delivery capture, detached filtering, …), so these are authored
-    // against the gRPC source for differential parity. Each returns model structs
+    // These methods implement gRPC semantics — NOT the REST handlers above. The
+    // two protocols share state but differ in several behaviors (DeleteTopic
+    // orphans vs rejects, name auto-generation, snapshot delivery capture,
+    // detached filtering, …), so these are kept separate. Each returns model structs
     // / `ApiError` whose code maps to a gRPC status in `grpc.rs`. Inputs are
     // already proto→model converted by the adapter.
     // ====================================================================
 
     // --- Publisher --------------------------------------------------------
 
-    /// `Publisher.CreateTopic`, mirroring `topic_grpc.rs:CreateTopic`.
+    /// `Publisher.CreateTopic`.
     pub fn grpc_create_topic(&mut self, request: &Topic) -> Result<Topic, ApiError> {
         if !paths::valid_full_topic_name(&request.name) {
             return Err(ApiError::invalid_argument("invalid topic name"));
@@ -2173,7 +2158,7 @@ impl Server {
         Ok(topic)
     }
 
-    /// `Publisher.GetTopic`, mirroring `topic_grpc.rs:GetTopic`.
+    /// `Publisher.GetTopic`.
     pub fn grpc_get_topic(&self, topic: &str) -> Result<Topic, ApiError> {
         if !paths::valid_full_topic_name(topic) {
             return Err(ApiError::invalid_argument("invalid topic name"));
@@ -2184,7 +2169,7 @@ impl Server {
             .ok_or_else(|| ApiError::not_found("topic not found"))
     }
 
-    /// `Publisher.UpdateTopic`, mirroring `topic_grpc.rs:UpdateTopic`. `paths`
+    /// `Publisher.UpdateTopic`. `paths`
     /// are canonical (snake_case) update-mask paths.
     pub fn grpc_update_topic(
         &mut self,
@@ -2224,7 +2209,7 @@ impl Server {
         Ok(topic)
     }
 
-    /// `Publisher.ListTopics`, mirroring `topic_grpc.rs:ListTopics`. `project` is
+    /// `Publisher.ListTopics`. `project` is
     /// the bare project id (already parsed from `projects/<p>`).
     pub fn grpc_list_topics(
         &self,
@@ -2242,8 +2227,7 @@ impl Server {
         Ok((topics[start..end].to_vec(), next))
     }
 
-    /// `Publisher.ListTopicSubscriptions`, mirroring
-    /// `topic_grpc.rs:ListTopicSubscriptions` (does NOT filter detached).
+    /// `Publisher.ListTopicSubscriptions` (does NOT filter detached).
     pub fn grpc_list_topic_subscriptions(
         &self,
         topic: &str,
@@ -2267,8 +2251,7 @@ impl Server {
         Ok((subs[start..end].to_vec(), next))
     }
 
-    /// `Publisher.ListTopicSnapshots`, mirroring
-    /// `topic_grpc.rs:ListTopicSnapshots` (drops expired).
+    /// `Publisher.ListTopicSnapshots` (drops expired).
     pub fn grpc_list_topic_snapshots(
         &self,
         topic: &str,
@@ -2292,7 +2275,7 @@ impl Server {
         Ok((snaps[start..end].to_vec(), next))
     }
 
-    /// `Publisher.Publish`, mirroring `topic_grpc.rs:Publish`. Each incoming
+    /// `Publisher.Publish`. Each incoming
     /// message is `(base64_data, attributes, ordering_key)`.
     pub fn grpc_publish(
         &mut self,
@@ -2365,7 +2348,7 @@ impl Server {
         Ok(message_ids)
     }
 
-    /// `Publisher.DeleteTopic`, mirroring `topic_grpc.rs:DeleteTopic`. Unlike
+    /// `Publisher.DeleteTopic`. Unlike
     /// REST, attached subscriptions are orphaned to `_deleted-topic_` rather than
     /// rejected.
     pub fn grpc_delete_topic(&mut self, topic: &str) -> Result<(), ApiError> {
@@ -2404,8 +2387,7 @@ impl Server {
         Ok(())
     }
 
-    /// `Publisher.DetachSubscription`, mirroring
-    /// `subscription_grpc.rs:DetachSubscription`.
+    /// `Publisher.DetachSubscription`.
     pub fn grpc_detach_subscription(&mut self, subscription: &str) -> Result<(), ApiError> {
         if !paths::valid_full_subscription_name(subscription) {
             return Err(ApiError::invalid_argument("invalid subscription name"));
@@ -2454,8 +2436,7 @@ impl Server {
 
     // --- Subscriber -------------------------------------------------------
 
-    /// `Subscriber.CreateSubscription`, mirroring
-    /// `subscription_grpc.rs:CreateSubscription` (auto-generates an empty name).
+    /// `Subscriber.CreateSubscription` (auto-generates an empty name).
     pub fn grpc_create_subscription(
         &mut self,
         mut request: Subscription,
@@ -2505,8 +2486,7 @@ impl Server {
         Ok(request)
     }
 
-    /// `Subscriber.GetSubscription`, mirroring
-    /// `subscription_grpc.rs:GetSubscription`.
+    /// `Subscriber.GetSubscription`.
     pub fn grpc_get_subscription(&self, subscription: &str) -> Result<Subscription, ApiError> {
         if !paths::valid_full_subscription_name(subscription) {
             return Err(ApiError::invalid_argument("invalid subscription name"));
@@ -2517,8 +2497,7 @@ impl Server {
             .ok_or_else(|| ApiError::not_found("subscription not found"))
     }
 
-    /// `Subscriber.UpdateSubscription`, mirroring
-    /// `subscription_grpc.rs:UpdateSubscription`.
+    /// `Subscriber.UpdateSubscription`.
     pub fn grpc_update_subscription(
         &mut self,
         update: &Subscription,
@@ -2603,8 +2582,7 @@ impl Server {
         Ok(sub)
     }
 
-    /// `Subscriber.ListSubscriptions`, mirroring
-    /// `subscription_grpc.rs:ListSubscriptions`.
+    /// `Subscriber.ListSubscriptions`.
     pub fn grpc_list_subscriptions(
         &self,
         project: &str,
@@ -2621,8 +2599,7 @@ impl Server {
         Ok((subs[start..end].to_vec(), next))
     }
 
-    /// `Subscriber.DeleteSubscription`, mirroring
-    /// `subscription_grpc.rs:DeleteSubscription`.
+    /// `Subscriber.DeleteSubscription`.
     pub fn grpc_delete_subscription(&mut self, subscription: &str) -> Result<(), ApiError> {
         if !paths::valid_full_subscription_name(subscription) {
             return Err(ApiError::invalid_argument("invalid subscription name"));
@@ -2651,8 +2628,7 @@ impl Server {
         Ok(())
     }
 
-    /// `Subscriber.ModifyPushConfig`, mirroring
-    /// `subscription_grpc.rs:ModifyPushConfig`.
+    /// `Subscriber.ModifyPushConfig`.
     pub fn grpc_modify_push_config(
         &mut self,
         subscription: &str,
@@ -2675,7 +2651,7 @@ impl Server {
         Ok(())
     }
 
-    /// `Subscriber.Pull`, mirroring `pull_grpc.rs:Pull`. Returns received
+    /// `Subscriber.Pull`. Returns received
     /// messages as `(ack_id, message, delivery_attempt)`. The blocking wait for
     /// `return_immediately=false` is handled by the adapter.
     pub fn grpc_pull(
@@ -2737,10 +2713,10 @@ impl Server {
         Ok(received)
     }
 
-    /// Pull core mirroring `pull_grpc.rs:pullWithAckDeadlineLocked` + dead-letter
-    /// handling. Returns `(received, working_deliveries)` WITHOUT compaction so
-    /// callers (unary Pull, streaming response) can post-process — streaming
-    /// applies byte flow-control to `working_deliveries` before compaction.
+    /// Pull core with dead-letter handling. Returns `(received,
+    /// working_deliveries)` WITHOUT compaction so callers (unary Pull, streaming
+    /// response) can post-process — streaming applies byte flow-control to
+    /// `working_deliveries` before compaction.
     fn pull_with_ack_deadline_core(
         &mut self,
         sub: &Subscription,
@@ -2848,7 +2824,7 @@ impl Server {
         (received, deliveries)
     }
 
-    /// Whether a pull may return immediately, mirroring `pullMayReturn`. Used by
+    /// Whether a pull may return immediately. Used by
     /// the gRPC adapter's blocking-wait loop.
     pub fn grpc_pull_may_return(&mut self, subscription: &str) -> bool {
         let Some(sub) = self.subscriptions.get(subscription).cloned() else {
@@ -2893,14 +2869,14 @@ impl Server {
         false
     }
 
-    // --- StreamingPull (mirror streaming_pull_grpc.rs) --------------------
+    // --- StreamingPull -----------------------------------------------------
 
-    /// Whether StreamingPull is disabled (legacy `config.StreamingPullDisabled`).
+    /// Whether StreamingPull is disabled.
     pub fn streaming_pull_disabled(&self) -> bool {
         self.config.streaming_pull_disabled
     }
 
-    /// `validateStreamingPullSubscription` — NotFound / FailedPrecondition checks.
+    /// NotFound / FailedPrecondition checks.
     pub fn grpc_validate_streaming_subscription(&self, subscription: &str) -> Result<(), ApiError> {
         let Some(sub) = self.subscriptions.get(subscription) else {
             return Err(ApiError::not_found("subscription not found"));
@@ -2916,7 +2892,7 @@ impl Server {
         Ok(())
     }
 
-    /// `streamingAckDeadline` — clamp/validate the per-stream ack deadline.
+    /// Clamp/validate the per-stream ack deadline.
     pub fn grpc_stream_ack_deadline(&self, seconds: i32) -> Result<i64, ApiError> {
         if seconds < 0 {
             return Err(ApiError::invalid_argument(
@@ -2934,10 +2910,10 @@ impl Server {
         Ok(seconds as i64)
     }
 
-    /// `streamingPullResponse` — one delivery batch. Returns `(ack_id, message,
-    /// attempt)` after byte flow-control trimming + compaction + persist.
-    /// `max_messages` is the remaining message capacity; `outstanding_bytes` is
-    /// the bytes already outstanding on the stream. Empty result → no batch.
+    /// One delivery batch. Returns `(ack_id, message, attempt)` after byte
+    /// flow-control trimming + compaction + persist. `max_messages` is the
+    /// remaining message capacity; `outstanding_bytes` is the bytes already
+    /// outstanding on the stream. Empty result → no batch.
     pub fn grpc_streaming_response(
         &mut self,
         subscription: &str,
@@ -2981,7 +2957,7 @@ impl Server {
             return Ok(Vec::new());
         }
         if max_outstanding_bytes > 0 {
-            // Mirror legacy: keep the prefix that fits (always keep at least the
+            // Keep the prefix that fits (always keep at least the
             // first message), then release the unsent tail's ack ids.
             let mut remaining = max_outstanding_bytes - outstanding_bytes;
             let mut keep = 0usize;
@@ -3012,8 +2988,8 @@ impl Server {
         Ok(received)
     }
 
-    /// `pruneStreamingOutstandingAckIDs` — drop outstanding ack ids whose lease is
-    /// no longer active. Returns the set of still-active outstanding ack ids.
+    /// Drop outstanding ack ids whose lease is no longer active. Returns the set of
+    /// still-active outstanding ack ids.
     pub fn grpc_prune_outstanding(
         &mut self,
         subscription: &str,
@@ -3037,8 +3013,8 @@ impl Server {
         outstanding.retain(|ack_id, _| active.contains(ack_id));
     }
 
-    /// `releaseStreamingOutstandingAckIDs` — on stream teardown, clear the lease
-    /// for any still-outstanding unacked delivery so it is promptly redeliverable.
+    /// On stream teardown, clear the lease for any still-outstanding unacked
+    /// delivery so it is promptly redeliverable.
     pub fn grpc_release_outstanding(
         &mut self,
         subscription: &str,
@@ -3083,7 +3059,7 @@ impl Server {
         }
     }
 
-    /// `Subscriber.Acknowledge`, mirroring `pull_grpc.rs:Acknowledge`.
+    /// `Subscriber.Acknowledge`.
     pub fn grpc_acknowledge(
         &mut self,
         subscription: &str,
@@ -3095,7 +3071,7 @@ impl Server {
         self.grpc_update_ack_deadline(subscription, ack_ids, 0, true)
     }
 
-    /// `Subscriber.ModifyAckDeadline`, mirroring `pull_grpc.rs:ModifyAckDeadline`.
+    /// `Subscriber.ModifyAckDeadline`.
     pub fn grpc_modify_ack_deadline(
         &mut self,
         subscription: &str,
@@ -3118,9 +3094,9 @@ impl Server {
         self.grpc_update_ack_deadline(subscription, ack_ids, ack_deadline_seconds as i64, false)
     }
 
-    /// StreamingPull ack/modack core, exposing `updateAckDeadlineLocked` to the
-    /// gRPC stream driver (no subscription-name validation — mirrors legacy, which
-    /// validated the name once on the initial request).
+    /// StreamingPull ack/modack core, exposing the shared ack/modify core to the
+    /// gRPC stream driver (no subscription-name validation: the name was
+    /// validated once on the initial request).
     pub fn grpc_stream_update_ack_deadline(
         &mut self,
         subscription: &str,
@@ -3131,7 +3107,7 @@ impl Server {
         self.grpc_update_ack_deadline(subscription, ack_ids, ack_deadline_seconds, acknowledge)
     }
 
-    /// Shared ack/modify core mirroring `pull_grpc.rs:updateAckDeadlineLocked`.
+    /// Shared ack/modify core.
     fn grpc_update_ack_deadline(
         &mut self,
         subscription: &str,
@@ -3191,7 +3167,7 @@ impl Server {
 
     // --- Snapshots --------------------------------------------------------
 
-    /// `Subscriber.GetSnapshot`, mirroring `snapshot_grpc.rs:GetSnapshot`.
+    /// `Subscriber.GetSnapshot`.
     pub fn grpc_get_snapshot(&self, snapshot: &str) -> Result<Snapshot, ApiError> {
         if !paths::valid_full_snapshot_name(snapshot) {
             return Err(ApiError::invalid_argument("invalid snapshot name"));
@@ -3202,7 +3178,7 @@ impl Server {
         }
     }
 
-    /// `Subscriber.ListSnapshots`, mirroring `snapshot_grpc.rs:ListSnapshots`.
+    /// `Subscriber.ListSnapshots`.
     pub fn grpc_list_snapshots(
         &self,
         project: &str,
@@ -3219,7 +3195,7 @@ impl Server {
         Ok((snaps[start..end].to_vec(), next))
     }
 
-    /// `Subscriber.CreateSnapshot`, mirroring `snapshot_grpc.rs:CreateSnapshot`
+    /// `Subscriber.CreateSnapshot`
     /// (captures the subscription's deliveries, auto-generates an empty name).
     pub fn grpc_create_snapshot(
         &mut self,
@@ -3262,7 +3238,7 @@ impl Server {
         Ok(snapshot_public(&snapshot))
     }
 
-    /// `Subscriber.DeleteSnapshot`, mirroring `snapshot_grpc.rs:DeleteSnapshot`.
+    /// `Subscriber.DeleteSnapshot`.
     pub fn grpc_delete_snapshot(&mut self, snapshot: &str) -> Result<(), ApiError> {
         if !paths::valid_full_snapshot_name(snapshot) {
             return Err(ApiError::invalid_argument("invalid snapshot name"));
@@ -3287,7 +3263,7 @@ impl Server {
         Ok(())
     }
 
-    /// `Subscriber.UpdateSnapshot`, mirroring `snapshot_grpc.rs:UpdateSnapshot`
+    /// `Subscriber.UpdateSnapshot`
     /// (only `labels` is updatable).
     pub fn grpc_update_snapshot(
         &mut self,
@@ -3329,7 +3305,7 @@ impl Server {
         Ok(snapshot_public(&snapshot))
     }
 
-    /// `Subscriber.Seek`, mirroring `snapshot_grpc.rs:Seek`. Exactly one of
+    /// `Subscriber.Seek`. Exactly one of
     /// `snapshot`/`time_secs` is set (`time_secs` is `Some` for a time target).
     pub fn grpc_seek(
         &mut self,
@@ -3372,8 +3348,8 @@ impl Server {
         Ok(())
     }
 
-    /// Mirror of `seekDeliveriesByTimeLocked` for the gRPC path (the REST variant
-    /// is private; replicated to avoid widening visibility).
+    /// Seek-by-time for the gRPC path (the REST variant is private; replicated to
+    /// avoid widening visibility).
     fn seek_deliveries_by_time_grpc(
         &self,
         sub_name: &str,
@@ -3432,7 +3408,7 @@ impl Server {
 
     // --- SchemaService ----------------------------------------------------
 
-    /// `SchemaService.CreateSchema`, mirroring `schema_grpc.rs:CreateSchema`.
+    /// `SchemaService.CreateSchema`.
     /// `project` is the bare id from `parent`. Returns the FULL-view schema.
     pub fn grpc_create_schema(
         &mut self,
@@ -3462,7 +3438,7 @@ impl Server {
         Ok(grpc_schema_view(&schema, "FULL"))
     }
 
-    /// `SchemaService.GetSchema`, mirroring `schema_grpc.rs:GetSchema`.
+    /// `SchemaService.GetSchema`.
     pub fn grpc_get_schema(&self, name: &str, view: &str) -> Result<Schema, ApiError> {
         if !paths::valid_full_schema_name(name) {
             return Err(ApiError::invalid_argument("invalid schema name"));
@@ -3473,7 +3449,7 @@ impl Server {
             .ok_or_else(|| ApiError::not_found("schema not found"))
     }
 
-    /// `SchemaService.ListSchemas`, mirroring `schema_grpc.rs:ListSchemas`.
+    /// `SchemaService.ListSchemas`.
     pub fn grpc_list_schemas(
         &self,
         project: &str,
@@ -3492,8 +3468,7 @@ impl Server {
         Ok((schemas[start..end].to_vec(), next))
     }
 
-    /// `SchemaService.ListSchemaRevisions`, mirroring
-    /// `schema_grpc.rs:ListSchemaRevisions`.
+    /// `SchemaService.ListSchemaRevisions`.
     pub fn grpc_list_schema_revisions(
         &self,
         name: &str,
@@ -3520,7 +3495,7 @@ impl Server {
         Ok((page, next))
     }
 
-    /// `SchemaService.CommitSchema`, mirroring `schema_grpc.rs:CommitSchema`.
+    /// `SchemaService.CommitSchema`.
     pub fn grpc_commit_schema(&mut self, name: &str, request: &Schema) -> Result<Schema, ApiError> {
         if !paths::valid_full_schema_name(name) {
             return Err(ApiError::invalid_argument("invalid schema name"));
@@ -3556,8 +3531,7 @@ impl Server {
         Ok(grpc_schema_view(&schema, "FULL"))
     }
 
-    /// `SchemaService.RollbackSchema`, mirroring
-    /// `schema_grpc.rs:RollbackSchema`.
+    /// `SchemaService.RollbackSchema`.
     pub fn grpc_rollback_schema(
         &mut self,
         name: &str,
@@ -3597,8 +3571,7 @@ impl Server {
         Ok(grpc_schema_view(&schema, "FULL"))
     }
 
-    /// `SchemaService.DeleteSchemaRevision`, mirroring
-    /// `schema_grpc.rs:DeleteSchemaRevision`. `name`/`revision_id` are already
+    /// `SchemaService.DeleteSchemaRevision`. `name`/`revision_id` are already
     /// disambiguated (the `name@revision` form split by the adapter).
     pub fn grpc_delete_schema_revision(
         &mut self,
@@ -3647,7 +3620,7 @@ impl Server {
         Ok(grpc_schema_view(&schema, "FULL"))
     }
 
-    /// `SchemaService.DeleteSchema`, mirroring `schema_grpc.rs:DeleteSchema`.
+    /// `SchemaService.DeleteSchema`.
     pub fn grpc_delete_schema(&mut self, name: &str) -> Result<(), ApiError> {
         if !paths::valid_full_schema_name(name) {
             return Err(ApiError::invalid_argument("invalid schema name"));
@@ -3663,13 +3636,12 @@ impl Server {
         Ok(())
     }
 
-    /// `SchemaService.ValidateSchema`, mirroring `schema_grpc.rs:ValidateSchema`.
+    /// `SchemaService.ValidateSchema`.
     pub fn grpc_validate_schema(&self, request: &Schema) -> Result<(), ApiError> {
         grpc_schema_from_request(request).map(|_| ())
     }
 
-    /// `SchemaService.ValidateMessage`, mirroring
-    /// `schema_grpc.rs:ValidateMessage`. `name`/`inline` are the oneof targets;
+    /// `SchemaService.ValidateMessage`. `name`/`inline` are the oneof targets;
     /// `message` is the raw (already-decoded) bytes; `encoding` is the string form.
     pub fn grpc_validate_message(
         &self,
@@ -3736,9 +3708,9 @@ impl Server {
     }
 }
 
-// --- gRPC free helpers (mirror grpc.rs / schema_grpc.rs) -------------------
+// --- gRPC free helpers ------------------------------------------------------
 
-/// `grpcPageBounds` — page over a slice using a numeric string token.
+/// Page over a slice using a numeric string token.
 fn grpc_page_bounds(
     total: usize,
     page_size: i32,
@@ -3767,7 +3739,7 @@ fn grpc_page_bounds(
     Ok((start, end, next))
 }
 
-/// `grpcUpdateMaskPaths` — require ≥1 non-empty path.
+/// Require ≥1 non-empty path.
 fn grpc_normalize_mask(paths: &[String]) -> Result<Vec<String>, ApiError> {
     if paths.is_empty() {
         return Err(ApiError::invalid_argument("update mask paths are required"));
@@ -3785,7 +3757,7 @@ fn grpc_normalize_mask(paths: &[String]) -> Result<Vec<String>, ApiError> {
     Ok(out)
 }
 
-/// `grpcCanonicalMaskPath` — camelCase/dotted → snake_case underscores.
+/// camelCase/dotted → snake_case underscores.
 fn grpc_canonical_mask_path(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for (i, c) in path.chars().enumerate() {
@@ -3803,7 +3775,7 @@ fn grpc_canonical_mask_path(path: &str) -> String {
     out.replace('.', "_")
 }
 
-/// `schemaResourceFromProto` — validates a schema request body.
+/// Validates a schema request body.
 fn grpc_schema_from_request(schema: &Schema) -> Result<Schema, ApiError> {
     if !crate::validation::valid_schema_type(&schema.type_) {
         return Err(ApiError::invalid_argument("invalid schema type"));
@@ -3890,7 +3862,7 @@ fn grpc_schema_view(schema: &Schema, view: &str) -> Schema {
     }
 }
 
-/// `listSchemaView` — unspecified view → BASIC.
+/// Unspecified view → BASIC.
 fn grpc_list_schema_view(view: &str) -> String {
     if view.is_empty() || view == "SCHEMA_VIEW_UNSPECIFIED" {
         "BASIC".to_string()
@@ -3911,8 +3883,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Snapshot deliveries: unacked records with lease fields cleared, mirroring
-/// `snapshotDeliveries`.
+/// Snapshot deliveries: unacked records with lease fields cleared.
 fn snapshot_deliveries(
     deliveries: &[crate::model::DeliveryRecord],
 ) -> Vec<crate::model::DeliveryRecord> {
@@ -3930,9 +3901,8 @@ fn snapshot_deliveries(
         .collect()
 }
 
-/// `streamingReceivedMessageSize` — the flow-control byte size of a received
-/// message: decoded data length + ack id length + ordering key length + sum of
-/// attribute key/value lengths (matches the legacy computation on the proto message).
+/// The flow-control byte size of a received message: decoded data length + ack id
+/// length + ordering key length + sum of attribute key/value lengths.
 fn streaming_received_message_size(ack_id: &str, message: &crate::model::PubsubMessage) -> usize {
     ack_id.len() + message_content_size(message)
 }
@@ -3948,8 +3918,8 @@ pub(crate) fn message_content_size(message: &crate::model::PubsubMessage) -> usi
     size
 }
 
-/// `releaseUnsentStreamingAckIDLocked` — clear the lease for an unsent delivery
-/// and decrement its attempt counter (it was never actually delivered).
+/// Clear the lease for an unsent delivery and decrement its attempt counter (it was
+/// never actually delivered).
 fn release_unsent_streaming_ack_id(deliveries: &mut [crate::model::DeliveryRecord], ack_id: &str) {
     for d in deliveries.iter_mut() {
         if d.ack_id != ack_id || d.acked {
@@ -3965,7 +3935,7 @@ fn release_unsent_streaming_ack_id(deliveries: &mut [crate::model::DeliveryRecor
     }
 }
 
-/// Validates publish-message content, mirroring `validatePublishMessage`.
+/// Validates publish-message content.
 fn validate_publish_message(
     data: &str,
     attributes: Option<&serde_json::Map<String, Value>>,
@@ -3993,8 +3963,7 @@ fn validate_publish_message(
     Ok(())
 }
 
-/// Validates a message against a topic's schema settings, mirroring
-/// `validateMessageAgainstTopicSchemaSettings`.
+/// Validates a message against a topic's schema settings.
 fn validate_message_against_topic_schema(
     data: &str,
     schema_settings: Option<&Value>,
@@ -4022,8 +3991,7 @@ fn validate_message_against_topic_schema(
     Ok(())
 }
 
-/// Whether a subscription's filter matches a message, mirroring
-/// `subscriptionMatchesMessage`.
+/// Whether a subscription's filter matches a message.
 fn subscription_matches_message(sub: &Subscription, message: &crate::model::PubsubMessage) -> bool {
     let filter = sub.filter.trim();
     if filter.is_empty() {
@@ -4063,8 +4031,8 @@ fn subscription_push_endpoint(sub: &Subscription) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Builds the pull-response `message` object, mirroring the legacy map: `attributes`
-/// is `null` when absent, `orderingKey` is always present.
+/// Builds the pull-response `message` object: `attributes` is `null` when absent,
+/// `orderingKey` is always present.
 fn pull_message_value(message: &crate::model::PubsubMessage) -> Value {
     let attributes = if message.attributes.is_empty() {
         Value::Null
@@ -4098,8 +4066,7 @@ fn restore_deliveries_entry(
     }
 }
 
-/// Drops acked deliveries unless `retain_acked`, mirroring
-/// `compactAckedDeliveries`.
+/// Drops acked deliveries unless `retain_acked`.
 fn compact_acked(
     deliveries: Vec<crate::model::DeliveryRecord>,
     retain_acked: bool,
@@ -4122,7 +4089,7 @@ fn policy_backoff_secs(policy: Option<&Value>, field: &str) -> Option<i64> {
     }
 }
 
-/// A snapshot with `deliveries` hidden, mirroring `snapshotResource.public()`.
+/// A snapshot with `deliveries` hidden.
 fn snapshot_public(snapshot: &Snapshot) -> Snapshot {
     Snapshot {
         deliveries: Vec::new(),
@@ -4130,8 +4097,7 @@ fn snapshot_public(snapshot: &Snapshot) -> Snapshot {
     }
 }
 
-/// A schema with `definition` hidden for `BASIC` view, mirroring
-/// `schemaResource.public(view)`.
+/// A schema with `definition` hidden for `BASIC` view.
 fn schema_public(schema: &Schema, view: &str) -> Schema {
     if view == "BASIC" {
         Schema {
@@ -4143,7 +4109,7 @@ fn schema_public(schema: &Schema, view: &str) -> Schema {
     }
 }
 
-/// True when a schema resource carries no content, mirroring `emptySchemaResource`.
+/// True when a schema resource carries no content.
 fn schema_is_empty(schema: &Schema) -> bool {
     schema.name.is_empty()
         && schema.type_.is_empty()
@@ -4153,8 +4119,7 @@ fn schema_is_empty(schema: &Schema) -> bool {
         && schema.revisions.is_empty()
 }
 
-/// Normalizes an optional any-map to `Some(empty-removed)` matching legacy
-/// `copyAnyMap` (an empty/absent map becomes `None`).
+/// Normalizes an optional any-map (an empty/absent map becomes `None`).
 fn normalize_any_map(value: Option<&Value>) -> Option<Value> {
     match value.and_then(Value::as_object) {
         Some(o) if !o.is_empty() => Some(Value::Object(o.clone())),
@@ -4162,8 +4127,7 @@ fn normalize_any_map(value: Option<&Value>) -> Option<Value> {
     }
 }
 
-/// Writes `data` to `path` atomically via a `.tmp` rename, mirroring
-/// `writeJSONFileAtomically`.
+/// Writes `data` to `path` atomically via a `.tmp` rename.
 fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), ApiError> {
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, data)
@@ -4171,7 +4135,7 @@ fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<(), ApiError> {
     std::fs::rename(&tmp, path).map_err(|_| ApiError::internal("pubsub resource store unavailable"))
 }
 
-/// Computes `(start, end, next_page_token)`, mirroring `pageBounds` (token is the
+/// Computes `(start, end, next_page_token)` (token is the
 /// numeric end offset as a string, or `""` when exhausted). `start` is clamped to
 /// `[0, total]`.
 fn page_bounds(total: usize, page_token: i64, page_size: i64) -> (usize, usize, String) {
@@ -4186,7 +4150,7 @@ fn page_bounds(total: usize, page_token: i64, page_size: i64) -> (usize, usize, 
     (start, total, String::new())
 }
 
-/// Validates topic metadata, mirroring `validateTopicMetadata`.
+/// Validates topic metadata.
 fn validate_topic_metadata(topic: &Topic) -> Result<(), ApiError> {
     if !topic.message_retention_duration.trim().is_empty()
         && !crate::duration::valid_google_duration(&topic.message_retention_duration)

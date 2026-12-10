@@ -1,8 +1,8 @@
 //! Load/extract/copy request validation and execution.
 //!
 //! Load and extract jobs read/write `gs://` URIs through the shared S3
-//! `FileBucketStore` (the same on-disk layout the legacy `s3svc.BucketStore`
-//! uses), so objects written by either engine are visible to the other.
+//! `FileBucketStore`, so objects written by S3, GCS, and BigQuery are visible
+//! to each other.
 
 use std::collections::BTreeMap;
 
@@ -223,8 +223,7 @@ impl Server {
         )
     }
 
-    /// legacy `createUploadLoadJob` (multipart media upload variant — no object
-    /// store required).
+    /// Multipart media upload variant of a load job — no object store required.
     pub(crate) fn create_upload_load_job(
         &self,
         job: NewJob<'_>,
@@ -335,7 +334,7 @@ impl Server {
         self.refresh_table_row_stats(&table).map_err(backend_error)
     }
 
-    /// legacy `loadRowsFromGCSObjects`: fetches and decodes every source URI.
+    /// Fetches and decodes every source URI.
     fn read_gcs_load_sources(
         &self,
         sources: &[(String, String, String)],
@@ -388,7 +387,7 @@ impl Server {
         }
     }
 
-    /// legacy `os.Remove(rowsPath)` ignoring `os.ErrNotExist`.
+    /// Removes the rows file; a missing file is not an error.
     fn remove_rows_file(&self, destination_ref: &TableReference) -> Result<(), ErrorProto> {
         let path = self.rows_path(
             &destination_ref.project_id,
@@ -407,7 +406,6 @@ impl Server {
         }
     }
 
-    /// legacy `createLoadDestinationTable`.
     fn create_load_destination_table(
         &self,
         table_ref: &TableReference,
@@ -696,7 +694,6 @@ fn read_error(uri: &str, message: String) -> ErrorProto {
     }
 }
 
-/// legacy `loadRows`.
 fn load_rows(
     body: &[u8],
     source_format: &str,
@@ -710,8 +707,7 @@ fn load_rows(
     }
 }
 
-/// legacy `loadRowsFromNDJSON`: a `json.Decoder` stream of objects (newlines are
-/// irrelevant to the decoder, exactly like legacy).
+/// A stream of JSON objects; newlines between them are irrelevant.
 fn load_rows_from_ndjson(body: &[u8], schema: &TableSchema) -> Result<Vec<StoredRow>, String> {
     let now = format_rfc3339_nanos(now_unix_nanos());
     let mut rows: Vec<StoredRow> = Vec::new();
@@ -730,7 +726,7 @@ fn load_rows_from_ndjson(body: &[u8], schema: &TableSchema) -> Result<Vec<Stored
     Ok(rows)
 }
 
-/// legacy `loadRowsFromCSV` (`csv.Reader` with `FieldsPerRecord = len(fields)`).
+/// Every CSV record must have exactly one field per schema column.
 fn load_rows_from_csv(
     body: &[u8],
     schema: &TableSchema,
@@ -764,7 +760,6 @@ fn load_rows_from_csv(
     Ok(rows)
 }
 
-/// legacy `csvCellRawMessage`.
 fn csv_cell_raw_message(value: &str, field: &TableFieldSchema) -> Result<RawJson, String> {
     let mismatch = || "source row does not match destination schema".to_string();
     if value.is_empty() {
@@ -804,7 +799,6 @@ fn raw_json(value: &str) -> Result<RawJson, serde_json::Error> {
     serde_json::value::RawValue::from_string(value.to_string())
 }
 
-/// legacy `strconv.ParseBool`.
 fn legacy_parse_bool(value: &str) -> Option<bool> {
     match value {
         "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
@@ -813,14 +807,12 @@ fn legacy_parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// legacy `strconv.ParseFloat(value, 64)` (accepts Inf/NaN spellings and
-/// underscores are rejected — Rust's parser is close enough for the formats
-/// this path sees; both reject empty/garbage).
+/// Accepts Inf/NaN spellings and rejects empty or garbage input.
 fn legacy_parse_float(value: &str) -> Option<f64> {
     value.parse::<f64>().ok()
 }
 
-/// legacy `extractedRows` (`format` is validated by `extract_plan`).
+/// `format` is validated by `extract_plan`.
 fn extracted_rows(
     rows: &[StoredRow],
     format: &str,
@@ -833,8 +825,8 @@ fn extracted_rows(
     }
 }
 
-/// legacy `extractedNDJSON`: one `json.Encoder` line per row, schema-known fields
-/// only, missing/null → JSON null, sorted keys (legacy map marshal).
+/// One JSON line per row, schema-known fields only, missing/null → JSON null,
+/// sorted keys.
 fn extracted_ndjson(rows: &[StoredRow], schema: &TableSchema) -> Vec<u8> {
     let mut body = Vec::new();
     for row in rows {
@@ -854,7 +846,7 @@ fn extracted_ndjson(rows: &[StoredRow], schema: &TableSchema) -> Vec<u8> {
     body
 }
 
-/// legacy `extractedCSV` (`csv.Writer` quoting via the shared legacy-parity writer).
+/// CSV quoting comes from the shared `devcloud_s3::csv` writer.
 fn extracted_csv(rows: &[StoredRow], schema: &TableSchema) -> Vec<u8> {
     let mut records: Vec<Vec<String>> = Vec::with_capacity(rows.len());
     for row in rows {
@@ -872,8 +864,8 @@ fn extracted_csv(rows: &[StoredRow], schema: &TableSchema) -> Vec<u8> {
     devcloud_s3::csv::write_csv(&records)
 }
 
-/// legacy `csvValueString`: nil → "", string → itself, bool → FormatBool,
-/// float64 → FormatFloat('f', -1, 64), default → fmt.Sprint.
+/// null → "", string → itself, bool → `true`/`false`, number → shortest
+/// non-exponent decimal, anything else → its compact display form.
 fn csv_value_string(value: &serde_json::Value) -> String {
     use serde_json::Value;
     match value {
@@ -881,8 +873,8 @@ fn csv_value_string(value: &serde_json::Value) -> String {
         Value::String(s) => s.clone(),
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => {
-            // legacy decodes JSON numbers as float64 here; FormatFloat('f', -1)
-            // and Rust's shortest Display agree on integral values ("37").
+            // Numbers are formatted as f64; integral values print without a
+            // fraction ("37").
             match n.as_f64() {
                 Some(f) => format_float_legacy(f),
                 None => n.to_string(),
@@ -892,7 +884,7 @@ fn csv_value_string(value: &serde_json::Value) -> String {
     }
 }
 
-/// legacy `strconv.FormatFloat(value, 'f', -1, 64)`.
+/// Shortest decimal representation; NaN and infinities as `NaN`/`+Inf`/`-Inf`.
 fn format_float_legacy(value: f64) -> String {
     if value.is_nan() {
         return "NaN".to_string();
@@ -903,14 +895,12 @@ fn format_float_legacy(value: f64) -> String {
     format!("{value}")
 }
 
-/// legacy `normalizeDataFormat`.
 fn normalize_data_format(value: &str, fallback: &str) -> String {
     default_string(value.to_string(), fallback)
         .trim()
         .to_uppercase()
 }
 
-/// legacy `parseGCSURI`.
 fn parse_gcs_uri(uri: &str) -> Result<(String, String), String> {
     if uri.contains(['*', '?', '[']) {
         return Err("wildcard GCS URIs are not supported".to_string());
@@ -927,7 +917,6 @@ fn parse_gcs_uri(uri: &str) -> Result<(String, String), String> {
     }
 }
 
-/// legacy `copySourceTables`.
 fn copy_source_tables(config: &CopyJobConfiguration) -> Result<Vec<TableReference>, String> {
     if !config.source_tables.is_empty() {
         if !config.source_table.table_id.is_empty() {
@@ -941,8 +930,8 @@ fn copy_source_tables(config: &CopyJobConfiguration) -> Result<Vec<TableReferenc
     Ok(vec![config.source_table.clone()])
 }
 
-/// The legacy S3 store's error strings, as surfaced verbatim through `err.Error()`
-/// by the BigQuery load/extract handlers.
+/// Object store error strings, surfaced verbatim by the load/extract handlers;
+/// kept exact because clients and tests match them.
 fn store_error_text(err: &StoreError, bucket: &str) -> String {
     match err {
         StoreError::InvalidBucketName => format!("invalid bucket name {bucket:?}"),
@@ -955,17 +944,16 @@ fn store_error_text(err: &StoreError, bucket: &str) -> String {
     }
 }
 
-/// A minimal legacy `encoding/csv` reader: comma separator, `\r\n`/`\n` record
-/// terminators, RFC 4180 quoting with doubled quotes, blank lines skipped,
-/// and (legacy `FieldsPerRecord > 0`) every record must have exactly
-/// `fields_per_record` fields. Any malformation is an error — the legacy caller
-/// collapses every reader error into "invalid CSV row".
+/// A minimal CSV reader: comma separator, `\r\n`/`\n` record terminators,
+/// RFC 4180 quoting with doubled quotes, blank lines skipped, and every record
+/// must have exactly `fields_per_record` fields. Any malformation is an error —
+/// the caller collapses every reader error into "invalid CSV row".
 fn read_csv(data: &[u8], fields_per_record: usize) -> Result<Vec<Vec<String>>, ()> {
     let text = std::str::from_utf8(data).map_err(|_| ())?;
     let mut records: Vec<Vec<String>> = Vec::new();
     let mut chars = text.chars().peekable();
     'records: loop {
-        // Skip blank lines between records (legacy skips empty lines).
+        // Skip blank lines between records.
         while let Some(&c) = chars.peek() {
             if c == '\n' {
                 chars.next();
@@ -1007,7 +995,7 @@ fn read_csv(data: &[u8], fields_per_record: usize) -> Result<Vec<Vec<String>>, (
                         in_quotes = false;
                     }
                 }
-                Some('"') => return Err(()), // bare quote (legacy LazyQuotes=false)
+                Some('"') => return Err(()), // bare quote outside a quoted field
                 Some(',') if !in_quotes => {
                     record.push(std::mem::take(&mut field));
                     field_started = false;

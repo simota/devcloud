@@ -7,10 +7,10 @@
 // they do not affect wire behavior. Only google.protobuf well-known types are
 // imported (bundled by tonic-build).
 //
-// Field numbers cross-checked against the canonical source and the generated legacy
-// types (first-party Pub/Sub SDK generated types). Nested config message types
-// the legacy server never touches (BigQueryConfig, CloudStorageConfig, …) are kept as
-// trimmed stubs so their field numbers on Subscription still decode correctly.
+// Field numbers cross-checked against the canonical source and the first-party
+// Pub/Sub SDK generated types. Nested config message types the server never touches
+// (BigQueryConfig, CloudStorageConfig, …) are kept as trimmed stubs so their field
+// numbers on Subscription still decode correctly.
 //
 // Source of canonical field numbers:
 //   https://raw.githubusercontent.com/googleapis/googleapis/master/google/pubsub/v1/pubsub.proto
@@ -179,7 +179,7 @@ message PushConfig {
   }
 }
 
-// Trimmed stubs: the legacy server never reads these, but they hold field numbers on
+// Trimmed stubs: the server never reads these, but they hold field numbers on
 // Subscription so client-sent values still decode.
 message BigQueryConfig {
   string table = 1;

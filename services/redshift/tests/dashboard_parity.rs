@@ -1,6 +1,5 @@
-//! 1:1 port of `internal/services/redshift/dashboard_test.rs`: the dashboard
-//! catalog/statement snapshots and the `ExecuteDashboardSQL` runner (redacted
-//! history, oversize rejection without storing the SQL).
+//! The dashboard catalog/statement snapshots and the `ExecuteDashboardSQL`
+//! runner (redacted history, oversize rejection without storing the SQL).
 
 mod common;
 
@@ -8,7 +7,6 @@ use common::data_api_request;
 use devcloud_redshift::{Config, Server};
 use serde_json::Value;
 
-/// Mirrors `TestCatalogAndStatementSnapshotsExposeDashboardMetadata`.
 #[test]
 fn catalog_and_statement_snapshots_expose_dashboard_metadata() {
     let server = Server::new(Config {
@@ -60,7 +58,6 @@ fn catalog_and_statement_snapshots_expose_dashboard_metadata() {
     assert_ne!(statements[0].redshift_query_id, 0);
 }
 
-/// Mirrors `TestDashboardSQLRejectsOversizeStatementWithoutStoringSQL`.
 #[test]
 fn dashboard_sql_rejects_oversize_statement_without_storing_sql() {
     let server = Server::new(Config {

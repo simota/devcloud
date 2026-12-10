@@ -1,10 +1,5 @@
-//! Dashboard snapshots — port of `internal/services/bigquery/dashboard.rs`
-//! (the read-only views the legacy dashboard renders) plus `readQueryJobs` /
-//! `jobSnapshotFromRecord` / `rawMapForSnapshot` from `storage.rs`.
-//!
-//! The legacy daemon's dashboard talks to the in-process legacy server even when the
-//! Rust engine owns the protocol port (both read the same on-disk state), so
-//! these exist for behavior parity and the ported dashboard tests.
+//! Dashboard snapshots: read-only views of datasets, tables, rows, and jobs,
+//! served through the introspection API.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +13,6 @@ use crate::model::{
 use crate::server::Server;
 use crate::storage::StorageResult;
 
-/// legacy `Snapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
     pub status: String,
@@ -31,7 +25,6 @@ pub struct Snapshot {
     pub jobs: Vec<JobSnapshot>,
 }
 
-/// legacy `DatasetSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DatasetSnapshot {
     pub id: String,
@@ -50,7 +43,6 @@ pub struct DatasetSnapshot {
     pub routines: Vec<RoutineResource>,
 }
 
-/// legacy `TableSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TableSnapshot {
     pub id: String,
@@ -83,7 +75,6 @@ pub struct TableSnapshot {
     pub rows: Vec<RowSnapshot>,
 }
 
-/// legacy `RowSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RowSnapshot {
     #[serde(rename = "insertId", skip_serializing_if = "String::is_empty")]
@@ -93,7 +84,6 @@ pub struct RowSnapshot {
     pub json: BTreeMap<String, Value>,
 }
 
-/// legacy `JobSnapshot`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct JobSnapshot {
     #[serde(rename = "projectId")]
@@ -107,7 +97,6 @@ pub struct JobSnapshot {
 }
 
 impl Server {
-    /// legacy `Snapshot`.
     pub fn snapshot(&self) -> Snapshot {
         let project_id = self.project_id().to_string();
         let mut snapshot = Snapshot {
@@ -152,7 +141,6 @@ impl Server {
         snapshot
     }
 
-    /// legacy `DatasetSnapshot`.
     pub fn dataset_snapshot(&self, project_id: &str, dataset_id: &str) -> Option<DatasetSnapshot> {
         let dataset = self.read_dataset(project_id, dataset_id).ok()??;
         let mut result = DatasetSnapshot {
@@ -177,7 +165,6 @@ impl Server {
         Some(result)
     }
 
-    /// legacy `TableSnapshot`.
     pub fn table_snapshot_for(
         &self,
         project_id: &str,
@@ -189,13 +176,11 @@ impl Server {
         Some(self.table_snapshot(table, row_limit))
     }
 
-    /// legacy `JobSnapshot`.
     pub fn job_snapshot(&self, project_id: &str, job_id: &str) -> Option<JobSnapshot> {
         let job = self.read_query_job(project_id, job_id).ok()??;
         Some(job_snapshot_from_record(job))
     }
 
-    /// legacy `tableSnapshot`.
     fn table_snapshot(&self, table: TableResource, row_limit: usize) -> TableSnapshot {
         let mut result = TableSnapshot {
             id: table.id,
@@ -236,14 +221,12 @@ impl Server {
         result
     }
 
-    /// legacy `readQueryJobs` (storage.rs).
     pub(crate) fn read_query_jobs(&self, project_id: &str) -> StorageResult<Vec<JobSnapshot>> {
         let records = self.read_query_job_records(project_id)?;
         Ok(records.into_iter().map(job_snapshot_from_record).collect())
     }
 }
 
-/// legacy `jobSnapshotFromRecord` (storage.rs).
 fn job_snapshot_from_record(job: QueryJobRecord) -> JobSnapshot {
     JobSnapshot {
         project_id: job.job.job_reference.project_id.clone(),
@@ -254,7 +237,7 @@ fn job_snapshot_from_record(job: QueryJobRecord) -> JobSnapshot {
     }
 }
 
-/// legacy `rawMapForSnapshot` (storage.rs): decode each raw value (undecodable
+/// Decode each raw value (undecodable
 /// bytes fall back to their literal text).
 fn raw_map_for_snapshot(values: BTreeMap<String, RawJson>) -> BTreeMap<String, Value> {
     values

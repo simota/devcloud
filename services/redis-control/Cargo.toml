@@ -2,7 +2,7 @@
 name = "devcloud-redis-control"
 version = "0.1.0"
 edition = "2021"
-description = "Redis control/introspection HTTP surface for the devcloud dashboard — Rust port of internal/services/redis http.rs + server.rs with a hand-rolled RESP client."
+description = "Redis control/introspection HTTP surface for the devcloud dashboard, with a hand-rolled RESP client."
 
 [lib]
 name = "devcloud_redis_control"

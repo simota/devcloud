@@ -1,6 +1,5 @@
-//! Parity tests for the SQS validators, mirroring the cases the legacy service
-//! relies on (exact error wording is load-bearing — responses.rs maps message
-//! substrings to AWS error codes).
+//! Parity tests for the SQS validators (exact error wording is load-bearing —
+//! `errors::error_code` maps message substrings to AWS error codes).
 
 use devcloud_sqs::{
     valid_batch_entry_id, valid_message_body, valid_queue_name, validate_message_attribute_name,

@@ -1,8 +1,7 @@
 //! PartiQL `SELECT` parsing and evaluation.
 //!
-//! Mirrors `internal/services/dynamodb/partiql.rs`. Only `SELECT` is supported,
-//! with positional (`?`) parameters and equality predicates joined by `AND`
-//! (the subset the legacy service implements). Used by ExecuteStatement,
+//! Only `SELECT` is supported, with positional (`?`) parameters and equality
+//! predicates joined by `AND`. Used by ExecuteStatement,
 //! BatchExecuteStatement, and ExecuteTransaction.
 
 use serde_json::Value;
@@ -24,8 +23,7 @@ pub struct PartiQLCondition {
     pub value: Value,
 }
 
-/// Parses a `SELECT` statement with positional parameters, mirroring
-/// `parsePartiQLSelect`.
+/// Parses a `SELECT` statement with positional parameters.
 pub fn parse_select(statement: &str, parameters: &[Value]) -> Result<PartiQLSelect, String> {
     let statement = statement.trim();
     let statement = statement.strip_suffix(';').unwrap_or(statement).trim();
@@ -134,8 +132,7 @@ fn split_and(value: &str) -> Vec<String> {
     parts
 }
 
-/// Strips a single matching pair of `"`, `'`, or backtick quotes, mirroring
-/// `trimPartiQLIdentifier`.
+/// Strips a single matching pair of `"`, `'`, or backtick quotes.
 fn trim_identifier(value: &str) -> String {
     let value = value.trim();
     let bytes = value.as_bytes();
@@ -152,8 +149,7 @@ fn trim_identifier(value: &str) -> String {
     value.to_string()
 }
 
-/// True when every condition matches the item exactly (deep equality), mirroring
-/// `partiQLConditionsMatch`.
+/// True when every condition matches the item exactly (deep equality).
 pub fn conditions_match(value: &Item, conditions: &[PartiQLCondition]) -> bool {
     conditions.iter().all(|condition| {
         value
@@ -163,8 +159,7 @@ pub fn conditions_match(value: &Item, conditions: &[PartiQLCondition]) -> bool {
     })
 }
 
-/// Projects an item to the named attributes (empty projections == whole item),
-/// mirroring `projectPartiQLItem`.
+/// Projects an item to the named attributes (empty projections == whole item).
 pub fn project_item(value: &Item, projections: &[String]) -> Item {
     if projections.is_empty() {
         return value.clone();
@@ -178,8 +173,7 @@ pub fn project_item(value: &Item, projections: &[String]) -> Item {
     projected
 }
 
-/// True when the conditions include an equality on every key attribute,
-/// mirroring `partiQLConditionsCoverKey`.
+/// True when the conditions include an equality on every key attribute.
 pub fn conditions_cover_key(
     description: &TableDescription,
     conditions: &[PartiQLCondition],

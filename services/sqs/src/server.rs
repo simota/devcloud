@@ -1,12 +1,8 @@
-//! Mirrors the in-memory `Server` + queue lifecycle / attributes / tags /
-//! policy logic from `internal/services/sqs/{server,queue_handlers,
-//! queue_attributes,tags_policy,persistence}.rs`.
-//!
-//! This part lands the queue-management core (no message send/receive yet, no
-//! HTTP layer). State is held in-memory and persisted to `state.json` in the
-//! byte-compatible schema from `persistence.rs`. Errors are `String`s carrying
-//! the legacy wording verbatim (the responses layer maps message substrings to AWS
-//! error codes).
+//! The in-memory `Server` and the queue-management core: queue lifecycle,
+//! attributes, tags, and policy. State is held in-memory and persisted to
+//! `state.json` in the byte-compatible schema from `persistence.rs`. Errors are
+//! `String`s whose wording is kept verbatim (the responses layer maps message
+//! substrings to AWS error codes).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,8 +18,7 @@ use crate::time_fmt::{now_rfc3339, unix_from_rfc3339};
 pub const MAX_DELAY_SECONDS: i64 = 900;
 pub const MAX_VISIBILITY_TIMEOUT_SECONDS: i64 = 43200;
 
-/// Mirrors legacy `Config` (queue-management subset; message/scheduler fields land
-/// with later parts).
+/// Server configuration.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub addr: String,
@@ -43,7 +38,7 @@ pub struct Config {
     pub default_receive_wait_time_seconds: i64,
 }
 
-/// In-memory queue state. Mirrors legacy `queueState`; timestamps are RFC 3339
+/// In-memory queue state; timestamps are RFC 3339
 /// strings (matching the persisted form).
 #[derive(Clone, Debug, Default)]
 pub struct QueueState {
@@ -139,7 +134,7 @@ impl Server {
         self.load_err.as_deref()
     }
 
-    // --- config getters (mirror persistence.rs) ---
+    // --- config getters ---
 
     fn max_queues(&self) -> i64 {
         if self.config.max_queues <= 0 {
@@ -185,11 +180,11 @@ impl Server {
         }
     }
     pub(crate) fn default_receive_wait_time_seconds(&self) -> i64 {
-        // Mirrors legacy clamp: < 0 → 0, > 20 → 20, else as-is.
+        // Clamp: < 0 → 0, > 20 → 20, else as-is.
         self.config.default_receive_wait_time_seconds.clamp(0, 20)
     }
 
-    // --- URL / ARN (mirror queue_handlers.rs) ---
+    // --- URL / ARN ---
 
     pub fn queue_url(&self, name: &str) -> String {
         let mut host = self.config.queue_url_host.clone();
@@ -241,7 +236,7 @@ impl Server {
         m
     }
 
-    // --- queue lifecycle (mirror queue_handlers.rs) ---
+    // --- queue lifecycle ---
 
     pub fn create_queue(
         &mut self,
@@ -302,7 +297,7 @@ impl Server {
     }
 
     pub fn list_queue_urls(&self, prefix: &str) -> Vec<String> {
-        // BTreeMap iterates sorted, matching legacy sort.Strings(names).
+        // BTreeMap iterates sorted by name.
         self.queues
             .iter()
             .filter(|(name, _)| prefix.is_empty() || name.starts_with(prefix))
@@ -369,7 +364,7 @@ impl Server {
         Ok(())
     }
 
-    // --- attributes (mirror queue_attributes.rs) ---
+    // --- attributes ---
 
     pub fn get_queue_attributes(
         &mut self,
@@ -463,7 +458,7 @@ impl Server {
         validate_redrive_allow_policy(dlq, &queue.arn)
     }
 
-    // --- tags (mirror tags_policy.rs) ---
+    // --- tags ---
 
     pub fn tag_queue(
         &mut self,
@@ -558,7 +553,7 @@ impl Server {
         }
     }
 
-    // --- policy / permissions (mirror tags_policy.rs) ---
+    // --- policy / permissions ---
 
     pub fn add_permission(
         &mut self,
@@ -646,7 +641,7 @@ impl Server {
         Ok(())
     }
 
-    // --- persistence (mirror persistence.rs) ---
+    // --- persistence ---
 
     fn state_path(&self) -> PathBuf {
         PathBuf::from(&self.config.storage_path).join("state.json")
@@ -901,7 +896,7 @@ impl Server {
 
 pub fn queue_name_from_url(queue_url: &str) -> String {
     // Strip scheme + authority to get the path, then take the last segment if
-    // there are at least two path segments (matching legacy url.Parse + trim).
+    // there are at least two path segments.
     let after_scheme = match queue_url.find("://") {
         Some(i) => &queue_url[i + 3..],
         None => queue_url,
@@ -967,8 +962,7 @@ fn queue_attributes_with_computed(queue: &QueueState) -> BTreeMap<String, String
         "LastModifiedTimestamp".into(),
         unix_from_rfc3339(&queue_last_modified_at(queue)).to_string(),
     );
-    // Counts are 0 in this part (message lifecycle lands later); the legacy server
-    // computes these from message visibility — wired in the message-handler part.
+    // Message counts are reported as 0 here.
     attrs.insert("ApproximateNumberOfMessages".into(), "0".into());
     attrs.insert("ApproximateNumberOfMessagesNotVisible".into(), "0".into());
     attrs.insert("ApproximateNumberOfMessagesDelayed".into(), "0".into());

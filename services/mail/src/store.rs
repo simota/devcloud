@@ -1,10 +1,9 @@
-//! Mirrors the `Store` interface from `internal/services/mail/service.rs` and
-//! the JSONL-backed `FileStore` from `internal/storage/mailstore/store.rs`.
+//! The `Store` interface and the JSONL-backed `FileStore`.
 //!
 //! `FileStore` persists message metadata as one compact JSON object per line in
 //! `messages.jsonl` and the raw body in a content-addressed `BlobStore`. Deletes
 //! are tombstones (a `deletedAt` timestamp) rewritten atomically. IMAP extends
-//! the legacy records with optional folder and flag metadata.
+//! the base records with optional folder and flag metadata.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -22,10 +21,9 @@ use crate::time_fmt::{now_rfc3339, unix_from_rfc3339};
 
 pub(crate) const INBOX: &str = "INBOX";
 
-/// Storage backend for received messages. Mirrors legacy `mail.Store`.
+/// Storage backend for received messages.
 ///
-/// Methods are synchronous (blocking) — matching the legacy store, whose operations
-/// are plain calls — and are invoked from the async SMTP session directly.
+/// Methods are synchronous (blocking) and are invoked from the async SMTP session directly.
 pub trait Store: Send + Sync {
     fn append(&self, message: Message, raw: &[u8]) -> Result<Message, String>;
     fn list(&self, input: ListMessagesInput) -> Result<ListMessagesResult, String>;
@@ -91,11 +89,11 @@ pub trait Store: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// RecordingStore — in-memory test/transient store (parity of legacy recordingStore)
+// RecordingStore — in-memory test/transient store
 // ---------------------------------------------------------------------------
 
 /// In-memory store that records appended messages and raw bodies, for tests and
-/// transient runs. Parity counterpart of the legacy test `recordingStore`.
+/// transient runs.
 #[derive(Default)]
 pub struct RecordingStore {
     inner: Mutex<Recorded>,
@@ -112,7 +110,7 @@ impl RecordingStore {
         Self::default()
     }
 
-    /// Snapshot of stored (messages, raw bodies). Mirrors the legacy test helper.
+    /// Snapshot of stored (messages, raw bodies).
     pub fn snapshot(&self) -> (Vec<Message>, Vec<Vec<u8>>) {
         let g = self.inner.lock().unwrap();
         (g.messages.clone(), g.raw.clone())
@@ -149,7 +147,7 @@ impl Store for RecordingStore {
 }
 
 // ---------------------------------------------------------------------------
-// FileStore — JSONL-backed persistent store (parity of legacy mailstore.FileStore)
+// FileStore — JSONL-backed persistent store
 // ---------------------------------------------------------------------------
 
 const MAX_LIST_LIMIT: i32 = 100;
@@ -198,8 +196,7 @@ struct Index {
 pub struct FileStore {
     root: PathBuf,
     blobs: Arc<dyn BlobStore>,
-    /// Serializes all file access AND guards the in-memory index, mirroring the
-    /// legacy store's `sync.Mutex`.
+    /// Serializes all file access AND guards the in-memory index.
     index: Arc<Mutex<Index>>,
     owner: Option<String>,
     folders_path: PathBuf,
@@ -329,7 +326,7 @@ impl FileStore {
         for record in &mut messages {
             let m = &mut record.message;
             if m.deleted_at.is_some() {
-                // The tombstone stays (legacy parity); its contents need not.
+                // The tombstone record stays in the log; its contents need not.
                 m.text_body.clear();
                 m.html_body.clear();
                 m.headers.clear();

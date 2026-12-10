@@ -1,9 +1,7 @@
 //! The in-memory SQL engine.
 //!
-//! Parity: `internal/services/redshift/sql_memory.rs` plus the SQL-foundation
-//! helpers from `sql_execute.rs` (`showParameter`, `stringFunctionResult`).
-//! This is deliberately a tiny statement-prefix dispatcher, not a SQL engine —
-//! it supports exactly what the legacy local MVP supports, quirks included.
+//! This is deliberately a tiny statement-prefix dispatcher, not a SQL engine;
+//! its quirks are pinned by the parity tests.
 
 use std::sync::Arc;
 
@@ -27,7 +25,6 @@ use crate::sql_predicates::{
     parse_where_expr, parse_where_predicate, resolve_projection, sort_rows_by_source_column,
 };
 
-/// Mirrors legacy `queryResult`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueryResult {
     pub fields: Vec<PgField>,
@@ -83,7 +80,6 @@ impl QueryResult {
     }
 }
 
-/// Mirrors `stringFunctionResult`.
 fn string_function_result(name: &str, value: &str) -> QueryResult {
     QueryResult {
         fields: vec![PgField {
@@ -97,8 +93,8 @@ fn string_function_result(name: &str, value: &str) -> QueryResult {
 }
 
 impl ServerShared {
-    /// Mirrors `executeSQLMemory`: the statement dispatcher. Case order is
-    /// load-bearing (e.g. catalog SELECTs are matched before generic SELECTs).
+    /// The statement dispatcher. Case order is load-bearing (e.g. catalog
+    /// SELECTs are matched before generic SELECTs).
     pub(crate) fn execute_sql_memory(
         self: &Arc<Self>,
         statement: &str,
@@ -201,9 +197,6 @@ impl ServerShared {
     }
 
     /// Recursion seam for nested SELECTs (views, CTAS, materialized views).
-    /// legacy routes these through `Server.executeSQL` (translator + backend);
-    /// with part 1's passthrough translator + memory backend that path is
-    /// exactly the memory engine. Part 2 rewires this through the translator.
     fn execute_sql_nested(self: &Arc<Self>, statement: &str) -> Result<QueryResult, SqlError> {
         self.execute_sql_memory(statement)
     }
@@ -247,7 +240,6 @@ impl ServerShared {
         None
     }
 
-    /// Mirrors `showParameter`.
     fn show_parameter(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let name = statement["show ".len()..].trim();
         if name.is_empty() {
@@ -281,7 +273,6 @@ impl ServerShared {
         })
     }
 
-    /// Mirrors `createSchema`.
     fn create_schema(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let mut rest = statement["create schema".len()..].trim();
         if rest.to_ascii_lowercase().starts_with("if not exists ") {
@@ -297,7 +288,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("CREATE SCHEMA"))
     }
 
-    /// Mirrors `dropSchema`.
     fn drop_schema(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let mut rest = statement["drop schema".len()..].trim();
         if rest.to_ascii_lowercase().starts_with("if exists ") {
@@ -318,7 +308,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("DROP SCHEMA"))
     }
 
-    /// Mirrors `dropTable`.
     fn drop_table(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let mut rest = statement["drop table".len()..].trim();
         if rest.to_ascii_lowercase().starts_with("if exists ") {
@@ -333,7 +322,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("DROP TABLE"))
     }
 
-    /// Mirrors `createTable`.
     fn create_table(self: &Arc<Self>, statement: &str) -> Result<QueryResult, SqlError> {
         if let Some(result) = self.create_table_as(statement)? {
             return Ok(result);
@@ -369,8 +357,7 @@ impl ServerShared {
         Ok(QueryResult::tag_only("CREATE TABLE"))
     }
 
-    /// Mirrors `createTableAs`: returns Ok(None) when the statement is not a
-    /// CREATE TABLE AS (legacy `ok == false`).
+    /// Returns Ok(None) when the statement is not a CREATE TABLE AS.
     fn create_table_as(self: &Arc<Self>, statement: &str) -> Result<Option<QueryResult>, SqlError> {
         let mut rest = statement["create table".len()..].trim();
         if rest.to_lowercase().starts_with("if not exists ") {
@@ -420,7 +407,6 @@ impl ServerShared {
         Ok(Some(QueryResult::tag_only(&format!("SELECT {row_count}"))))
     }
 
-    /// Mirrors `createView`.
     fn create_view(self: &Arc<Self>, statement: &str) -> Result<QueryResult, SqlError> {
         let mut rest = statement["create ".len()..].trim();
         let mut or_replace = false;
@@ -476,7 +462,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("CREATE VIEW"))
     }
 
-    /// Mirrors `createMaterializedView`.
     fn create_materialized_view(
         self: &Arc<Self>,
         statement: &str,
@@ -543,7 +528,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("CREATE MATERIALIZED VIEW"))
     }
 
-    /// Mirrors `dropView`.
     fn drop_view(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let mut rest = statement["drop view".len()..].trim();
         if rest.to_ascii_lowercase().starts_with("if exists ") {
@@ -560,7 +544,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("DROP VIEW"))
     }
 
-    /// Mirrors `dropMaterializedView`.
     fn drop_materialized_view(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let mut rest = statement["drop materialized view".len()..].trim();
         if rest.to_ascii_lowercase().starts_with("if exists ") {
@@ -581,7 +564,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only("DROP MATERIALIZED VIEW"))
     }
 
-    /// Mirrors `insertInto`.
     fn insert_into(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let lower = statement.to_ascii_lowercase();
         let values_index = lower
@@ -628,7 +610,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only(&format!("INSERT 0 {inserted}")))
     }
 
-    /// Mirrors `updateTable`.
     fn update_table(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let lower = statement.to_ascii_lowercase();
         let set_index = lower
@@ -667,7 +648,6 @@ impl ServerShared {
         Ok(QueryResult::tag_only(&format!("UPDATE {updated}")))
     }
 
-    /// Mirrors `deleteFrom`.
     fn delete_from(&self, statement: &str) -> Result<QueryResult, SqlError> {
         let rest = statement["delete from ".len()..].trim();
         let (table_part, where_part) = split_clause(rest, " where ");
@@ -694,8 +674,8 @@ impl ServerShared {
         Ok(QueryResult::tag_only(&format!("DELETE {deleted}")))
     }
 
-    /// Mirrors `selectFromTable` (including view resolution via the nested
-    /// execution seam, run outside the state lock exactly like legacy).
+    /// Includes view resolution via the nested execution seam, run outside the
+    /// state lock.
     fn select_from_table(self: &Arc<Self>, statement: &str) -> Result<QueryResult, SqlError> {
         self.select_from_table_typed(statement)
             .map(|(result, _)| result)
@@ -780,8 +760,7 @@ impl ServerShared {
 /// Splits the tail of a SELECT statement (everything after `FROM <table>`)
 /// into the four clause parts: (table_part, where_part, order_part, limit_part).
 ///
-/// The splitting order is load-bearing — it mirrors the exact precedence used
-/// by the legacy `selectFromTable` implementation:
+/// The splitting order is load-bearing; the parity tests pin this precedence:
 ///   1. Split on WHERE first (so ORDER BY / LIMIT inside WHERE are handled).
 ///   2. Strip ORDER BY and LIMIT from the WHERE clause if present.
 ///   3. Strip LIMIT from the ORDER BY clause if present.
@@ -806,7 +785,7 @@ fn split_select_clauses(rest: &str) -> (String, String, String, String) {
     (table_part, where_part, order_part, limit_part)
 }
 
-/// Mirrors `selectLiterals` (`SELECT 1 AS id, 'x' label` with no FROM).
+/// `SELECT 1 AS id, 'x' label` with no FROM.
 fn select_literals(statement: &str) -> Result<QueryResult, SqlError> {
     let column_part = statement["select".len()..].trim();
     if column_part.is_empty() {
@@ -832,9 +811,8 @@ fn select_literals(statement: &str) -> Result<QueryResult, SqlError> {
     })
 }
 
-/// Mirrors `selectFromResolvedTable`: applies count/projection, WHERE,
-/// ORDER BY, and LIMIT to a fully resolved table. Also returns each result
-/// column's declared SQL type.
+/// Applies count/projection, WHERE, ORDER BY, and LIMIT to a fully resolved
+/// table. Also returns each result column's declared SQL type.
 pub(crate) fn select_from_resolved_table(
     table: &Table,
     column_part: &str,
@@ -894,8 +872,8 @@ pub(crate) fn select_from_resolved_table(
     Ok((QueryResult { fields, rows, tag }, projection.data_types))
 }
 
-/// Mirrors `parseCountProjection`: detects a leading `count(...)` projection
-/// and returns its alias; `Ok(None)` means "not a count projection".
+/// Detects a leading `count(...)` projection and returns its alias; `Ok(None)`
+/// means "not a count projection".
 pub(crate) fn parse_count_projection(
     table: &Table,
     column_part: &str,

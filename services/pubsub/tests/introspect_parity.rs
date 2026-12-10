@@ -1,7 +1,6 @@
-//! Parity tests for the read-only `/_introspect/` API (dashboard browse),
-//! mirroring `internal/services/pubsub/introspect.rs` + `dashboard.rs`. The
-//! snapshot field names/shape must match the legacy `Snapshot` / `MessageSnapshot`
-//! structs so the Rust dashboard crate browses topics/subscriptions identically.
+//! Parity tests for the read-only `/_introspect/` API (dashboard browse). The
+//! snapshot field names/shape of `Snapshot` / `MessageSnapshot` are a contract:
+//! the dashboard crate depends on them to browse topics/subscriptions.
 
 use std::collections::BTreeMap;
 
@@ -52,7 +51,7 @@ fn tempdir() -> std::path::PathBuf {
     dir
 }
 
-/// Reproduces the dashboard golden fixture setup (parity-topic + parity-sub,
+/// Reproduces the dashboard fixture setup (parity-topic + parity-sub,
 /// ackDeadline 30) and asserts the snapshot shape after timestamp normalization.
 #[test]
 fn snapshot_matches_dashboard_shape() {

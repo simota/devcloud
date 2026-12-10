@@ -1,14 +1,12 @@
-//! Minimal HTTP/1.1 socket server for SQS, mirroring `routes.rs`. A hand-rolled
-//! reader/writer on plain tokio (same pattern as the applicationautoscaling
-//! crate) keeps the dependency surface tiny.
+//! Minimal HTTP/1.1 socket server for SQS. A hand-rolled reader/writer on plain
+//! tokio (same pattern as the applicationautoscaling crate) keeps the dependency
+//! surface tiny.
 //!
-//! Both AWS protocols are served, exactly as the legacy reference's
-//! `detectOperation` decides: the modern JSON 1.0 protocol (dispatched via
+//! Both AWS protocols are served: the modern JSON 1.0 protocol (dispatched via
 //! `X-Amz-Target`, `Content-Type: application/x-amz-json-1.0`) and the legacy
 //! Query/XML protocol (GET with an `Action` query param, or POST
-//! `application/x-www-form-urlencoded`; form-encoded request → XML response).
-//! JSON responses match legacy `writeJSON`; Query responses match legacy
-//! `writeQueryXML` (`Content-Type: text/xml; charset=utf-8`).
+//! `application/x-www-form-urlencoded`; form-encoded request → XML response). Query
+//! responses use `Content-Type: text/xml; charset=utf-8`.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -41,7 +39,7 @@ impl Request {
 }
 
 /// Runs the accept loop until `shutdown` resolves. The `Server` is shared behind
-/// a `Mutex` (its operations are `&mut self`, mirroring the legacy `sync.Mutex`).
+/// a `Mutex` (its operations are `&mut self`).
 pub async fn serve(
     listener: TcpListener,
     server: std::sync::Arc<Mutex<Server>>,
@@ -436,7 +434,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> std::io::Result<
 
 fn process(server: &Mutex<Server>, req: &Request) -> Outcome {
     // Read-only introspection API, intercepted BEFORE the provider-protocol
-    // dispatch (mirrors handleIntrospect being called at the top of routing).
+    // dispatch.
     // GET-only; non-GET yields a 405 with `Allow: GET`. The path can never
     // collide with the AWS protocols, which target "/" with an Action param or
     // X-Amz-Target header.
@@ -449,9 +447,8 @@ fn process(server: &Mutex<Server>, req: &Request) -> Outcome {
         ));
     }
 
-    // Method gate, mirroring routes.rs: only GET/POST are accepted, and the
-    // rejection is always rendered as a JSON error (matching legacy writeJSONError
-    // for the method-not-allowed case).
+    // Method gate: only GET/POST are accepted, and the rejection is always
+    // rendered as a JSON error.
     if req.method != "POST" && req.method != "GET" {
         return Outcome::Json(JsonOutcome::error(
             405,
@@ -463,7 +460,7 @@ fn process(server: &Mutex<Server>, req: &Request) -> Outcome {
     let target = req.header("x-amz-target");
     let content_type = req.header("content-type");
 
-    // Protocol detection mirrors `detectOperation`. The JSON path is taken when
+    // Protocol detection: the JSON path is taken when
     // the X-Amz-Target carries the `AmazonSQS.` prefix; everything else is the
     // Query/XML path (GET with ?Action=, POST form, or the fallthrough errors).
     if target.starts_with("AmazonSQS.") {
@@ -471,8 +468,7 @@ fn process(server: &Mutex<Server>, req: &Request) -> Outcome {
         return Outcome::Json(guard.dispatch_json(target, &req.body));
     }
     if content_type.contains("application/x-amz-json-1.0") && req.method == "POST" {
-        // JSON content-type without a target → JSON-shaped error, as legacy returns
-        // for the `application/x-amz-json-1.0` branch of detectOperation.
+        // JSON content-type without a target → JSON-shaped error.
         return Outcome::Json(JsonOutcome::error(
             400,
             "InvalidAction",
@@ -480,8 +476,8 @@ fn process(server: &Mutex<Server>, req: &Request) -> Outcome {
         ));
     }
 
-    // Query/XML protocol. dispatch_query mirrors the rest of detectOperation
-    // (path + Version validation) plus the per-action handlers.
+    // Query/XML protocol. dispatch_query does the path + Version validation and
+    // the per-action handlers.
     let form_body = query_form_body(req, content_type);
     let mut guard = server.lock().unwrap();
     Outcome::Query(guard.dispatch_query(&req.method, &req.path, &req.query, &form_body))
@@ -497,8 +493,8 @@ async fn write_json_response(stream: &mut TcpStream, outcome: JsonOutcome) -> st
 }
 
 /// Writes a read-only introspection response. The body is already serialized
-/// (in struct field order); rendered with the same headers as `writeJSON`, plus
-/// `Allow: GET` on the GET-only 405 (matching `handleIntrospect`).
+/// (in struct field order); rendered with the same headers as JSON responses, plus
+/// `Allow: GET` on the GET-only 405.
 async fn write_introspect_response(
     stream: &mut TcpStream,
     outcome: IntrospectOutcome,
@@ -530,9 +526,7 @@ async fn write_query_response(
 }
 
 /// Common status line + headers shared by both protocols (`Server`,
-/// `Content-Type`, `x-amzn-RequestId`, `Content-Length`), matching the headers
-/// legacy sets in `writeJSON` / `writeQueryXML` plus the `Server` header from
-/// `handle`.
+/// `Content-Type`, `x-amzn-RequestId`, `Content-Length`).
 fn response_head(status: u16, content_type: &str, content_length: usize) -> String {
     let mut head = format!("HTTP/1.1 {} {}\r\n", status, reason_phrase(status));
     head.push_str("Server: devcloud-sqs\r\n");

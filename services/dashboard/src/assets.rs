@@ -1,5 +1,4 @@
-//! Embedded React SPA serving, replicating the legacy `internal/dashboard/assets.rs`
-//! behavior EXACTLY:
+//! Embedded React SPA serving:
 //!   - `/dashboard` (bare)             -> 301 to `/dashboard/`
 //!   - `/dashboard/`                   -> `index.html`, `Cache-Control: no-cache`
 //!   - `/dashboard/assets/<hashed>`    -> file with
@@ -18,14 +17,12 @@ use crate::http::{Request, Response};
 /// The built React SPA, embedded from the dashboard crate's asset directory.
 static REACT_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets/react");
 
-/// The plain service-index HTML served at `/` — byte-identical to legacy
-/// `serviceIndexHTML` in `internal/dashboard/static.rs`.
+/// The plain service-index HTML served at `/`.
 pub const SERVICE_INDEX_HTML: &str = include_str!("service_index.html");
 
 const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 
-/// Serves a `/dashboard` or `/dashboard/...` request. Mirrors legacy
-/// `handleReactDashboardAssets`.
+/// Serves a `/dashboard` or `/dashboard/...` request.
 pub fn serve(req: &Request) -> Response {
     if req.method != "GET" && req.method != "HEAD" {
         return Response::method_not_allowed("GET, HEAD");
@@ -35,8 +32,7 @@ pub fn serve(req: &Request) -> Response {
     }
 
     // Path relative to the embedded root, e.g. "assets/index-CTX.js" or "" for
-    // the dashboard root. legacy strips "/dashboard/" then resolves against the
-    // embedded FS; we do the same.
+    // the dashboard root.
     let asset_path = req.path.trim_start_matches("/dashboard/");
     if asset_path.is_empty() {
         return serve_index(req);
@@ -49,14 +45,14 @@ pub fn serve(req: &Request) -> Response {
             file_bytes(req, file.contents()),
         );
         // Hashed build assets live under "assets/" and are content-addressed, so
-        // they are safe to cache immutably — exactly legacy branch.
+        // they are safe to cache immutably.
         if asset_path.starts_with("assets/") {
             resp = resp.header("Cache-Control", IMMUTABLE_CACHE);
         }
         return resp;
     }
 
-    // Missing file: a request under "assets/" is a hard 404 (legacy never falls back
+    // Missing file: a request under "assets/" is a hard 404 (never falls back
     // there); anything else is a client-side route → serve index.html.
     if asset_path.starts_with("assets/") {
         return Response::text_error(404, "404 page not found");
@@ -76,8 +72,7 @@ fn serve_index(req: &Request) -> Response {
     .header("Cache-Control", "no-cache")
 }
 
-/// HEAD must emit headers + Content-Length but no body, mirroring legacy
-/// `serveReactDashboardIndex` HEAD short-circuit and `http.FileServer`.
+/// HEAD must emit headers + Content-Length but no body.
 fn file_bytes(req: &Request, contents: &[u8]) -> Vec<u8> {
     if req.method == "HEAD" {
         Vec::new()
@@ -86,8 +81,7 @@ fn file_bytes(req: &Request, contents: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Content-Type by extension, covering the file kinds a Vite SPA emits. Matches
-/// what legacy `http.FileServer` (via `mime.TypeByExtension`) returns for these.
+/// Content-Type by extension, covering the file kinds a Vite SPA emits.
 fn content_type_for(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("");
     match ext {

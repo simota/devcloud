@@ -1,6 +1,6 @@
-//! Differential-parity tests for PartiQL (ExecuteStatement /
-//! BatchExecuteStatement / ExecuteTransaction) against golden oracles captured
-//! from the legacy service.
+//! Differential-parity tests for PartiQL (ExecuteStatement / BatchExecuteStatement
+//! / ExecuteTransaction) against recorded fixtures that pin the exact response and
+//! state.json bytes.
 
 use devcloud_dynamodb::model::{AttributeDefinition, Item, KeySchemaElement};
 use devcloud_dynamodb::requests::{

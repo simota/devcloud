@@ -1,11 +1,9 @@
-//! Port of `internal/services/redis/command_allowlist.rs`.
-//!
 //! The allowlist is authoritative and enforced server-side: only these commands
 //! may run via the `/_control/exec` arbitrary-command surface, classified as
-//! read or mutation. The exact set and classes must match the legacy map so the
-//! cross-engine `class` field in the exec response is identical.
+//! read or mutation. The exact set and classes are fixed so the cross-engine
+//! `class` field in the exec response stays identical.
 
-/// Command class, mirroring legacy `CommandClass` ("read" | "mutation").
+/// Command class ("read" | "mutation").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandClass {
     Read,
@@ -13,7 +11,7 @@ pub enum CommandClass {
 }
 
 impl CommandClass {
-    /// The wire string the legacy reference emits in the exec response `class`.
+    /// The wire string emitted in the exec response `class`.
     pub fn as_str(self) -> &'static str {
         match self {
             CommandClass::Read => "read",
@@ -22,8 +20,8 @@ impl CommandClass {
     }
 }
 
-/// Returns the class of `command` if it is allowlisted, mirroring
-/// `CommandAllowed` (uppercases + trims before lookup).
+/// Returns the class of `command` if it is allowlisted (uppercases + trims
+/// before lookup).
 pub fn command_allowed(command: &str) -> Option<CommandClass> {
     let name = command.trim().to_ascii_uppercase();
     match name.as_str() {

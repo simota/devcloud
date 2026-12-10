@@ -1,13 +1,11 @@
-//! 1:1 port of `internal/services/bigquery/server_test.rs`: projects list,
-//! serviceAccount, the bearer-dev/strict auth modes, and the BigQuery error
-//! envelope — all driven through the routing layer (`routes::handle`), the
-//! equivalent of legacy `server.routes().ServeHTTP`.
+//! Projects list, serviceAccount, the bearer-dev/strict auth modes, and the
+//! BigQuery error envelope — all driven through the routing layer
+//! (`routes::handle`).
 
 use devcloud_bigquery::model::{ErrorResponse, ProjectsListResponse, ServiceAccountResponse};
 use devcloud_bigquery::routes::{handle, Request};
 use devcloud_bigquery::server::{Config, Server};
 
-// legacy: TestProjectsListUsesBigQueryShape
 #[test]
 fn projects_list_uses_bigquery_shape() {
     let server = Server::new(Config {
@@ -31,7 +29,6 @@ fn projects_list_uses_bigquery_shape() {
     );
 }
 
-// legacy: TestProjectServiceAccountUsesBigQueryShapeAndValidatesProjectID
 #[test]
 fn project_service_account_uses_bigquery_shape_and_validates_project_id() {
     let server = Server::new(Config {
@@ -79,7 +76,6 @@ fn project_service_account_uses_bigquery_shape_and_validates_project_id() {
     );
 }
 
-// legacy: TestBearerDevModeRequiresMatchingBearerToken
 #[test]
 fn bearer_dev_mode_requires_matching_bearer_token() {
     let server = Server::new(Config {
@@ -115,7 +111,6 @@ fn bearer_dev_mode_requires_matching_bearer_token() {
     );
 }
 
-// legacy: TestStrictModeRequiresMatchingBearerToken
 #[test]
 fn strict_mode_requires_matching_bearer_token() {
     let server = Server::new(Config {
@@ -140,7 +135,6 @@ fn strict_mode_requires_matching_bearer_token() {
     );
 }
 
-// legacy: TestNotFoundUsesBigQueryErrorShape
 #[test]
 fn not_found_uses_bigquery_error_shape() {
     let server = Server::new(Config {

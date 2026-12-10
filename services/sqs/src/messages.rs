@@ -1,21 +1,16 @@
-//! Mirrors the message lifecycle from
-//! `internal/services/sqs/{message_handlers,message_core}.rs`:
-//! send (+FIFO dedup), receive (visibility + FIFO group blocking + DLQ
-//! redrive), delete, change-visibility, their batch variants, retention
-//! cleanup, and the `receivedMessage` projection.
+//! The message lifecycle: send (+FIFO dedup), receive (visibility + FIFO group
+//! blocking + DLQ redrive), delete, change-visibility, their batch variants,
+//! retention cleanup, and the `ReceivedMessage` projection.
 //!
-//! `receive_messages_once` performs a single non-waiting attempt (validate +
-//! scan); `receive_messages` layers a bounded `std::thread::sleep` retry loop
-//! on top for synchronous callers (tests, and `dispatch_json`/`dispatch_query`
-//! when called directly rather than through the socket server).
-//! `wait_time_seconds == 0` returns immediately, matching the legacy fast
-//! path. The async JSON and Query HTTP servers (`http.rs`) instead drive
-//! `receive_messages_once` from a tokio loop so the server lock is released
-//! between attempts rather than held across the whole wait; the legacy
-//! wait-channel is purely an early-wake optimization and is not behaviorally
-//! required either way. Both loops pin the queue's `QueueIdentity` from the
-//! first attempt and pass it back in on every later attempt, so a
-//! delete+recreate of the same queue name mid-poll surfaces as
+//! `receive_messages_once` performs a single non-waiting attempt (validate + scan);
+//! `receive_messages` layers a bounded `std::thread::sleep` retry loop on top for
+//! synchronous callers (tests, and `dispatch_json`/`dispatch_query` when called
+//! directly rather than through the socket server). `wait_time_seconds == 0`
+//! returns immediately. The async JSON and Query HTTP servers (`http.rs`) instead
+//! drive `receive_messages_once` from a tokio loop so the server lock is released
+//! between attempts rather than held across the whole wait. Both loops pin the
+//! queue's `QueueIdentity` from the first attempt and pass it back in on every
+//! later attempt, so a delete+recreate of the same queue name mid-poll surfaces as
 //! `QueueDoesNotExist` instead of silently continuing against the new queue.
 
 use std::collections::{BTreeMap, HashSet};
@@ -72,7 +67,7 @@ pub struct ReceiveMessageRequest {
     pub message_system_attribute_names: Vec<String>,
 }
 
-/// Mirrors legacy `receivedMessage` (response projection).
+/// A received message (response projection).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReceivedMessage {
     pub message_id: String,
@@ -134,7 +129,7 @@ pub struct ChangeMessageVisibilityBatchEntry {
 }
 
 impl Server {
-    // --- send (mirror message_handlers.rs sendMessage) ---
+    // --- send ---
 
     pub fn send_message(&mut self, input: &SendMessageRequest) -> Result<MessageState, String> {
         if input.queue_url.is_empty() {
@@ -278,7 +273,7 @@ impl Server {
         Ok(result)
     }
 
-    // --- receive (mirror message_core.rs) ---
+    // --- receive ---
 
     /// Single non-waiting attempt: validates the request, then performs one
     /// scan for available messages. Returns the scan result, the effective
@@ -354,7 +349,7 @@ impl Server {
         input: &ReceiveMessageRequest,
     ) -> Result<Vec<ReceivedMessage>, String> {
         let (first, wait_seconds, identity) = self.receive_messages_once(input, None)?;
-        let attempts = (wait_seconds * 10 + 1).max(1); // ~100ms slices, mirroring the legacy loop
+        let attempts = (wait_seconds * 10 + 1).max(1); // ~100ms slices
         if !first.is_empty() || attempts == 1 {
             return Ok(first);
         }
@@ -496,7 +491,7 @@ impl Server {
         Ok(messages)
     }
 
-    /// Mirrors `moveToDeadLetterQueueIfNeededLocked`. Returns true if message at
+    /// Returns true if message at
     /// `messages[i]` of queue `name` was redriven (and is now tombstoned).
     fn move_to_dlq_if_needed(&mut self, name: &str, i: usize, now: &str) -> bool {
         let (policy, source_arn, receive_count) = {
@@ -543,7 +538,7 @@ impl Server {
         true
     }
 
-    // --- delete / change visibility (mirror message_core.rs) ---
+    // --- delete / change visibility ---
 
     pub fn delete_message(&mut self, queue_url: &str, receipt_handle: &str) -> Result<(), String> {
         if queue_url.is_empty() {
@@ -622,7 +617,7 @@ impl Server {
     /// Locates the non-deleted message with receipt handle `receipt_handle`
     /// in queue `name` and, unless its visibility has already expired,
     /// applies `mutate` in memory (does not persist). An expired handle is
-    /// tombstoned (receipt handle cleared) same as legacy, but reported via
+    /// tombstoned (receipt handle cleared), but reported via
     /// `pending_err` rather than persisted immediately, so callers — single
     /// item or batch — can persist once for however many entries they stage.
     fn stage_receipted_mutation(
@@ -819,7 +814,7 @@ fn apply_staged_batch(
     }
 }
 
-// --- free helpers (mirror message_core.rs + queue_attributes.rs) ---
+// --- free helpers ---
 
 fn requested_system_attribute_names(input: &ReceiveMessageRequest) -> Vec<String> {
     if !input.message_system_attribute_names.is_empty() {
@@ -829,8 +824,8 @@ fn requested_system_attribute_names(input: &ReceiveMessageRequest) -> Vec<String
     }
 }
 
-/// Mirrors `cleanupExpiredMessagesLocked`: drop tombstoned + retention-expired
-/// messages, then expire dedup entries.
+/// Drops tombstoned + retention-expired
+/// messages, then expires dedup entries.
 ///
 /// Returns the ids of the removed messages and whether the dedup map changed,
 /// so the caller can journal exactly what changed.
@@ -861,8 +856,8 @@ pub(crate) fn cleanup_expired_messages(queue: &mut QueueState, now: &str) -> (Ve
             let mut keep = !m.deleted;
             if keep && retention > 0 {
                 let sent = crate::time_fmt::unix_nanos_from_rfc3339(&m.sent_at);
-                // An unparseable SentAt (i128::MIN) never expires: the
-                // legacy `now - sent` wrapped negative for it.
+                // An unparseable SentAt (i128::MIN) never expires, as it never
+                // has in existing data.
                 if sent != i128::MIN {
                     let expires = sent + retention_nanos;
                     keep = now_nanos <= expires;
@@ -905,7 +900,6 @@ fn int_attribute(attrs: &BTreeMap<String, String>, key: &str, fallback: i64) -> 
         .unwrap_or(fallback)
 }
 
-/// Mirrors `receivedMessageFromState`.
 fn received_message_from_state(
     message: &MessageState,
     message_attribute_names: &[String],
@@ -994,7 +988,7 @@ fn filter_message_attributes(
     filtered
 }
 
-/// Mirrors `redrivePolicyFromQueue`: returns the policy only if valid.
+/// Returns the queue's redrive policy only if valid.
 fn redrive_policy_from_queue(queue: &QueueState) -> Option<crate::policy::RedrivePolicy> {
     let raw = queue.attributes.get("RedrivePolicy")?;
     if raw.is_empty() {
@@ -1007,7 +1001,6 @@ fn redrive_policy_from_queue(queue: &QueueState) -> Option<crate::policy::Redriv
     Some(policy)
 }
 
-/// Mirrors `fifoDeduplicationID`.
 fn fifo_deduplication_id(queue: &QueueState, input: &SendMessageRequest) -> Result<String, String> {
     if input.message_group_id.is_empty() {
         return Err("MessageGroupId is required for FIFO queues".into());
@@ -1061,8 +1054,8 @@ fn batch_error(id: &str, err: &str) -> BatchResultErrorEntry {
     }
 }
 
-/// Mirrors `newOpaqueID`: `<prefix>-<random>`. The legacy id uses crypto randomness
-/// and is not behaviorally observable, so a unique time+counter id suffices.
+/// `<prefix>-<unique>`. The id is not behaviorally observable, so a unique
+/// time+counter id suffices.
 fn new_opaque_id(prefix: &str) -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};

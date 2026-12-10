@@ -1,4 +1,4 @@
-//! 1:1 port of `internal/services/redshift/catalog_test.rs`.
+//! Catalog query tests.
 
 mod common;
 

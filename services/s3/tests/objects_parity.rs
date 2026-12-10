@@ -1,7 +1,6 @@
-//! Part 3 parity: the object data plane (put/get/delete/list) and versioning
-//! (delete markers, version listings, current-object rebuild) reproduce the legacy
-//! store behavior captured in `/tmp/s3_oracle_objects.txt`, and the delete-marker
-//! `object.json` matches the legacy zero-time render byte-for-byte.
+//! The object data plane (put/get/delete/list) and versioning (delete markers,
+//! version listings, current-object rebuild), plus the delete-marker
+//! `object.json` with its zero-time render, pinned byte-for-byte.
 
 use devcloud_s3::model::Object;
 use devcloud_s3::objops::PutObjectInput;
@@ -282,7 +281,7 @@ fn resumable_receipts_are_bound_to_the_upload_bucket_and_key() {
 
 #[test]
 fn delete_marker_json_matches_oracle() {
-    // A delete marker leaves createdAt at the legacy zero time and always emits the
+    // A delete marker leaves createdAt at the zero time and always emits the
     // empty etag / struct fields.
     let marker = Object {
         bucket: "my-bucket".to_string(),

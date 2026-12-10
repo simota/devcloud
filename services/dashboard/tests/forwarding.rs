@@ -1,6 +1,6 @@
 //! Integration tests: drive the dashboard router against a mock upstream service
 //! and assert each `/api/<svc>/*` route forwards to the correct path/protocol and
-//! reshapes the response into the byte-identical legacy envelope.
+//! reshapes the response into the expected dashboard envelope.
 //!
 //! The mock upstream is a one-shot HTTP/1.1 server that records the request line
 //! + headers + body it received and replies with a canned response. It mirrors

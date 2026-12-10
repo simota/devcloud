@@ -1,13 +1,8 @@
-//! 1:1 port of `internal/services/redshift/backend/postgres/postgres_test.rs`
-//! and `internal/services/redshift/postgres_backend_test.rs`.
-//!
-//! legacy drives the backend through a fake `database/sql` driver that returns
-//! canned rows without a live PostgreSQL. The Rust backend is a hand-rolled
-//! wire client, so the faithful analog is a fake *wire server*: a tiny
-//! in-process TCP server that speaks the PostgreSQL backend protocol and
-//! replies with the same canned RowDescription / DataRow / CommandComplete the
-//! legacy fake driver returns. No live PostgreSQL is required — exactly like the legacy
-//! tests, which never start one.
+//! PostgreSQL backend tests. The backend is a hand-rolled wire client, so the
+//! tests drive it against a fake *wire server*: a tiny in-process TCP server
+//! that speaks the PostgreSQL backend protocol and replies with canned
+//! RowDescription / DataRow / CommandComplete messages. No live PostgreSQL is
+//! required.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -38,7 +33,7 @@ struct FakeServer {
 
 /// Spawns a fake PostgreSQL wire server. Each connection runs the
 /// startup/auth/ReadyForQuery handshake and then answers simple queries with
-/// canned result sets keyed off the query text (mirroring `fakeRowsForQuery`).
+/// canned result sets keyed off the query text.
 fn start_fake_server(fail_queries: bool) -> FakeServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake pg server");
     let addr = listener.local_addr().expect("local addr");
@@ -229,7 +224,7 @@ fn respond_to_query(
         return ready(out);
     }
 
-    // Default: a single int4 "answer" = 42 (mirrors fakeRowsForQuery default).
+    // Default: a single int4 "answer" = 42.
     write_row_description(out, &[field("answer", 23, -1)])?;
     write_data_row(out, &strs(&["42"]))?;
     write_command_complete(out, "SELECT 1")?;
@@ -305,9 +300,6 @@ fn cstr(payload: &[u8]) -> String {
     String::from_utf8_lossy(&payload[..end]).into_owned()
 }
 
-// ---- postgres_backend_test.rs ----
-
-/// Mirrors `TestPostgresBackendExecMapsRowsAndFields`.
 #[test]
 fn postgres_backend_exec_maps_rows_and_fields() {
     let server = start_fake_server(false);
@@ -327,7 +319,6 @@ fn postgres_backend_exec_maps_rows_and_fields() {
     let _ = backend.close();
 }
 
-/// Mirrors `TestPostgresBackendTransactionCommitAndRollback`.
 #[test]
 fn postgres_backend_transaction_commit_and_rollback() {
     let server = start_fake_server(false);
@@ -350,7 +341,6 @@ fn postgres_backend_transaction_commit_and_rollback() {
     let _ = backend.close();
 }
 
-/// Mirrors `TestPostgresBackendCatalogSnapshotMapsInformationSchema`.
 #[test]
 fn postgres_backend_catalog_snapshot_maps_information_schema() {
     let server = start_fake_server(false);
@@ -371,7 +361,6 @@ fn postgres_backend_catalog_snapshot_maps_information_schema() {
     let _ = backend.close();
 }
 
-/// Mirrors `TestPostgresBackendErrorDoesNotLeakDSN`.
 #[test]
 fn postgres_backend_error_does_not_leak_dsn() {
     let server = start_fake_server(true);
@@ -388,7 +377,6 @@ fn postgres_backend_error_does_not_leak_dsn() {
     let _ = backend.close();
 }
 
-/// Mirrors `TestPostgresBackendMapsMixedTypesAndNulls`.
 #[test]
 fn postgres_backend_maps_mixed_types_and_nulls() {
     let server = start_fake_server(false);
@@ -413,9 +401,8 @@ fn postgres_backend_maps_mixed_types_and_nulls() {
     let _ = backend.close();
 }
 
-/// `TestPostgresBackendCommandTagForNonSelect`, except that the tag is now
-/// PostgreSQL's own CommandComplete tag (with the row count clients such as
-/// redshift_connector parse) instead of the statement's first word.
+/// The tag is PostgreSQL's own CommandComplete tag (with the row count clients
+/// such as redshift_connector parse), not the statement's first word.
 #[test]
 fn postgres_backend_command_tag_for_non_select() {
     let server = start_fake_server(false);
@@ -432,10 +419,9 @@ fn postgres_backend_command_tag_for_non_select() {
     let _ = backend.close();
 }
 
-/// Mirrors `TestPostgresBackendNilAndClosedStatesAreSafe` (the live-server part:
-/// double Close is safe). The Rust `Backend` is constructed only via `open`, so
-/// a nil-backend analog is not representable; the legacy nil cases are covered by
-/// `postgres_backend_requires_external_dsn` (open errors) below.
+/// Double close is safe. `Backend` is constructed only via `open`, so there is
+/// no unopened backend to test; open errors are covered by
+/// `postgres_backend_requires_external_dsn` below.
 #[test]
 fn postgres_backend_double_close_is_safe() {
     let server = start_fake_server(false);
@@ -448,7 +434,6 @@ fn postgres_backend_double_close_is_safe() {
     backend.close().expect("second close");
 }
 
-/// Mirrors `TestPostgresBackendRequiresExternalDSN`.
 #[test]
 fn postgres_backend_requires_external_dsn() {
     let err = match Backend::open(Config::default()) {
@@ -461,9 +446,6 @@ fn postgres_backend_requires_external_dsn() {
     );
 }
 
-// ---- postgres_test.rs: TestHelpers ----
-
-/// Mirrors `TestHelpers` (commandTag / postgresTypeOID / wrapError).
 #[test]
 fn helpers() {
     assert_eq!(command_tag("  select 1", 3), "SELECT 3");
@@ -498,8 +480,7 @@ fn helpers() {
     );
 }
 
-// Mirrors `TestOpenAndBackendErrors` Open-with-missing-store path: connecting to
-// an unreachable DSN fails with a wrapped "ping" error (not a leak).
+// Connecting to an unreachable DSN fails with a wrapped "ping" error (not a leak).
 #[test]
 fn open_unreachable_dsn_reports_ping_error() {
     // Port 1 on loopback is reserved/unbound in test environments.
@@ -519,12 +500,12 @@ fn open_unreachable_dsn_reports_ping_error() {
 
 // ---- SCRAM-SHA-256 SASL round-trip ----
 //
-// The daemon-managed PostgreSQL (`internal/app/managed_postgres.rs`) is started
-// with `--auth-host=scram-sha-256`, so live TCP connections negotiate SASL. The
-// fake server above answers AuthenticationOk directly; this one performs the
-// full SCRAM-SHA-256 server side so the client's exchange is exercised
-// in-process (RFC 5802 + RFC 7677, no channel binding). Password is "secret"
-// (matching the DSN), salt/iterations are canned.
+// The orchestrator-managed PostgreSQL is started with
+// `--auth-host=scram-sha-256`, so live TCP connections negotiate SASL. The fake
+// server above answers AuthenticationOk directly; this one performs the full
+// SCRAM-SHA-256 server side so the client's exchange is exercised in-process
+// (RFC 5802 + RFC 7677, no channel binding). Password is "secret" (matching the
+// DSN), salt/iterations are canned.
 
 fn hmac256(key: &[u8], msg: &[u8]) -> Vec<u8> {
     use hmac::{Hmac, Mac};

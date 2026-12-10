@@ -1,8 +1,7 @@
-//! Job handlers — port of `internal/services/bigquery/job_handlers.rs` plus
-//! the inline job GET from legacy `handleJobs` (routes.rs, 3-part path).
+//! Job handlers.
 //!
-//! `insertJob` dispatches on the populated configuration exactly like legacy;
-//! the copy/load/extract arms execute through `job_load_extract`.
+//! `insert_job` dispatches on the populated configuration; the
+//! copy/load/extract arms execute through `job_load_extract`.
 
 use crate::model::{JobCancelResponse, JobInsertRequest, JobResource, JobsListResponse};
 use crate::query_engine::QuerySubmission;
@@ -15,7 +14,7 @@ use crate::validation::{
 };
 
 impl Server {
-    /// `POST /bigquery/v2/projects/{p}/jobs` (legacy `insertJob`).
+    /// `POST /bigquery/v2/projects/{p}/jobs`.
     pub fn insert_job(&self, project_id: &str, body: &[u8]) -> ApiResponse {
         let request: JobInsertRequest = match decode_body(body, self.max_request_bytes()) {
             Ok(request) => request,
@@ -69,7 +68,6 @@ impl Server {
         }
     }
 
-    /// legacy `events.Emit(... "bigquery.job.inserted" ...)` in `insertJob`.
     fn emit_job_inserted(&self, project_id: &str, job_type: &str) {
         self.emit_event(
             "bigquery.job.inserted",
@@ -94,7 +92,7 @@ impl Server {
         }
     }
 
-    /// `GET /bigquery/v2/projects/{p}/jobs` (legacy `listJobs`).
+    /// `GET /bigquery/v2/projects/{p}/jobs`.
     pub fn list_jobs(&self, project_id: &str, query: &Query) -> ApiResponse {
         let jobs = match self.read_query_job_records(project_id) {
             Ok(jobs) => jobs,
@@ -145,7 +143,7 @@ impl Server {
         ApiResponse::json(200, &response)
     }
 
-    /// `POST /bigquery/v2/projects/{p}/jobs/{j}/cancel` (legacy `cancelJob`).
+    /// `POST /bigquery/v2/projects/{p}/jobs/{j}/cancel`.
     /// Every devcloud job is already DONE, so cancel just echoes it.
     pub fn cancel_job(&self, project_id: &str, job_id: &str) -> ApiResponse {
         if let Err(message) = validate_resource_id(job_id, "job") {
@@ -168,8 +166,7 @@ impl Server {
         }
     }
 
-    /// `DELETE /bigquery/v2/projects/{p}/jobs/{j}[/delete]`
-    /// (legacy `deleteJobMetadata`).
+    /// `DELETE /bigquery/v2/projects/{p}/jobs/{j}[/delete]`.
     pub fn delete_job_metadata(&self, project_id: &str, job_id: &str) -> ApiResponse {
         if let Err(message) = validate_resource_id(job_id, "job") {
             return ApiResponse::error(400, "invalid", &message);
@@ -188,8 +185,7 @@ impl Server {
     }
 
     /// `GET /bigquery/v2/projects/{p}/queries/{j}` and
-    /// `GET /bigquery/v2/projects/{p}/jobs/{j}/getQueryResults`
-    /// (legacy `getQueryResults`, mounted on both paths).
+    /// `GET /bigquery/v2/projects/{p}/jobs/{j}/getQueryResults`.
     pub fn get_query_results(&self, project_id: &str, job_id: &str, query: &Query) -> ApiResponse {
         if let Err(message) = validate_resource_id(job_id, "job") {
             return ApiResponse::error(400, "invalid", &message);

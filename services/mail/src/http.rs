@@ -1,20 +1,19 @@
-//! Dashboard-facing HTTP introspect/control surface — port of
-//! `internal/services/mail/http.rs`.
+//! Dashboard-facing HTTP introspect/control surface.
 //!
-//! Routes (intercepted before anything else, exactly as legacy `ServeHTTP`):
+//! Routes (intercepted before anything else):
 //!   GET    /_introspect/messages?limit=N      -> Service.list
 //!   GET    /_introspect/messages/{id}         -> Service.get   (404 if absent)
 //!   GET    /_introspect/messages/{id}/raw     -> Service.get_raw (message/rfc822)
 //!   DELETE /_control/messages                 -> Service.delete_all (mail.cleared)
 //!   DELETE /_control/messages/{id}            -> Service.delete     (mail.deleted)
 //!
-//! Conventions reproduced from legacy:
+//! Conventions:
 //!   - `/_introspect/` is GET-only; non-GET → 405 (Allow: GET).
 //!   - `/_control/` is DELETE-only here; non-DELETE → 405 (Allow: DELETE).
 //!   - Unknown path / missing resource → 404; mutations return 204 No Content.
 //!   - `verify_http` runs before dispatch: a no-op in relaxed/off mode; in strict
 //!     mode it requires HTTP Basic credentials whose user AND password equal the
-//!     configured SMTP user/password (constant-time compare), matching http.rs.
+//!     configured SMTP user/password (constant-time compare).
 //!   - Read bodies are the exact JSON of `ListMessagesResult` / `Message`; the
 //!     raw endpoint streams the RFC822 blob with `Content-Type: message/rfc822`.
 //!
@@ -36,10 +35,10 @@ const INTROSPECT_PREFIX: &str = "/_introspect/";
 const CONTROL_PREFIX: &str = "/_control/";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-/// Mirrors http.rs's default list limit when `?limit=` is absent or unparsable.
+/// Default list limit when `?limit=` is absent or unparsable.
 const DEFAULT_LIST_LIMIT: i32 = 100;
 
-/// Auth configuration for the listener, mirroring legacy `HTTPConfig` auth fields.
+/// Auth configuration for the listener.
 /// The listen addr is supplied to [`serve_http`] via the bound [`TcpListener`].
 #[derive(Debug, Clone)]
 pub struct HttpAuth {
@@ -49,7 +48,7 @@ pub struct HttpAuth {
 }
 
 impl HttpAuth {
-    /// Mirrors `HTTPConfig.authMode`: empty → "off"; otherwise the lowered mode.
+    /// Empty → "off"; otherwise the lowered mode.
     fn mode(&self) -> String {
         let mode = self.auth_mode.trim().to_ascii_lowercase();
         if mode.is_empty() {
@@ -99,7 +98,7 @@ impl Response {
         }
     }
 
-    /// Mirrors legacy `http.Error`: plain text + trailing newline.
+    /// Plain text + trailing newline.
     fn text(status: u16, message: &str) -> Response {
         Response {
             status,
@@ -118,7 +117,6 @@ impl Response {
         }
     }
 
-    /// Mirrors legacy `http.NotFound`.
     fn not_found() -> Response {
         Response::text(404, "404 page not found")
     }
@@ -197,7 +195,7 @@ async fn handle_conn(
     write_response(&mut stream, response).await
 }
 
-/// Top-level routing, mirroring `ServeHTTP`: intercept the two prefixes before
+/// Top-level routing: intercept the two prefixes before
 /// anything else, run `verify_http` first, then 404 for everything else.
 fn dispatch(service: &Service, auth: &HttpAuth, req: &Request) -> Response {
     if !crate::browser_guard::allowed(
@@ -224,7 +222,7 @@ fn dispatch(service: &Service, auth: &HttpAuth, req: &Request) -> Response {
     }
 }
 
-/// Mirrors `handleIntrospect` (GET-only).
+/// Introspection routes (GET-only).
 fn handle_introspect(service: &Service, req: &Request) -> Response {
     if req.method != "GET" {
         return Response::method_not_allowed("GET");
@@ -268,7 +266,7 @@ fn handle_introspect(service: &Service, req: &Request) -> Response {
     }
 }
 
-/// Mirrors `handleControl` (DELETE-only).
+/// Control routes (DELETE-only).
 fn handle_control(service: &Service, req: &Request) -> Response {
     let rest = req.path.trim_start_matches(CONTROL_PREFIX);
     if rest == "messages" {
@@ -280,7 +278,7 @@ fn handle_control(service: &Service, req: &Request) -> Response {
             Err(message) => Response::text(500, &message),
         }
     } else if let Some(id_part) = rest.strip_prefix("messages/") {
-        // A `{id}/raw` path is not a valid control target (legacy: id=="" || raw → 404).
+        // An empty id or a `{id}/raw` path is not a valid control target → 404.
         let Some((id, raw)) = parse_message_rest(id_part) else {
             return Response::not_found();
         };
@@ -299,8 +297,8 @@ fn handle_control(service: &Service, req: &Request) -> Response {
     }
 }
 
-/// Mirrors http.rs's limit parsing: default 100; a parsable integer overrides it
-/// (including non-positive values, which the store later clamps, matching legacy).
+/// Default 100; a parsable integer overrides it (including non-positive values,
+/// which the store later clamps).
 fn parse_limit(raw: &str) -> i32 {
     if raw.is_empty() {
         return DEFAULT_LIST_LIMIT;
@@ -308,7 +306,7 @@ fn parse_limit(raw: &str) -> i32 {
     raw.parse::<i32>().unwrap_or(DEFAULT_LIST_LIMIT)
 }
 
-/// Mirrors `parseMessageRest`: split the remainder after `messages/` into an id
+/// Splits the remainder after `messages/` into an id
 /// and a raw flag. `{id}` → (id, false); `{id}/raw` → (id, true); anything else
 /// (empty id, or a suffix other than `raw`) → None.
 fn parse_message_rest(rest: &str) -> Option<(String, bool)> {
@@ -328,7 +326,7 @@ fn parse_message_rest(rest: &str) -> Option<(String, bool)> {
     }
 }
 
-/// Mirrors `verifyHTTP`: open in relaxed/off mode; in strict mode require HTTP
+/// Open in relaxed/off mode; in strict mode require HTTP
 /// Basic credentials whose user AND password equal the configured ones
 /// (constant-time compare). Returns `Some(401)` to reject, `None` to proceed.
 fn verify_http(auth: &HttpAuth, req: &Request) -> Option<Response> {
@@ -354,7 +352,7 @@ pub fn check_basic_auth(auth: &HttpAuth, authorization: &str) -> bool {
     })
 }
 
-/// Mirrors legacy `basicAuth`: parse `Authorization: Basic <base64(user:pass)>`.
+/// Parses `Authorization: Basic <base64(user:pass)>`.
 /// Never logs the header or its contents.
 fn basic_auth(header: &str) -> Option<(String, String)> {
     const PREFIX: &str = "Basic ";
@@ -370,7 +368,7 @@ fn basic_auth(header: &str) -> Option<(String, String)> {
     Some((user.to_string(), pass.to_string()))
 }
 
-/// Constant-time byte comparison (mirrors legacy `subtle.ConstantTimeCompare`).
+/// Constant-time byte comparison.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -520,7 +518,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Percent-decodes a path/query segment (path semantics; `+` is literal,
-/// matching legacy `url.PathUnescape`). Returns `None` on a malformed `%` escape.
+/// as in URL path unescaping). Returns `None` on a malformed `%` escape.
 fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -665,7 +663,7 @@ mod tests {
         assert_eq!(parse_limit(""), 100);
         assert_eq!(parse_limit("25"), 25);
         assert_eq!(parse_limit("abc"), 100);
-        // Non-positive passes through to the store (which clamps), matching legacy.
+        // Non-positive passes through to the store (which clamps).
         assert_eq!(parse_limit("0"), 0);
         assert_eq!(parse_limit("-3"), -3);
     }
@@ -683,7 +681,7 @@ mod tests {
         assert_eq!(parse_message_rest(""), None);
         assert_eq!(parse_message_rest("/"), None);
         assert_eq!(parse_message_rest("msg_1/other"), None);
-        // legacy trims surrounding slashes first, so "/raw" → id "raw" (no inner '/').
+        // Surrounding slashes are trimmed first, so "/raw" → id "raw" (no inner '/').
         assert_eq!(parse_message_rest("/raw"), Some(("raw".to_string(), false)));
     }
 

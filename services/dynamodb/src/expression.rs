@@ -1,9 +1,8 @@
 //! Condition / filter / key-condition expression evaluation.
 //!
-//! Mirrors `internal/services/dynamodb/{expressions,expression_tokens,
-//! expression_attributes}.rs`. Update expressions (SET/REMOVE/ADD/DELETE) land
-//! in a later part; this part covers the read-side predicate language used by
-//! ConditionExpression, FilterExpression, and KeyConditionExpression.
+//! Covers the read-side predicate language used by ConditionExpression,
+//! FilterExpression, and KeyConditionExpression. Update expressions
+//! (SET/REMOVE/ADD/DELETE) live in `update_expression`.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -18,9 +17,8 @@ use crate::model::Item;
 type Names = BTreeMap<String, String>;
 type Values = BTreeMap<String, Value>;
 
-/// Evaluates a ConditionExpression against the current item, mirroring
-/// `checkCondition`. An empty expression always passes; a non-match yields the
-/// legacy "condition check failed" error.
+/// Evaluates a ConditionExpression against the current item. An empty expression
+/// always passes; a non-match yields the "condition check failed" error.
 pub fn check_condition(
     expression: &str,
     names: &Names,
@@ -40,7 +38,7 @@ pub fn check_condition(
     }
 }
 
-/// Evaluates a FilterExpression (empty == always true), mirroring `matchFilter`.
+/// Evaluates a FilterExpression (empty == always true).
 pub fn match_filter(
     expression: &str,
     names: &Names,
@@ -54,8 +52,7 @@ pub fn match_filter(
     match_conjunctive_expression(expression, names, values, candidate)
 }
 
-/// Evaluates a KeyConditionExpression: a pure AND of predicates, mirroring
-/// `matchKeyCondition`.
+/// Evaluates a KeyConditionExpression: a pure AND of predicates.
 pub fn match_key_condition(
     expression: &str,
     names: &Names,
@@ -289,8 +286,7 @@ fn compare_with_operator(comparison: Ordering, operator: &str) -> Result<bool, S
 }
 
 /// `size(attr)` operand: `Ok(Some(n))` when the token is a size() call (n=0 if
-/// the attribute is absent); `Ok(None)` when it is not a size() call. Mirrors
-/// `evaluateSizeOperand`.
+/// the attribute is absent); `Ok(None)` when it is not a size() call.
 fn evaluate_size_operand(
     expression: &str,
     names: &Names,
@@ -309,7 +305,7 @@ fn evaluate_size_operand(
     }
 }
 
-/// The DynamoDB `size()` of a value, mirroring `attributeSize`.
+/// The DynamoDB `size()` of a value.
 fn attribute_size(value: &Value) -> Option<i64> {
     let obj = value.as_object()?;
     if let Some(s) = obj.get("S").and_then(Value::as_str) {
@@ -421,7 +417,7 @@ fn attribute_contains(actual: Option<&Value>, expected: &Value) -> bool {
     false
 }
 
-// --- tokenizers (mirror expression_tokens.rs) ------------------------------
+// --- tokenizers ------------------------------------------------------------
 
 fn split_disjunctive_predicates(expression: &str) -> Result<Vec<String>, String> {
     let fields: Vec<&str> = expression.split_whitespace().collect();
@@ -550,7 +546,7 @@ fn parse_function_call(expression: &str, name: &str) -> Option<String> {
     }
 }
 
-/// legacy `strings.Cut`: split on the first occurrence of `sep`.
+/// Splits on the first occurrence of `sep`.
 fn cut(s: &str, sep: &str) -> Option<(String, String)> {
     s.find(sep)
         .map(|idx| (s[..idx].to_string(), s[idx + sep.len()..].to_string()))

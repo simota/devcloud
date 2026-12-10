@@ -1,6 +1,6 @@
-//! Part 5 parity: bucket sub-resources (object-lock, lifecycle, policy, ACL) and
-//! object-level lock ops (ACL/retention/legal-hold) reproduce the legacy store's
-//! sidecar byte formats and behavior, against `/tmp/s3_oracle_config.txt`.
+//! Bucket sub-resources (object-lock, lifecycle, policy, ACL) and object-level
+//! lock ops (ACL/retention/legal-hold): pins the sidecar byte formats and
+//! behavior that existing data depends on.
 
 use devcloud_s3::model::{
     DefaultRetention, LifecycleConfiguration, LifecycleExpiration, LifecycleFilter, LifecycleRule,

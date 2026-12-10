@@ -1,7 +1,4 @@
-//! Object-level ACL, retention, and legal-hold operations on `FileBucketStore`,
-//! ported from the legacy `store_objects.rs` (`PutObjectACL`/`GetObjectACL`/
-//! `PutObjectRetention`/`GetObjectRetention`/`PutObjectLegalHold`/
-//! `GetObjectLegalHold`/`updateObjectLockMetadata`).
+//! Object-level ACL, retention, and legal-hold operations on `FileBucketStore`.
 
 use crate::model::{Object, ObjectLegalHold, ObjectRetention};
 use crate::objops::{clean_object_legal_hold, clean_object_retention};

@@ -1,5 +1,5 @@
-//! 1:1 port of `internal/services/redshift/cluster_test.rs` (provisioned
-//! cluster / snapshot / tags / parameter-group / serverless control plane).
+//! Provisioned cluster / snapshot / tags / parameter-group / serverless
+//! control plane tests.
 
 mod common;
 

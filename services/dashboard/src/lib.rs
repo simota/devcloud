@@ -1,19 +1,16 @@
-//! Rust reimplementation of the devcloud dashboard (Phase 2 foundation).
+//! The devcloud dashboard.
 //!
 //! The dashboard is the single user-facing HTTP entry point (`:18025`): it serves
-//! the embedded React SPA and a set of `/api/<svc>/*` JSON endpoints. Unlike the
-//! legacy dashboard (which holds in-process pointers to every service), this Rust
-//! dashboard runs as its own subprocess and reaches each service over the
-//! network — via the Phase-1 read-only `/_introspect/` endpoints, the mutation
-//! `/_control/` endpoints, and (for services like SQS) the provider's own
-//! protocol. Per-service base addresses arrive as env vars set by the legacy daemon
-//! seam (`internal/app/dashboard_rust.rs`).
+//! the embedded React SPA and a set of `/api/<svc>/*` JSON endpoints. It reaches
+//! each service over the network — via the read-only `/_introspect/` endpoints,
+//! the mutation `/_control/` endpoints, and (for services like SQS) the
+//! provider's own protocol. Per-service base addresses come from [`Config`].
 //!
 //! Module map:
 //!   - [`config`]   service base addresses + display metadata from env.
-//!   - [`http`]     hand-rolled HTTP/1.1 server + router (mirrors the other crates).
+//!   - [`http`]     hand-rolled HTTP/1.1 server + router (same pattern as the other crates).
 //!   - [`forward`]  hand-rolled HTTP/1.1 client used to proxy to service endpoints.
-//!   - [`assets`]   embedded SPA serving (cache/redirect/index-fallback parity).
+//!   - [`assets`]   embedded SPA serving (cache/redirect/index-fallback).
 //!   - [`services`] the `/api/services` registry.
 //!   - [`sqs`]      the SQS `/api/sqs/*` handler — the reusable per-service template.
 

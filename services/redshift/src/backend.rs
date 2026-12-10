@@ -1,9 +1,5 @@
 //! The SQL execution boundary between Redshift compatibility code and the
 //! engine that owns SQL execution.
-//!
-//! Parity: `internal/services/redshift/backend/backend.rs`. Later increments
-//! plug pgwire (part 3), the Data API (part 4), and the managed Postgres
-//! backend (part 5) into this trait.
 
 use std::sync::Arc;
 
@@ -55,7 +51,6 @@ pub trait SqlTransaction: Send {
     fn rollback(&mut self) -> Result<(), SqlError>;
 }
 
-/// Mirrors `backend.Result`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExecResult {
     pub fields: Vec<Field>,
@@ -101,7 +96,6 @@ impl From<NullableExecResult> for ExecResult {
     }
 }
 
-/// Mirrors `backend.Field`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Field {
     pub name: String,
@@ -109,20 +103,17 @@ pub struct Field {
     pub type_size: i16,
 }
 
-/// Mirrors `backend.CatalogSnapshot`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CatalogSnapshot {
     pub schemas: Vec<Schema>,
 }
 
-/// Mirrors `backend.Schema`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Schema {
     pub name: String,
     pub tables: Vec<Table>,
 }
 
-/// Mirrors `backend.Table`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Table {
     pub schema: String,
@@ -131,7 +122,6 @@ pub struct Table {
     pub columns: Vec<Column>,
 }
 
-/// Mirrors `backend.Column`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Column {
     pub name: String,
@@ -139,7 +129,7 @@ pub struct Column {
 }
 
 impl CatalogSnapshot {
-    /// Convenience lookup used by parity tests (legacy `findBackendTable`).
+    /// Convenience lookup used by parity tests.
     pub fn find_table(&self, schema_name: &str, table_name: &str) -> Option<&Table> {
         self.schemas
             .iter()

@@ -1,7 +1,5 @@
-//! Redis control client operations — port of `internal/services/redis/server.rs`.
-//!
-//! legacy `*Server` is a Redis client client; here the same operations run over the
-//! hand-rolled RESP client in [`crate::resp`]. The behaviors reproduced:
+//! Redis control client operations, run over the hand-rolled RESP client in
+//! [`crate::resp`]:
 //!
 //! - `Status`   → INFO parse (server/clients/memory/keyspace) + currentDB/count.
 //! - `Keys`     → SCAN cursor/match/count, then per-key TYPE + TTL.
@@ -10,8 +8,8 @@
 //! - `DeleteKey` / `ExpireKey` / `FlushDB` → mutations + `redis.command.mutation` events.
 //! - `Exec`     → arbitrary allowlisted command + reply-row formatting.
 //!
-//! Connections are opened lazily per database and cached, mirroring legacy
-//! `dbClients` map guarded by a mutex.
+//! Connections are opened lazily per database and cached in a map guarded by a
+//! mutex.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -19,11 +17,10 @@ use std::sync::Mutex;
 use crate::command_allowlist::{command_allowed, CommandClass};
 use crate::resp::{RespConn, Upstream, Value};
 
-/// Default database count when redis does not report `databases` via CONFIG GET,
-/// mirroring `defaultDatabaseCount`.
+/// Default database count when redis does not report `databases` via CONFIG GET.
 const DEFAULT_DATABASE_COUNT: i64 = 16;
 
-/// Status snapshot, mirroring legacy `Status` struct.
+/// Status snapshot.
 #[derive(Debug, Clone, Default)]
 pub struct Status {
     pub mode: String,
@@ -36,7 +33,7 @@ pub struct Status {
     pub current_db_keys: i64,
 }
 
-/// A single key summary, mirroring `KeySummary`.
+/// A single key summary.
 #[derive(Debug, Clone)]
 pub struct KeySummary {
     pub key: String,
@@ -44,7 +41,7 @@ pub struct KeySummary {
     pub ttl_seconds: i64,
 }
 
-/// Result of a SCAN page, mirroring `KeysSnapshot`.
+/// Result of a SCAN page.
 #[derive(Debug, Clone, Default)]
 pub struct KeysSnapshot {
     pub cursor: u64,
@@ -52,7 +49,7 @@ pub struct KeysSnapshot {
     pub keys: Vec<KeySummary>,
 }
 
-/// Key detail, mirroring `KeyDetail`.
+/// Key detail.
 #[derive(Debug, Clone)]
 pub struct KeyDetail {
     pub key: String,
@@ -61,7 +58,7 @@ pub struct KeyDetail {
     pub preview: Vec<String>,
 }
 
-/// Result of an Exec, mirroring `CommandResult`.
+/// Result of an Exec.
 #[derive(Debug, Clone)]
 pub struct CommandResult {
     pub command: String,
@@ -69,18 +66,17 @@ pub struct CommandResult {
     pub rows: Vec<String>,
 }
 
-/// Sentinel returned when a command is not allowlisted, mirroring
-/// `ErrCommandNotAllowed`. Carried as the `Err` string so the handler can map it
+/// Sentinel returned when a command is not allowlisted. Carried as the `Err` string so the handler can map it
 /// to 403.
 pub const ERR_COMMAND_NOT_ALLOWED: &str = "redis command is not allowlisted";
 
-/// The control server's client over the upstream redis, mirroring `*Server`.
+/// The control server's client over the upstream redis.
 pub struct Server {
     upstream: Upstream,
     mode: String,
     state: Mutex<State>,
     /// Emits a `redis.command.mutation` event carrying command + optional key,
-    /// never values. Mirrors legacy `emitMutation`.
+    /// never values.
     emit: Box<dyn Fn(&str, &str) + Send + Sync>,
 }
 
@@ -126,7 +122,7 @@ impl Server {
     }
 
     /// On first connect, refreshes `database_count` from `CONFIG GET databases`
-    /// (mirrors legacy Run). Best-effort: a failure leaves the default in place.
+    /// Best-effort: a failure leaves the default in place.
     pub async fn refresh_database_count(&self) {
         let mut conn = match RespConn::connect(&self.upstream, 0).await {
             Ok(conn) => conn,
@@ -147,7 +143,7 @@ impl Server {
     }
 
     /// Runs `op` with a mutable borrow of the connection for `db`, opening and
-    /// caching it on first use (mirrors `ensureClientForDB` + `currentClient`).
+    /// caching it on first use.
     ///
     /// The stream is held across the await, so the connection cannot be
     /// stored behind the std `Mutex` while awaiting. Instead the connection is
@@ -173,7 +169,7 @@ impl Server {
         result
     }
 
-    /// Mirrors `Status`: INFO parse for the running redis plus the local
+    /// INFO parse for the running redis plus the local
     /// mode/address/currentDB/databaseCount fields.
     pub async fn status(&self) -> Result<Status, String> {
         let (current_db, database_count) = {
@@ -208,7 +204,7 @@ impl Server {
         Ok(status)
     }
 
-    /// Mirrors `Keys`: SCAN one page, then TYPE + TTL per key.
+    /// SCAN one page, then TYPE + TTL per key.
     pub async fn keys(
         &self,
         cursor: u64,
@@ -276,7 +272,7 @@ impl Server {
         Ok(snapshot)
     }
 
-    /// Mirrors `KeyDetail`: TYPE + TTL, then a per-type preview read. A missing
+    /// TYPE + TTL, then a per-type preview read. A missing
     /// key reports type "none" with ttl -2 (redis' missing-key TTL), never an
     /// error.
     pub async fn key_detail(&self, key: &str) -> Result<KeyDetail, String> {
@@ -303,7 +299,7 @@ impl Server {
         Ok(detail)
     }
 
-    /// Mirrors `SetCurrentDB`: validates the index, opens/pings the db
+    /// Validates the index, opens/pings the db
     /// connection, then records it as current.
     pub async fn set_current_db(&self, db: i64) -> Result<(), String> {
         let count = self.database_count();
@@ -342,7 +338,7 @@ impl Server {
         Ok(())
     }
 
-    /// Mirrors `DeleteKey`: DEL on the current db, emit DEL mutation.
+    /// DEL on the current db, emit DEL mutation.
     pub async fn delete_key(&self, key: &str) -> Result<i64, String> {
         let current_db = self.current_db();
         let key = key.to_string();
@@ -363,7 +359,7 @@ impl Server {
         Ok(deleted)
     }
 
-    /// Mirrors `ExpireKey`: EXPIRE on the current db, emit EXPIRE mutation.
+    /// EXPIRE on the current db, emit EXPIRE mutation.
     pub async fn expire_key(&self, key: &str, ttl_seconds: i64) -> Result<bool, String> {
         let current_db = self.current_db();
         let key = key.to_string();
@@ -387,7 +383,7 @@ impl Server {
         Ok(updated)
     }
 
-    /// Mirrors `FlushDB`: FLUSHDB on the current db, emit FLUSHDB mutation.
+    /// FLUSHDB on the current db, emit FLUSHDB mutation.
     pub async fn flush_db(&self) -> Result<String, String> {
         let current_db = self.current_db();
         let result = self
@@ -403,7 +399,7 @@ impl Server {
         Ok(result)
     }
 
-    /// Mirrors `Exec`: allowlist gate, run the arbitrary command, format reply
+    /// Allowlist gate, run the arbitrary command, format reply
     /// rows, emit a mutation event for mutation-class commands.
     pub async fn exec(&self, command: &str, args: &[String]) -> Result<CommandResult, String> {
         let name = command.trim().to_ascii_uppercase();
@@ -446,7 +442,7 @@ impl Server {
 /// Reads TYPE + TTL + per-type preview for `key`. Returns `None` only when the
 /// type/ttl reads themselves fail (so the caller keeps the default "none"
 /// detail); a value read miss yields a detail with an empty preview, matching
-/// legacy behavior for `redis.Nil` on the string GET.
+/// the historical behavior for a nil reply on the string GET.
 async fn read_key_detail(conn: &mut RespConn, key: &str) -> Result<Option<KeyDetail>, String> {
     let key_type = conn
         .command(&["TYPE", key])
@@ -513,7 +509,7 @@ async fn read_string_array(conn: &mut RespConn, args: &[&str]) -> Result<Vec<Str
     }
 }
 
-/// Mirrors `parseRedisInfo`: `key:value` lines, skipping blanks and `#` sections.
+/// `key:value` lines, skipping blanks and `#` sections.
 fn parse_redis_info(info: &str) -> HashMap<String, String> {
     let mut values = HashMap::new();
     for line in info.split('\n') {
@@ -528,7 +524,7 @@ fn parse_redis_info(info: &str) -> HashMap<String, String> {
     values
 }
 
-/// Mirrors `parseDBKeyCount`: parse `keys=N` out of the `dbN:` keyspace line.
+/// Parses `keys=N` out of the `dbN:` keyspace line.
 fn parse_db_key_count(values: &HashMap<String, String>, db: i64) -> i64 {
     let Some(value) = values.get(&format!("db{db}")) else {
         return 0;
@@ -562,8 +558,7 @@ fn parse_scan_reply(value: &Value) -> Result<(u64, Vec<String>), String> {
     Ok((next_cursor, keys))
 }
 
-/// Mirrors `mapPreview`: `"key: value"` lines, sorted (matches legacy
-/// `sort.Strings`). Input is a flat HGETALL field/value array.
+/// `"key: value"` lines, sorted. Input is a flat HGETALL field/value array.
 fn map_preview(pairs: &[String]) -> Vec<String> {
     if pairs.is_empty() {
         return Vec::new();
@@ -577,8 +572,8 @@ fn map_preview(pairs: &[String]) -> Vec<String> {
     preview
 }
 
-/// Mirrors `zsetPreview`: `"member: score"` from a flat ZRANGE WITHSCORES array
-/// (member, score, member, score, ...). The score is rendered with legacy `%g`.
+/// `"member: score"` from a flat ZRANGE WITHSCORES array
+/// (member, score, member, score, ...). The score is rendered `%g`-style.
 fn zset_preview(values: &[String]) -> Vec<String> {
     if values.is_empty() {
         return Vec::new();
@@ -591,7 +586,7 @@ fn zset_preview(values: &[String]) -> Vec<String> {
     preview
 }
 
-/// Renders a redis zset score string the way legacy `%g` would for a float64,
+/// Renders a redis zset score string the way C-style `%g` would for a float64,
 /// so `42` stays `42` and `1.5` stays `1.5`. redis returns the score as a
 /// string already; re-parse to normalize trailing `.0`-style forms.
 fn format_score(raw: &str) -> String {
@@ -601,7 +596,7 @@ fn format_score(raw: &str) -> String {
     }
 }
 
-/// Approximates legacy `%g` for the score values this surface sees: integral
+/// Approximates `%g` for the score values this surface sees: integral
 /// floats render without a decimal point, others use the shortest round-trip
 /// representation Rust produces (which matches `%g` for these magnitudes).
 fn format_g(n: f64) -> String {
@@ -612,8 +607,8 @@ fn format_g(n: f64) -> String {
     }
 }
 
-/// Mirrors `redisResultRows`: flattens a reply into string rows. Nil → empty,
-/// scalars → one row, arrays → one row per element (`fmt.Sprint` semantics).
+/// Flattens a reply into string rows. Nil → empty,
+/// scalars → one row, arrays → one row per element.
 fn redis_result_rows(value: &Value) -> Vec<String> {
     match value {
         Value::Bulk(None) | Value::Array(None) => Vec::new(),

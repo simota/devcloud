@@ -1,15 +1,11 @@
-//! Mirrors `internal/services/sqs/validation.rs`.
-//!
-//! Pure validators with the same messages the legacy service produces (the
-//! responses layer maps message substrings to AWS error codes, so the exact
-//! wording matters and is preserved verbatim).
+//! Pure validators. The responses layer maps message substrings to AWS error codes,
+//! so the exact wording matters and is preserved verbatim.
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
 use crate::hashing::MessageAttributeValue;
 
-/// Mirrors `validateMessageAttributeName`.
 pub fn validate_message_attribute_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("invalid attribute name: message attribute name is required".into());
@@ -41,7 +37,6 @@ pub fn validate_message_attribute_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Mirrors `validateMessageAttributeValue`.
 pub fn validate_message_attribute_value(
     name: &str,
     attr: &MessageAttributeValue,
@@ -85,7 +80,7 @@ pub fn validate_message_attribute_value(
     }
 }
 
-/// Mirrors `validateMessageSystemAttributes`: only `AWSTraceHeader` is allowed.
+/// Only `AWSTraceHeader` is allowed.
 pub fn validate_message_system_attribute(
     name: &str,
     attr: &MessageAttributeValue,
@@ -105,7 +100,7 @@ fn is_unsupported_list_type(data_type: &str) -> bool {
         || data_type.starts_with("binary.list.")
 }
 
-/// Mirrors `validMessageBody`: rejects the Unicode replacement char and code
+/// Rejects the Unicode replacement char and code
 /// points outside the SQS-allowed set (#x9 | #xA | #xD | #x20-#xD7FF |
 /// #xE000-#xFFFD | #x10000-#x10FFFF).
 pub fn valid_message_body(body: &str) -> bool {
@@ -128,7 +123,7 @@ pub fn valid_message_body(body: &str) -> bool {
     true
 }
 
-/// Mirrors `validBatchEntryID`: `^[A-Za-z0-9_-]{1,80}$`.
+/// Batch entry id: `^[A-Za-z0-9_-]{1,80}$`.
 pub fn valid_batch_entry_id(id: &str) -> bool {
     let len = id.chars().count();
     if len == 0 || len > 80 {
@@ -138,7 +133,7 @@ pub fn valid_batch_entry_id(id: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Mirrors `queueNamePattern`: `^[A-Za-z0-9_-]{1,80}(\.fifo)?$`.
+/// Queue name: `^[A-Za-z0-9_-]{1,80}(\.fifo)?$`.
 pub fn valid_queue_name(name: &str) -> bool {
     let base = name.strip_suffix(".fifo").unwrap_or(name);
     let len = base.chars().count();

@@ -1,8 +1,6 @@
 //! Parity tests for the Query-protocol (form-encoded → XML) HTTP dispatch.
-//! Drives the `dispatch_query` core and asserts XML shapes captured from the legacy
-//! server (`writeQueryXML` / `writeQueryError`). Each test mirrors a legacy
-//! `Query*` test in `internal/services/sqs/{server,queue,message}_test.rs`, plus
-//! byte-exact golden assertions captured from the legacy reference.
+//! Drives the `dispatch_query` core and asserts the XML shapes clients depend on,
+//! including byte-exact expected bodies.
 
 use devcloud_sqs::http_query::QueryOutcome;
 use devcloud_sqs::{Config, Server};
@@ -29,7 +27,7 @@ fn post_path(s: &mut Server, path: &str, body: &str) -> QueryOutcome {
     s.dispatch_query("POST", path, "", body)
 }
 
-/// URL-query-escape `:` and `/` the way the legacy tests' `urlQueryEscape` does.
+/// URL-query-escape `:` and `/`.
 fn esc(value: &str) -> String {
     value.replace(':', "%3A").replace('/', "%2F")
 }
@@ -49,8 +47,6 @@ fn extract(body: &str, open: &str, close: &str) -> String {
     body[start..end].to_string()
 }
 
-// --- TestQueryListQueuesReturnsXMLResponse + golden ---
-
 #[test]
 fn query_list_queues_returns_xml() {
     let mut s = Server::new(cfg());
@@ -65,8 +61,6 @@ fn query_list_queues_returns_xml() {
 </ListQueuesResponse>"
     );
 }
-
-// --- TestQueryCreateQueueReturnsXMLResponse + golden ---
 
 #[test]
 fn query_create_queue_returns_xml() {
@@ -90,8 +84,6 @@ fn query_create_queue_returns_xml() {
         .contains("<QueueUrl>http://127.0.0.1:9324/000000000000/gold</QueueUrl>"));
 }
 
-// --- TestUnsupportedQueryActionReturnsXMLError + golden ---
-
 #[test]
 fn unsupported_query_action_returns_xml_error() {
     let mut s = Server::new(cfg());
@@ -106,8 +98,6 @@ fn unsupported_query_action_returns_xml_error() {
 <RequestId>devcloud-sqs</RequestId></ErrorResponse>"
     );
 }
-
-// --- TestQueryProtocolRequiresSupportedVersion ---
 
 #[test]
 fn query_protocol_requires_supported_version() {
@@ -130,8 +120,6 @@ fn query_protocol_requires_supported_version() {
         .contains("<Message>Version must be 2012-11-05</Message>"));
 }
 
-// --- TestQueueURLRequiresAccountPathSegment (Query half) ---
-
 #[test]
 fn query_invalid_address_for_pathless_account_segment() {
     let mut s = Server::new(cfg());
@@ -147,8 +135,6 @@ fn query_invalid_address_for_pathless_account_segment() {
         .body
         .contains("<Message>SQS endpoint path is invalid</Message>"));
 }
-
-// --- TestQueryOperationsInferQueueURLFromRequestPath ---
 
 #[test]
 fn query_operations_infer_queue_url_from_request_path() {
@@ -180,8 +166,6 @@ fn query_operations_infer_queue_url_from_request_path() {
     assert!(attrs.body.contains("<Name>QueueArn</Name>"));
 }
 
-// --- TestQueryGetQueueAttributesAcceptsUnindexedAttributeName ---
-
 #[test]
 fn query_get_queue_attributes_accepts_unindexed_attribute_name() {
     let mut s = Server::new(cfg());
@@ -205,8 +189,6 @@ fn query_get_queue_attributes_accepts_unindexed_attribute_name() {
     assert!(attrs.body.contains("<Name>VisibilityTimeout</Name>"));
     assert!(attrs.body.contains("<Value>7</Value>"));
 }
-
-// --- TestQuerySendMessageRejectsInvalidMessageAttributeName ---
 
 #[test]
 fn query_send_message_rejects_invalid_message_attribute_name() {
@@ -260,8 +242,6 @@ fn query_message_system_attributes_return_xml_md5() {
     assert!(receive.body.contains("<MD5OfMessageSystemAttributes>"));
 }
 
-// --- TestQueryReceiveMessageReturnsNestedMessageAttributeXML ---
-
 #[test]
 fn query_receive_message_returns_nested_message_attribute_xml() {
     let mut s = Server::new(cfg());
@@ -300,11 +280,8 @@ fn query_receive_message_returns_nested_message_attribute_xml() {
     }
 }
 
-// --- TestQueryReceiveMessageAcceptsReceiveRequestAttemptID ---
-// (legacy asserts the parsed request field; the Rust receive request has no such
-//  field — legacy threads ReceiveRequestAttemptId only as a no-op passthrough, so
-//  the observable Query behavior is simply that the request succeeds.)
-
+// ReceiveRequestAttemptId is a no-op passthrough (the receive request has no such
+// field), so the observable Query behavior is simply that the request succeeds.
 #[test]
 fn query_receive_message_accepts_receive_request_attempt_id() {
     let mut s = Server::new(cfg());
@@ -318,7 +295,7 @@ fn query_receive_message_accepts_receive_request_attempt_id() {
     assert!(out.body.contains("<ReceiveMessageResponse"));
 }
 
-// --- GET method parity (detectOperation GET branch) ---
+// --- GET method parity ---
 
 #[test]
 fn get_method_query_dispatch() {

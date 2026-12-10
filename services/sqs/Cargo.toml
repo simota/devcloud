@@ -2,7 +2,7 @@
 name = "devcloud-sqs"
 version = "0.1.0"
 edition = "2021"
-description = "Rust reimplementation of the devcloud SQS service — strangler-fig increment #3 of the legacy-to-Rust transmute (foundation: hashing + validation + model)."
+description = "devcloud SQS-compatible service"
 
 [lib]
 name = "devcloud_sqs"
@@ -19,8 +19,7 @@ hmac = "0.12"
 devcloud-sigv4a = { path = "../sigv4a" }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
-# Default serde_json Map is a BTreeMap (sorted keys), matching legacy sorted-key
-# map JSON marshaling — do NOT enable preserve_order.
+# Stored and returned JSON relies on serde_json's sorted-key Map: do NOT enable preserve_order.
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "signal", "time"] }
 

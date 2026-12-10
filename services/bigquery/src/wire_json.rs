@@ -1,21 +1,20 @@
-//! legacy-compatible JSON encoding for the BigQuery service.
+//! Wire- and disk-compatible JSON encoding for the BigQuery service.
 //!
-//! The legacy service writes HTTP responses via `json.NewEncoder(w).Encode`
-//! (compact, trailing `\n`), the persisted `dataset.json` / `table.json` /
-//! `routine.json` / `iam-policy.json` / job files via a `json.Encoder` with
-//! `SetIndent("", "  ")` (2-space indent **and** trailing `\n`), and the
-//! streaming-buffer JSONL via a plain `json.Encoder` (one compact value +
-//! `\n` per row). All paths apply legacy `encoding/json` HTML escaping (`<`,
-//! `>`, `&` and U+2028/U+2029 inside string values). serde leaves those raw,
-//! so a post-pass byte rewrite over the already-valid JSON reproduces legacy
-//! exactly. Struct fields keep declaration order; `BTreeMap` keys (and
-//! `serde_json::Value` objects, with `preserve_order` off) come out sorted,
-//! matching legacy map marshaling.
+//! HTTP responses are compact with a trailing `\n`; the persisted
+//! `dataset.json` / `table.json` / `routine.json` / `iam-policy.json` / job
+//! files use a 2-space indent **and** a trailing `\n`; the streaming-buffer
+//! JSONL is one compact value + `\n` per row. These byte layouts are kept
+//! because existing `.devcloud` data and clients depend on them. All paths
+//! apply HTML escaping (`<`, `>`, `&` and U+2028/U+2029 inside string values).
+//! serde leaves those raw, so a post-pass byte rewrite over the already-valid
+//! JSON applies them. Struct fields keep declaration order; `BTreeMap` keys
+//! (and `serde_json::Value` objects, with `preserve_order` off) come out
+//! sorted.
 
 use serde::Serialize;
 
 /// Rewrites `<`, `>`, `&` and the U+2028/U+2029 line separators to their
-/// `\uXXXX` escapes, matching legacy `encoding/json` HTML escaping.
+/// `\uXXXX` escapes.
 fn html_escape(input: Vec<u8>) -> Vec<u8> {
     if !input
         .iter()
@@ -47,30 +46,30 @@ fn html_escape(input: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// Compact JSON + HTML escaping, **no** trailing newline, matching
-/// `json.Marshal` (used for row byte accounting).
+/// Compact JSON + HTML escaping, **no** trailing newline (used for row byte
+/// accounting).
 pub fn marshal<T: Serialize>(value: &T) -> Vec<u8> {
     html_escape(serde_json::to_vec(value).expect("serialize json"))
 }
 
-/// Compact JSON + HTML escaping + trailing `\n`, matching
-/// `json.NewEncoder(w).Encode` (HTTP responses and JSONL rows).
+/// Compact JSON + HTML escaping + trailing `\n` (HTTP responses and JSONL
+/// rows).
 pub fn to_vec<T: Serialize>(value: &T) -> Vec<u8> {
     let mut buf = marshal(value);
     buf.push(b'\n');
     buf
 }
 
-/// 2-space-indented JSON + HTML escaping + trailing `\n`, matching a
-/// `json.Encoder` with `SetIndent("", "  ")` (persisted resource files).
+/// 2-space-indented JSON + HTML escaping + trailing `\n` (persisted resource
+/// files; the layout existing `.devcloud` data was written in).
 pub fn to_vec_indent<T: Serialize>(value: &T) -> Vec<u8> {
     let mut buf = html_escape(serde_json::to_vec_pretty(value).expect("serialize json"));
     buf.push(b'\n');
     buf
 }
 
-/// Removes insignificant whitespace from a JSON document, matching
-/// `json.Compact` (which legacy applies to every `json.RawMessage` it re-encodes).
+/// Removes insignificant whitespace from a JSON document; applied to every raw
+/// JSON value that is re-encoded.
 /// String contents — including escape sequences — pass through untouched.
 pub fn compact(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -116,7 +115,6 @@ mod tests {
 
     #[test]
     fn indent_encode_appends_newline() {
-        // legacy json.Encoder with SetIndent("", "  ") still appends '\n'.
         assert_eq!(to_vec_indent(&json!({"a": 1})), b"{\n  \"a\": 1\n}\n");
     }
 

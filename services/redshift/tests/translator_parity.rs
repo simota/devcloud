@@ -1,7 +1,5 @@
-//! 1:1 port of `internal/services/redshift/translator/translator_test.rs`.
-//!
-//! Every case keeps the exact SQL input and expected backend SQL from legacy —
-//! the legacy implementation is the parity oracle, quirks included.
+//! Translator tests. Every case pins the exact SQL input and expected backend
+//! SQL, quirks included.
 
 use devcloud_redshift::translator::{
     postgres_information_schema_columns, postgres_pg_table_def, postgres_pg_table_info,
@@ -1419,7 +1417,7 @@ fn rewrites_merge_into_update_insert() {
         (
             // ON condition references the column that the UPDATE rewrites:
             // emitting INSERT first keeps the membership check on pre-update
-            // state (see the legacy test comment).
+            // state.
             "on clause references updated column",
             "merge into target using source on target.k = source.k when matched then update set k = source.k_new when not matched then insert (k, v) values (source.k, source.v)",
             "insert into target (k, v) select source.k, source.v from source where not exists (select 1 from target where target.k = source.k); update target set k = source.k_new from source where target.k = source.k",

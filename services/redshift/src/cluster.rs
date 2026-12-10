@@ -1,11 +1,10 @@
 //! Provisioned-cluster / serverless control-plane models and helpers.
 //!
-//! Parity: `internal/services/redshift/cluster.rs` (the AWS Query "Redshift"
-//! control plane) plus the serverless namespace/workgroup metadata structs.
-//! `ClusterSnapshot` / `ClusterSnapshotMetadata` are the real models that
-//! replace part 3's opaque state.json passthrough; `normalize_cluster_endpoints`
-//! rewrites every persisted cluster endpoint to the current config's SQL addr on
-//! restore.
+//! Covers the AWS Query "Redshift" control plane plus the serverless
+//! namespace/workgroup metadata structs. `ClusterSnapshot` /
+//! `ClusterSnapshotMetadata` are persisted in state.json;
+//! `normalize_cluster_endpoints` rewrites every persisted cluster endpoint to
+//! the current config's SQL addr on restore.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::server::{default_str, SharedConfig};
 
-/// Mirrors `ClusterSnapshot`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClusterSnapshot {
     #[serde(rename = "clusterIdentifier", default)]
@@ -34,7 +32,7 @@ pub struct ClusterSnapshot {
     pub tags: Vec<Tag>,
 }
 
-/// Mirrors `ClusterSnapshotMetadata` (the cluster-snapshot control plane).
+/// The cluster-snapshot control plane.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClusterSnapshotMetadata {
     #[serde(rename = "snapshotIdentifier", default)]
@@ -67,7 +65,6 @@ pub struct ClusterSnapshotMetadata {
     pub encrypted: bool,
 }
 
-/// Mirrors `ClusterEndpoint`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClusterEndpoint {
     #[serde(default)]
@@ -76,7 +73,6 @@ pub struct ClusterEndpoint {
     pub port: i64,
 }
 
-/// Mirrors `Tag`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Tag {
     #[serde(default)]
@@ -85,7 +81,6 @@ pub struct Tag {
     pub value: String,
 }
 
-/// Mirrors `serverlessNamespace`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ServerlessNamespace {
     #[serde(rename = "namespaceName")]
@@ -95,7 +90,6 @@ pub struct ServerlessNamespace {
     pub status: String,
 }
 
-/// Mirrors `serverlessWorkgroup`.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ServerlessWorkgroup {
     #[serde(rename = "workgroupName")]
@@ -106,12 +100,10 @@ pub struct ServerlessWorkgroup {
     pub endpoint: ClusterEndpoint,
 }
 
-/// Mirrors `defaultClusterIdentifier`.
 pub fn default_cluster_identifier(cluster_identifier: &str) -> String {
     default_str(cluster_identifier, "devcloud")
 }
 
-/// Mirrors `clusterSnapshotFromConfig`.
 pub(crate) fn cluster_snapshot_from_config(config: &SharedConfig) -> ClusterSnapshot {
     ClusterSnapshot {
         cluster_identifier: default_cluster_identifier(&config.cluster_identifier),
@@ -128,7 +120,6 @@ pub(crate) fn cluster_snapshot_from_config(config: &SharedConfig) -> ClusterSnap
     }
 }
 
-/// Mirrors `clusterSnapshotMetadataFromCluster`.
 pub(crate) fn cluster_snapshot_metadata_from_cluster(
     identifier: &str,
     cluster: &ClusterSnapshot,
@@ -152,7 +143,6 @@ pub(crate) fn cluster_snapshot_metadata_from_cluster(
     }
 }
 
-/// Mirrors `clusterSnapshotFromSnapshotMetadata`.
 pub(crate) fn cluster_snapshot_from_snapshot_metadata(
     identifier: &str,
     snapshot: &ClusterSnapshotMetadata,
@@ -179,8 +169,8 @@ pub(crate) fn cluster_snapshot_from_snapshot_metadata(
     }
 }
 
-/// Mirrors `normalizeClusterEndpoints`: rewrite every endpoint to the current
-/// config's SQL addr (host + port, default 15439).
+/// Rewrite every endpoint to the current config's SQL addr (host + port,
+/// default 15439).
 pub(crate) fn normalize_cluster_endpoints(
     clusters: &mut BTreeMap<String, ClusterSnapshot>,
     config: &SharedConfig,
@@ -193,7 +183,6 @@ pub(crate) fn normalize_cluster_endpoints(
     }
 }
 
-/// Mirrors `positiveOrDefault`.
 pub fn positive_or_default(value: i64, fallback: i64) -> i64 {
     if value > 0 {
         value
@@ -202,7 +191,6 @@ pub fn positive_or_default(value: i64, fallback: i64) -> i64 {
     }
 }
 
-/// Mirrors `hostFromAddr` (net.SplitHostPort).
 pub fn host_from_addr(addr: &str) -> String {
     match split_host_port(addr) {
         Some((host, _)) if !host.is_empty() => host,
@@ -210,7 +198,6 @@ pub fn host_from_addr(addr: &str) -> String {
     }
 }
 
-/// Mirrors `portFromAddr`.
 pub fn port_from_addr(addr: &str, fallback: i64) -> i64 {
     let Some((_, port)) = split_host_port(addr) else {
         return fallback;
@@ -221,8 +208,8 @@ pub fn port_from_addr(addr: &str, fallback: i64) -> i64 {
     }
 }
 
-/// Minimal `net.SplitHostPort`: splits on the final `:`; returns None when there
-/// is no port separator (mirroring legacy error path so callers fall back).
+/// Minimal host/port split on the final `:`; returns None when there is no
+/// port separator so callers fall back.
 fn split_host_port(addr: &str) -> Option<(String, String)> {
     let idx = addr.rfind(':')?;
     let host = &addr[..idx];
@@ -232,7 +219,7 @@ fn split_host_port(addr: &str) -> Option<(String, String)> {
     Some((host.to_string(), port.to_string()))
 }
 
-/// Mirrors `mergeTags`: union by key (updates win), sorted by key.
+/// Union by key (updates win), sorted by key.
 pub fn merge_tags(existing: &[Tag], updates: &[Tag]) -> Vec<Tag> {
     let mut by_key: BTreeMap<String, String> = BTreeMap::new();
     for tag in existing {
@@ -247,7 +234,7 @@ pub fn merge_tags(existing: &[Tag], updates: &[Tag]) -> Vec<Tag> {
         .collect()
 }
 
-/// Mirrors `deleteTags`: drop tags whose key is in `keys`, preserving order.
+/// Drop tags whose key is in `keys`, preserving order.
 pub fn delete_tags(existing: &[Tag], keys: &[String]) -> Vec<Tag> {
     let remove: std::collections::HashSet<&str> = keys.iter().map(String::as_str).collect();
     existing

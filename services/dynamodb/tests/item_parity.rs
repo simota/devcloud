@@ -1,5 +1,6 @@
 //! Differential-parity tests for the item operations (PutItem / GetItem /
-//! DeleteItem) against golden oracles captured from the legacy service.
+//! DeleteItem) against recorded fixtures that pin the exact response and state.json
+//! bytes.
 
 use std::collections::BTreeMap;
 

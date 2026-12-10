@@ -1,6 +1,6 @@
 //! Differential-parity tests for DynamoDB Streams (record generation + the
-//! ListStreams / DescribeStream / GetShardIterator / GetRecords operations)
-//! against golden oracles captured from the legacy service.
+//! ListStreams / DescribeStream / GetShardIterator / GetRecords operations) against
+//! recorded fixtures that pin the exact response and state.json bytes.
 
 use std::collections::BTreeMap;
 

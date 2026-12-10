@@ -1,20 +1,18 @@
 //! The S3 persistence model — bucket, object, and multipart metadata structs.
 //!
-//! Field order and `serde` attributes reproduce the legacy `encoding/json` output
-//! byte-for-byte:
+//! Field order and `serde` attributes keep the on-disk JSON byte-for-byte
+//! compatible with existing `.devcloud` data:
 //!
-//!  - Fields are declared in the **same order** as the legacy structs in `types.rs`
-//!    (serde derive preserves declaration order).
-//!  - legacy `omitempty` on a **string / int / bool / map / pointer** is reproduced
-//!    with `skip_serializing_if`. legacy `omitempty` on a **struct** field is a
-//!    no-op (the empty struct still serializes as `{}`), so those fields carry
-//!    no `skip_serializing_if` and always emit.
+//!  - Field declaration order is the serialized key order (serde derive
+//!    preserves declaration order).
+//!  - Empty **string / int / bool / map / optional** fields are omitted via
+//!    `skip_serializing_if`. Empty **struct** fields still serialize as `{}`,
+//!    so those fields carry no `skip_serializing_if` and always emit.
 //!  - Time fields (`createdAt`/`lastModified`/`updatedAt`) serialize as
-//!    RFC3339Nano strings and always emit (legacy `time.Time` ignores `omitempty`).
+//!    RFC3339Nano strings and always emit.
 //!  - `#[serde(default)]` at the container level makes decoding tolerant of
-//!    missing keys, matching `json.Unmarshal`.
-//!  - The legacy structs' `xml.Name` fields are `json:"-"` and are omitted here; the
-//!    XML response layer (a later part) models XML separately.
+//!    missing keys.
+//!  - The XML response layer models XML separately.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -27,7 +25,7 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// The version ID legacy writes for objects in a versioning-suspended bucket.
+/// The version ID written for objects in a versioning-suspended bucket.
 pub const NULL_VERSION_ID: &str = "null";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

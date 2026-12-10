@@ -1,9 +1,9 @@
-//! Mirrors `errorCode` from `internal/services/sqs/responses.rs`: maps an error
-//! message (lowercased substring match) to its AWS error code. The substring
-//! contract is why the error wording across the crate is preserved verbatim.
+//! Maps an error message (lowercased substring match) to its AWS error code. The
+//! substring contract is why the error wording across the crate is preserved
+//! verbatim.
 
-/// Maps a legacy-style error message to its AWS error code via substring match,
-/// in the same priority order as the legacy `errorCode` switch.
+/// Maps an error message to its AWS error code via substring match, in a fixed
+/// priority order (first match wins).
 pub fn error_code(err: &str) -> String {
     let m = err.to_lowercase();
     let code = if m.contains("queue name exists") {

@@ -1,11 +1,9 @@
-//! `resources.json` + `pubsub.json` persistence — byte-compatible with the legacy
-//! service.
+//! `resources.json` + `pubsub.json` persistence, byte-compatible with the files
+//! earlier devcloud versions wrote so existing data still loads.
 //!
-//! Mirrors `resourceFile` / `messageStateFile` in
-//! `internal/services/pubsub/types.rs`. Both are written with
-//! `json.MarshalIndent(v, "", "  ")` (2-space indent, no trailing newline). In
-//! `resourceFile`, `topics` and `subscriptions` are always present (empty array
-//! when unused); everything else is `omitempty`.
+//! Both are written as 2-space indented JSON with no trailing newline. In the
+//! resource file, `topics` and `subscriptions` are always present (empty array
+//! when unused); everything else is omitted when empty.
 
 use std::collections::BTreeMap;
 

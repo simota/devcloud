@@ -1,6 +1,5 @@
 //! DynamoDB Streams: record generation and the shard-iterator codec.
 //!
-//! Mirrors the non-handler logic of `internal/services/dynamodb/streams.rs`.
 //! Records are appended to a table's `stream_records` on each mutating write
 //! when a stream is enabled; the iterator is a base64url-`RawURLEncoding` JSON
 //! blob `{"streamArn","shardId","position"}`. The handlers themselves live on
@@ -11,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::attribute::extract_key;
 use crate::model::{Item, StreamRecord, StreamRecordImage, TableDescription};
 
-/// The opaque shard-iterator payload. JSON field names are lowercase, matching
-/// legacy `streamIterator` (`streamArn`, `shardId`, `position`).
+/// The opaque shard-iterator payload. JSON field names are lowercase
+/// (`streamArn`, `shardId`, `position`) so previously issued iterators decode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamIterator {
     #[serde(rename = "streamArn")]
@@ -23,7 +22,7 @@ pub struct StreamIterator {
     pub position: i64,
 }
 
-/// The event name for a write, mirroring `streamEventName`.
+/// The event name for a write.
 pub fn stream_event_name(existed: bool, delete: bool) -> &'static str {
     if delete {
         "REMOVE"
@@ -35,8 +34,8 @@ pub fn stream_event_name(existed: bool, delete: bool) -> &'static str {
 }
 
 /// Builds the next stream record for a write (or `None` when the stream is
-/// disabled, or for a REMOVE of a non-existent item). Mirrors
-/// `appendStreamRecordLocked` minus the push. `now_unix` supplies
+/// disabled, or for a REMOVE of a non-existent item); the caller appends it.
+/// `now_unix` supplies
 /// `ApproximateCreationDateTime` (injectable for tests).
 pub fn build_stream_record(
     description: &TableDescription,
@@ -97,7 +96,7 @@ pub fn build_stream_record(
         _ => {}
     }
     // SizeBytes = byte length of the image marshaled while SizeBytes is still 0
-    // (legacy computes it before setting the field). Uses legacy-compatible marshaling.
+    // (it is computed before the field is set), using the wire JSON encoding.
     image.size_bytes = crate::wire_json::marshal(&image).len() as i64;
     Some(StreamRecord {
         event_id: format!("{}:{sequence}", description.table_name),
@@ -109,14 +108,14 @@ pub fn build_stream_record(
     })
 }
 
-/// Encodes an iterator to base64url without padding (legacy `RawURLEncoding`).
+/// Encodes an iterator to base64url without padding.
 pub fn encode_iterator(iterator: &StreamIterator) -> String {
     let payload = crate::wire_json::marshal(iterator);
     base64url_encode(&payload)
 }
 
 /// Decodes a base64url-`RawURLEncoding` iterator, rejecting blobs that lack a
-/// stream ARN or shard id (mirroring `decodeStreamIterator`).
+/// stream ARN or shard id.
 pub fn decode_iterator(value: &str) -> Result<StreamIterator, String> {
     let payload = base64url_decode(value).ok_or_else(|| "invalid base64".to_string())?;
     let iterator: StreamIterator = serde_json::from_slice(&payload).map_err(|e| e.to_string())?;

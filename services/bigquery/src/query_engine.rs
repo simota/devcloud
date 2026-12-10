@@ -1,8 +1,5 @@
-//! Query execution over stored table data — port of
-//! `internal/services/bigquery/query_engine.rs`, plus the helpers it leans on
-//! from the job layer: `pageQueryResponse` (job_handlers.rs) and
-//! `normalizeTableReference`/`validateTableReference` (job_load_extract.rs),
-//! which the job handlers (part 3) reuse.
+//! Query execution over stored table data, plus the result paging and
+//! table-reference helpers the job handlers reuse.
 
 use crate::job_submission::{JobError, NewJob};
 use crate::model::{
@@ -70,7 +67,6 @@ pub(crate) enum QuerySubmission {
 }
 
 impl Server {
-    /// legacy `createQueryJob`.
     pub fn create_query_job(
         &self,
         request_project_id: &str,
@@ -203,7 +199,6 @@ impl Server {
         Ok((result, statistics))
     }
 
-    /// legacy `writeQueryDestinationTable`.
     fn write_query_destination_table(
         &self,
         request_project_id: &str,
@@ -354,7 +349,6 @@ impl Server {
             .map_err(|_| QueryFailure::Backend)
     }
 
-    /// legacy `dryRunQuery`.
     pub fn dry_run_query(
         &self,
         request_project_id: &str,
@@ -364,7 +358,6 @@ impl Server {
             .map_err(|err| err.job_error().to_string())
     }
 
-    /// legacy `executeQuery`.
     pub fn execute_query(
         &self,
         request_project_id: &str,
@@ -374,7 +367,6 @@ impl Server {
             .map_err(|err| err.job_error().to_string())
     }
 
-    /// legacy `executeQueryWithDepth`.
     fn execute_query_with_depth(
         &self,
         request_project_id: &str,
@@ -423,7 +415,7 @@ impl Server {
         execute_parsed_query_with_server(self, request_project_id, &schema, &rows, &query, depth)
     }
 
-    /// legacy `querySource`: the table's schema + rows, resolving VIEWs, SQL
+    /// The table's schema + rows, resolving VIEWs, SQL
     /// TVFs, and BigQuery ML table functions (bounded recursion depth of 8).
     fn query_source(
         &self,
@@ -521,7 +513,7 @@ impl Server {
         }
     }
 
-    /// legacy `pageQueryResponse` (job_handlers.rs): slices `rows` to the window
+    /// Slices `rows` to the window
     /// and sets `pageToken` to the next offset when truncated.
     pub fn page_query_response(
         &self,
@@ -565,7 +557,6 @@ fn query_job_error(message: String) -> ErrorProto {
     }
 }
 
-/// legacy `normalizeTableReference` (job_load_extract.rs).
 pub(crate) fn normalize_table_reference(
     mut table_ref: TableReference,
     default_project_id: &str,
@@ -580,7 +571,6 @@ pub(crate) fn normalize_table_reference(
     table_ref
 }
 
-/// legacy `validateTableReference` (job_load_extract.rs).
 pub(crate) fn validate_table_reference(table_ref: &TableReference) -> Result<(), String> {
     validate_resource_id(&table_ref.project_id, "project")?;
     validate_resource_id(&table_ref.dataset_id, "dataset")?;

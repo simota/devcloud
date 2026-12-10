@@ -1,5 +1,5 @@
-//! Differential-parity tests for topic operations against golden oracles
-//! captured from the legacy Pub/Sub REST service.
+//! Differential-parity tests for topic operations against recorded fixtures that
+//! pin the exact REST response and persisted-state bytes.
 
 use devcloud_pubsub::model::{Subscription, Topic};
 use devcloud_pubsub::patch::decode_topic_patch;

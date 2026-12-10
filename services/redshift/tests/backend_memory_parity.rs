@@ -1,4 +1,4 @@
-//! 1:1 port of `internal/services/redshift/backend/memory/memory_test.rs`.
+//! Memory backend tests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

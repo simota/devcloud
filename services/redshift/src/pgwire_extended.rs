@@ -1,11 +1,9 @@
 //! pgwire extended query protocol: Parse/Bind/Describe/Execute/Close/Sync,
 //! prepared statements, and portals.
 //!
-//! Parity: `internal/services/redshift/pgwire_extended.rs`. Handlers take raw
-//! message payloads (exactly as legacy do) so protocol-error behavior — and the
-//! handler-level tests — match byte for byte. Write errors are ignored just
-//! like legacy unchecked `writeMessage` calls; a broken peer surfaces as a read
-//! error in the connection loop.
+//! Handlers take raw message payloads so protocol-error behavior, and the
+//! handler-level tests, match byte for byte. Write errors are ignored; a broken
+//! peer surfaces as a read error in the connection loop.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -25,7 +23,6 @@ use crate::pgwire_codec::{
 };
 use crate::server::Server;
 
-/// Mirrors `extendedQuerySession`.
 pub struct ExtendedQuerySession {
     statements: HashMap<String, ExtendedPreparedStatement>,
     portals: HashMap<String, ExtendedPortal>,
@@ -35,14 +32,12 @@ pub struct ExtendedQuerySession {
     pub backend_session: Option<Box<dyn SqlSession>>,
 }
 
-/// Mirrors `extendedPreparedStatement`.
 #[derive(Debug, Clone, Default)]
 struct ExtendedPreparedStatement {
     statement: String,
     parameter_oids: Vec<i32>,
 }
 
-/// Mirrors `extendedPortal`.
 #[derive(Debug, Clone, Default)]
 struct ExtendedPortal {
     statement_name: String,
@@ -54,7 +49,6 @@ struct ExtendedPortal {
     next_row: usize,
 }
 
-/// Mirrors `extendedBindParameter`.
 #[derive(Debug, Clone, Default)]
 struct ExtendedBindParameter {
     value: String,
@@ -68,7 +62,6 @@ impl Default for ExtendedQuerySession {
 }
 
 impl ExtendedQuerySession {
-    /// Mirrors `newExtendedQuerySession`.
     pub fn new() -> ExtendedQuerySession {
         ExtendedQuerySession {
             statements: HashMap::new(),
@@ -78,7 +71,6 @@ impl ExtendedQuerySession {
         }
     }
 
-    /// Mirrors `handleParse`.
     pub fn handle_parse(&mut self, w: &mut impl Write, payload: &[u8]) {
         let mut reader = PayloadReader::new(payload);
         let Some(name) = reader.cstring() else {
@@ -115,7 +107,6 @@ impl ExtendedQuerySession {
         let _ = write_message(w, b'1', &[]);
     }
 
-    /// Mirrors `handleBind`.
     pub fn handle_bind(&mut self, w: &mut impl Write, payload: &[u8]) {
         let mut reader = PayloadReader::new(payload);
         let Some(portal_name) = reader.cstring() else {
@@ -248,7 +239,6 @@ impl ExtendedQuerySession {
         let _ = write_message(w, b'2', &[]);
     }
 
-    /// Mirrors `handleDescribe`.
     pub fn handle_describe(&mut self, server: &Server, w: &mut impl Write, payload: &[u8]) {
         let Some((target_type, name)) = parse_describe_or_close_payload(payload) else {
             self.protocol_error(w);
@@ -296,7 +286,6 @@ impl ExtendedQuerySession {
         let _ = write_row_description_with_formats(w, &fields, &formats);
     }
 
-    /// Mirrors `handleExecute`.
     pub fn handle_execute(&mut self, server: &Server, w: &mut impl Write, payload: &[u8]) {
         let mut reader = PayloadReader::new(payload);
         let Some(portal_name) = reader.cstring() else {
@@ -316,7 +305,7 @@ impl ExtendedQuerySession {
             let _ = write_error_response(w, "26000", "portal does not exist");
             return;
         };
-        // Like legacy zero-value map read: a closed statement yields "".
+        // A closed statement yields "".
         let prepared_statement = self
             .statements
             .get(&portal.statement_name)
@@ -381,7 +370,6 @@ impl ExtendedQuerySession {
         let _ = write_command_complete(w, &tag);
     }
 
-    /// Mirrors `handleClose`.
     pub fn handle_close(&mut self, w: &mut impl Write, payload: &[u8]) {
         let Some((target_type, name)) = parse_describe_or_close_payload(payload) else {
             self.protocol_error(w);
@@ -399,13 +387,11 @@ impl ExtendedQuerySession {
         let _ = write_message(w, b'3', &[]);
     }
 
-    /// Mirrors `handleSync` (clears the failed flag; ReadyForQuery is written
-    /// by the connection loop).
+    /// Clears the failed flag; ReadyForQuery is written by the connection loop.
     pub fn handle_sync(&mut self) {
         self.failed = false;
     }
 
-    /// Mirrors `statementForTarget`.
     fn statement_for_target(&self, target_type: u8, name: &str) -> Option<String> {
         match target_type {
             b'S' => self
@@ -421,7 +407,6 @@ impl ExtendedQuerySession {
         }
     }
 
-    /// Mirrors `protocolError`.
     fn protocol_error(&mut self, w: &mut impl Write) {
         self.failed = true;
         let _ = write_error_response(w, "08P01", "invalid PostgreSQL extended query message");
@@ -473,8 +458,8 @@ fn encode_rows(
         .collect()
 }
 
-/// Mirrors `applyExtendedBindParameters`: substitutes `$N` placeholders
-/// (outside single-quoted strings) with SQL literals.
+/// Substitutes `$N` placeholders (outside single-quoted strings) with SQL
+/// literals.
 fn apply_extended_bind_parameters(
     statement: &str,
     parameters: &[ExtendedBindParameter],
@@ -525,7 +510,6 @@ fn apply_extended_bind_parameters(
     Ok(String::from_utf8_lossy(&builder).into_owned())
 }
 
-/// Mirrors `sqlLiteralForExtendedBind`.
 fn sql_literal_for_extended_bind(parameter: &ExtendedBindParameter) -> String {
     if parameter.null {
         return "NULL".to_string();
@@ -534,8 +518,8 @@ fn sql_literal_for_extended_bind(parameter: &ExtendedBindParameter) -> String {
 }
 
 impl Server {
-    /// Mirrors `describeExtendedQuery`: SELECT statements are dry-run through
-    /// the engine to obtain a row description (rows discarded).
+    /// SELECT statements are dry-run through the engine to obtain a row
+    /// description (rows discarded).
     pub(crate) fn describe_extended_query(
         &self,
         session: &mut Option<Box<dyn SqlSession>>,

@@ -2,7 +2,7 @@
 name = "devcloud-dynamodb"
 version = "0.1.0"
 edition = "2021"
-description = "Rust reimplementation of the devcloud DynamoDB service — strangler-fig increment #4 of the legacy-to-Rust transmute (foundation: legacy-compatible JSON + attribute-value model + persistence)."
+description = "devcloud DynamoDB-compatible service"
 
 [lib]
 name = "devcloud_dynamodb"
@@ -14,8 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-# serde_json's default Map is a BTreeMap (sorted keys), matching legacy sorted-key
-# map marshaling. Do NOT enable preserve_order.
+# Stored and returned JSON relies on serde_json's sorted-key Map: do NOT enable preserve_order.
 serde_json = "1"
 base64 = "0.22"
 ciborium = "0.2.2"

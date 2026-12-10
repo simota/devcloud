@@ -17,7 +17,7 @@ pub const STREAMING_SIGNED_TRAILER: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD-T
 pub const STREAMING_UNSIGNED_TRAILER: &str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER";
 
 /// A signature verification failure, carrying the AWS error name and HTTP
-/// status the legacy server would return.
+/// status to return.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureError {
     pub name: &'static str,
@@ -58,7 +58,6 @@ fn default_str<'a>(value: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-/// Mirrors `Server.verifySignature`.
 pub fn verify_signature(req: &SignedRequest, creds: &Credentials) -> Result<(), SignatureError> {
     if creds.auth_mode.is_empty() || creds.auth_mode.eq_ignore_ascii_case("relaxed") {
         return Ok(());

@@ -1,8 +1,6 @@
 //! Read-only introspection API (`/_introspect/...`).
 //!
-//! A faithful port of `internal/services/dynamodb/introspect.rs` plus the
-//! dashboard snapshot helpers in `internal/services/dynamodb/dashboard.rs`. The
-//! single-binary dashboard's DynamoDB browse forwards metadata reads here; the
+//! The single-binary dashboard's DynamoDB browse forwards metadata reads here; the
 //! provider API itself (AWS JSON 1.0, dispatched by `X-Amz-Target`) is untouched.
 //!
 //! CONVENTION (reused verbatim across every service):
@@ -11,14 +9,13 @@
 //!     dispatch.
 //!   - Methods are GET-only and read-only. No mutation endpoints here.
 //!   - Each response body is the exact JSON encoding of the same snapshot shapes
-//!     the legacy dashboard serializes in-process.
+//!     the dashboard has always consumed.
 //!   - A missing resource returns 404; an unsupported method returns 405.
 //!
-//! JSON byte-compatibility: the top-level wrapper objects legacy builds as
-//! `map[string]any` come out with sorted keys, so the wrapper structs below
-//! declare their fields in sorted-key order; inner typed values keep their own
-//! declaration order. Bodies are encoded through [`wire_json::to_vec`] (compact,
-//! HTML-escaped, trailing newline) exactly like `writeJSON`.
+//! JSON byte-compatibility: the top-level wrapper objects are sorted-key maps on
+//! the wire, so the wrapper structs below declare their fields in sorted-key
+//! order; inner typed values keep their own declaration order. Bodies are encoded
+//! through [`wire_json::to_vec`] (compact, HTML-escaped, trailing newline).
 
 use serde::Serialize;
 
@@ -37,10 +34,9 @@ pub fn is_introspect_path(path: &str) -> bool {
     path.starts_with(INTROSPECT_PREFIX)
 }
 
-// --- snapshot shapes (mirror DashboardSnapshot / DashboardTableSnapshot) -----
+// --- snapshot shapes -----------------------------------------------------------
 
-/// Mirrors legacy `DashboardSnapshot` (struct field order: running, status, region,
-/// tables).
+/// Dashboard snapshot (field order: running, status, region, tables).
 #[derive(Debug, Serialize)]
 struct DashboardSnapshot {
     running: bool,
@@ -49,9 +45,9 @@ struct DashboardSnapshot {
     tables: Vec<DashboardTableSnapshot>,
 }
 
-/// Mirrors legacy `DashboardTableSnapshot`. Field declaration order and the
-/// `omitempty` predicates match the legacy struct; `timeToLiveDescription` always
-/// serializes (non-pointer in legacy).
+/// Per-table dashboard snapshot. Field declaration order and the omit-when-empty
+/// predicates are part of the wire format; `timeToLiveDescription` always
+/// serializes.
 #[derive(Debug, Serialize)]
 struct DashboardTableSnapshot {
     #[serde(rename = "tableName")]
@@ -85,19 +81,18 @@ struct DashboardTableSnapshot {
     time_to_live_description: TimeToLiveDescription,
 }
 
-/// Mirrors legacy `DashboardItemSnapshot` (struct field order: key, item). The key
-/// and item maps are sorted-key objects (legacy `map[string]any`), so `Item`
-/// (a `BTreeMap`) reproduces them.
+/// Dashboard item snapshot (field order: key, item). The key and item maps are
+/// sorted-key objects, so `Item` (a `BTreeMap`) reproduces them.
 #[derive(Debug, Serialize)]
 struct DashboardItemSnapshot {
     key: crate::model::Item,
     item: crate::model::Item,
 }
 
-// --- top-level wrappers (legacy `map[string]any`, sorted keys) -------------------
+// --- top-level wrappers (sorted keys) -------------------------------------------
 //
 // Each wrapper declares its fields in sorted-key order so direct serde
-// serialization matches legacy map-key sorting at the top level.
+// serialization produces sorted keys at the top level.
 
 /// `{"items": [...], "tableName": "..."}`.
 #[derive(Debug, Serialize)]
@@ -129,8 +124,8 @@ struct TtlResponse {
 
 /// `{"latestStreamArn": "...", "latestStreamLabel": "...", "streamEnabled": bool, "streamSpecification": {...}|null, "tableName": "..."}`.
 ///
-/// Unlike the snapshot struct, the stream-arn/label fields are placed into a legacy
-/// `map[string]any` and therefore always serialize (no omitempty), and
+/// Unlike the snapshot struct, the stream-arn/label fields always serialize
+/// (even when empty), and
 /// `streamSpecification` serializes as `null` when absent.
 #[derive(Debug, Serialize)]
 struct StreamsResponse {
@@ -148,7 +143,7 @@ struct StreamsResponse {
 
 impl Server {
     /// Serves the read-only introspection endpoints. GET-only; non-GET → 405,
-    /// unknown subpath → 404. Mirrors `handleIntrospect`.
+    /// unknown subpath → 404.
     pub fn handle_introspect(&self, method: &str, path: &str, query: &str) -> Outcome {
         if method != "GET" {
             return introspect_error(
@@ -224,8 +219,7 @@ impl Server {
     }
 
     /// Serves `/_introspect/tables/{name}/items`, parsing the optional `limit`
-    /// query parameter (positive integer; default 100). Mirrors the `items`
-    /// branch of `handleIntrospect`.
+    /// query parameter (positive integer; default 100).
     fn introspect_items(&self, name: &str, query: &str) -> Outcome {
         let mut limit: i64 = 100;
         if let Some(raw) = query_param(query, "limit") {
@@ -249,10 +243,8 @@ impl Server {
         })
     }
 
-    /// Mirrors legacy `Server.Snapshot()`.
     fn dashboard_snapshot(&self) -> DashboardSnapshot {
-        // `tables` is a BTreeMap, so iteration is already name-sorted, matching
-        // legacy explicit sort.Slice on TableName.
+        // `tables` is a BTreeMap, so iteration is already sorted by table name.
         let tables = self
             .tables
             .values()
@@ -262,22 +254,21 @@ impl Server {
             running: true,
             status: "running".to_string(),
             // `sigv4_region()` returns the defaulted region (us-east-1 when
-            // unset), matching legacy `defaultString(s.config.Region, "us-east-1")`.
+            // unset).
             region: self.sigv4_region().to_string(),
             tables,
         }
     }
 
-    /// Mirrors legacy `Server.TableSnapshot(name)`.
     fn table_snapshot(&self, name: &str) -> Option<DashboardTableSnapshot> {
         self.tables
             .get(name)
             .map(|state| table_snapshot_from(&state.description))
     }
 
-    /// Mirrors legacy `Server.TableItems(name, limit)`: sorted by the internal item
-    /// key, capped at `min(limit, 100)`, returning `{key, item}` pairs. Items
-    /// whose primary key cannot be extracted are skipped.
+    /// Table items sorted by the internal item key, capped at `min(limit, 100)`,
+    /// returning `{key, item}` pairs. Items whose primary key cannot be extracted
+    /// are skipped.
     fn table_items(&self, name: &str, mut limit: i64) -> Option<Vec<DashboardItemSnapshot>> {
         let state = self.tables.get(name)?;
         if limit <= 0 || limit > 100 {
@@ -285,7 +276,7 @@ impl Server {
         }
         let mut items = Vec::new();
         // `items` is a BTreeMap keyed by the internal item-key string, so
-        // iteration matches legacy sortedItems ordering.
+        // iteration is already sorted by item key.
         for value in state.items.values() {
             if items.len() as i64 == limit {
                 break;
@@ -302,8 +293,8 @@ impl Server {
     }
 }
 
-/// Builds a `DashboardTableSnapshot` from a table description, mirroring the
-/// field copying in legacy `Snapshot()`/`TableSnapshot()` (including `ttlDescription`).
+/// Builds a `DashboardTableSnapshot` from a table description (including the TTL
+/// description).
 fn table_snapshot_from(description: &crate::model::TableDescription) -> DashboardTableSnapshot {
     DashboardTableSnapshot {
         table_name: description.table_name.clone(),
@@ -319,8 +310,8 @@ fn table_snapshot_from(description: &crate::model::TableDescription) -> Dashboar
     }
 }
 
-/// Mirrors legacy `ttlDescription`: a disabled description when the table carries
-/// none, otherwise a clone of the stored one.
+/// A disabled TTL description when the table carries none, otherwise a clone of
+/// the stored one.
 fn ttl_description(description: &crate::model::TableDescription) -> TimeToLiveDescription {
     match &description.time_to_live_description {
         None => TimeToLiveDescription {
@@ -331,7 +322,7 @@ fn ttl_description(description: &crate::model::TableDescription) -> TimeToLiveDe
     }
 }
 
-/// Encodes a successful introspection body through the legacy-compatible encoder.
+/// Encodes a successful introspection body through the wire JSON encoder.
 fn ok_body<T: Serialize>(value: T) -> Outcome {
     Outcome {
         status: 200,
@@ -340,9 +331,9 @@ fn ok_body<T: Serialize>(value: T) -> Outcome {
     }
 }
 
-/// Builds an introspection error outcome with the given status (legacy
-/// `writeError` allows any status; `Outcome::error` hard-codes the ApiError
-/// default, so build it explicitly here to preserve 404/405/400).
+/// Builds an introspection error outcome with the given status
+/// (`Outcome::error` hard-codes the ApiError default, so build it explicitly here
+/// to preserve 404/405/400).
 fn introspect_error(status: u16, name: &str, message: &str) -> Outcome {
     let err = ApiError::new(status, name, message);
     Outcome {
@@ -352,7 +343,7 @@ fn introspect_error(status: u16, name: &str, message: &str) -> Outcome {
     }
 }
 
-/// The 404 returned when a named table is absent (matches `handleIntrospect`).
+/// The 404 returned when a named table is absent.
 fn not_found_table() -> Outcome {
     introspect_error(404, "ResourceNotFoundException", "table does not exist")
 }
@@ -426,7 +417,7 @@ mod tests {
 
     #[test]
     fn missing_table_items_is_404_before_limit_parse() {
-        // Mirrors handleIntrospect: the table 404 check precedes limit parsing,
+        // The table 404 check precedes limit parsing,
         // so a bad limit on a missing table still returns 404.
         let server = region_server();
         let out = server.handle_introspect("GET", "/_introspect/tables/missing/items", "limit=0");

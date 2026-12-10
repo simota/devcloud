@@ -1,9 +1,10 @@
-//! Minimal RFC 3339 (UTC) formatting for timestamps, matching the wire form of
-//! legacy `time.Time` JSON marshaling — without pulling in a date crate.
+//! Minimal RFC 3339 (UTC) formatting for timestamps — without pulling in a date
+//! crate.
 //!
-//! legacy marshals `time.Time` as RFC 3339 with fractional seconds only when
-//! nonzero and with trailing zeros trimmed (`time.RFC3339Nano`), suffixed `Z`
-//! for UTC. This module reproduces that for the current instant; the store
+//! The wire and on-disk form is RFC 3339 with fractional seconds only when
+//! nonzero and with trailing zeros trimmed, suffixed `Z` for UTC; existing
+//! stored messages and clients depend on it. This module produces that for the
+//! current instant; the store
 //! never performs date arithmetic, only formats "now".
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -36,7 +37,7 @@ pub fn rfc3339_from_unix(secs: i64, nanos: u32) -> String {
         year, month, day, hour, minute, second
     );
     if nanos > 0 {
-        // Trailing-zero-trimmed fractional seconds, mirroring RFC3339Nano.
+        // Trailing-zero-trimmed fractional seconds.
         let frac = format!("{:09}", nanos);
         let trimmed = frac.trim_end_matches('0');
         out.push('.');
@@ -201,7 +202,7 @@ mod tests {
 
     #[test]
     fn formats_known_instants() {
-        // 2026-04-30T10:00:00Z — matches the legacy golden oracle.
+        // 2026-04-30T10:00:00Z
         let secs = 1_777_543_200; // date -u -d 2026-04-30T10:00:00Z +%s
         assert_eq!(rfc3339_from_unix(secs, 0), "2026-04-30T10:00:00Z");
         // Epoch.

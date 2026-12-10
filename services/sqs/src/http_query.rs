@@ -1,12 +1,11 @@
-//! Query-protocol (legacy form-encoded → XML) HTTP dispatch for SQS, mirroring
-//! the Query paths of `routes.rs` + the per-operation handlers + `responses.rs`.
+//! Query-protocol (legacy form-encoded → XML) HTTP dispatch for SQS.
 //!
 //! `dispatch_query(method, path, raw_query, form_body)` is the directly-testable
-//! core: it takes the HTTP method, the request path, the URL query string, and
-//! (for POST) the `application/x-www-form-urlencoded` body, and returns the HTTP
-//! status + the rendered XML — exactly what `writeQueryXML` / `writeQueryError`
-//! would emit. It calls the same business methods on `Server` that the JSON path
-//! uses; only input parsing (flat form keys) and output rendering (XML) differ.
+//! core: it takes the HTTP method, the request path, the URL query string, and (for
+//! POST) the `application/x-www-form-urlencoded` body, and returns the HTTP status
+//! and the rendered XML. It calls the same business methods on `Server` that the
+//! JSON path uses; only input parsing (flat form keys) and output rendering (XML)
+//! differ.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +23,7 @@ const REQUEST_ID: &str = "devcloud-sqs";
 pub const SQS_API_VERSION: &str = "2012-11-05";
 
 /// A rendered Query outcome: HTTP status + the XML body (header + document, no
-/// trailing newline, matching legacy `writeQueryXML`).
+/// trailing newline).
 pub struct QueryOutcome {
     pub status: u16,
     pub body: String,
@@ -35,7 +34,7 @@ impl QueryOutcome {
         QueryOutcome { status, body }
     }
 
-    /// Builds the `<ErrorResponse>` envelope, matching legacy `writeQueryError`.
+    /// Builds the `<ErrorResponse>` envelope.
     /// `Type` is always `Sender`, `RequestId` is the fixed devcloud id.
     pub fn error(status: u16, code: &str, message: &str) -> Self {
         let mut x = Xml::new();
@@ -52,12 +51,11 @@ impl QueryOutcome {
 }
 
 impl Server {
-    /// Dispatch a Query-protocol request. Mirrors the gating + dispatch flow of
-    /// `routes.rs` `handle` + `detectOperation` for the non-JSON path:
-    /// path validation, `Version` validation, action dispatch.
+    /// Dispatch a Query-protocol request: path validation, `Version` validation,
+    /// action dispatch.
     ///
     /// - `method`: "GET" or "POST".
-    /// - `path`: request URL path (used to infer the queue URL like legacy does).
+    /// - `path`: request URL path (used to infer the queue URL).
     /// - `raw_query`: the URL query string (without the leading `?`).
     /// - `form_body`: the POST body for `application/x-www-form-urlencoded`
     ///   requests (empty for GET).
@@ -69,15 +67,15 @@ impl Server {
         form_body: &str,
     ) -> QueryOutcome {
         let path = if path.is_empty() { "/" } else { path };
-        // Path gate, mirroring routes.rs: a non-root path must carry an account
-        // segment so `queueNameFromURL` resolves a name.
+        // Path gate: a non-root path must carry an account segment so a queue
+        // name resolves.
         if !is_root_path(path) && queue_name_from_path(path).is_empty() {
             return QueryOutcome::error(404, "InvalidAddress", "SQS endpoint path is invalid");
         }
 
         let form = merged_form(method, raw_query, form_body);
 
-        // Version validation, mirroring validateQueryAPIVersion. GET reads the
+        // Version validation. GET reads the
         // query; POST reads the merged form. Both resolve via the merged map.
         if let Err((code, message)) = validate_query_api_version(form.get("Version")) {
             return QueryOutcome::error(400, code, &message);
@@ -516,9 +514,8 @@ impl Server {
     }
 }
 
-/// Maps a logic error to its AWS code (via the responses.rs substring rules) at
-/// HTTP 400, rendered as an XML error envelope — mirrors the per-operation
-/// `writeProtocolError(errorCode(err), …)` on the Query path. `pub(crate)`:
+/// Maps a logic error to its AWS code (via the `errors::error_code` substring
+/// rules) at HTTP 400, rendered as an XML error envelope. `pub(crate)`:
 /// also used by the async `ReceiveMessage` long-poll dispatcher in `http.rs`,
 /// which bypasses `dispatch_query` to avoid holding the server lock across
 /// the wait (see `Server::receive_messages_once`).
@@ -527,7 +524,7 @@ pub(crate) fn mapped_error(err: &str) -> QueryOutcome {
 }
 
 /// Merges the URL query with the POST form body exactly as `dispatch_query`
-/// does (legacy `ParseForm` semantics): the body is only merged in for POST
+/// does: the body is only merged in for POST
 /// requests.
 fn merged_form(method: &str, raw_query: &str, form_body: &str) -> FormValues {
     let mut form = FormValues::parse(raw_query);
@@ -604,15 +601,14 @@ pub(crate) fn receive_message_success(messages: &[ReceivedMessage]) -> QueryOutc
     QueryOutcome::xml(200, x.finish())
 }
 
-/// Carries the parsed form + request path through the per-operation handlers,
-/// mirroring how legacy threads `*http.Request` + `protocol` into each handler.
+/// Carries the parsed form + request path through the per-operation handlers.
 struct QueryCtx<'a> {
     path: &'a str,
     form: &'a FormValues,
 }
 
 impl QueryCtx<'_> {
-    /// Mirrors `requestQueueURL`: prefer an explicit `QueueUrl` form field,
+    /// Prefer an explicit `QueueUrl` form field,
     /// otherwise infer from the request path (requires an account segment).
     fn queue_url(&self) -> String {
         let explicit = self.form.get("QueueUrl");
@@ -626,11 +622,11 @@ impl QueryCtx<'_> {
     }
 }
 
-// --- XML rendering helpers (matching legacy encoding/xml byte output) ---
+// --- XML rendering helpers (byte output clients and tests depend on) ---
 
-/// Hand-rolled XML document writer matching legacy `encoding/xml`'s element output:
-/// no whitespace between tags, `<X></X>` for empty elements, and the same
-/// character escaping (`<`,`>`,`&`,`"`,`'`,`\t`,`\n`,`\r`).
+/// Hand-rolled XML document writer with a fixed byte output: no whitespace between
+/// tags, `<X></X>` for empty elements, and this character escaping
+/// (`<`,`>`,`&`,`"`,`'`,`\t`,`\n`,`\r`).
 struct Xml {
     buf: String,
 }
@@ -675,8 +671,8 @@ impl Xml {
     }
 }
 
-/// Escapes text content exactly as legacy `encoding/xml.EscapeText` does for the
-/// characters it special-cases (the rest pass through as UTF-8).
+/// Escapes text content for the special-cased characters listed on [`Xml`] (the
+/// rest pass through as UTF-8).
 fn escape_xml_into(out: &mut String, value: &str) {
     for ch in value.chars() {
         match ch {
@@ -701,7 +697,7 @@ fn response_open(root: &str) -> Xml {
 }
 
 /// Appends `<ResponseMetadata><RequestId>…</RequestId></ResponseMetadata>` and
-/// closes the response root, mirroring the trailing `responseMetadataXML`.
+/// closes the response root.
 fn response_close(x: &mut Xml, root: &str) {
     x.open("ResponseMetadata");
     x.leaf("RequestId", REQUEST_ID);
@@ -720,8 +716,7 @@ fn single_result(root: &str, result: &str, field: &str, value: &str) -> QueryOut
     QueryOutcome::xml(200, x.finish())
 }
 
-/// Renders an empty success body (`<OpResponse><ResponseMetadata>…`), mirroring
-/// `writeEmptySuccess` for the Query protocol.
+/// Renders an empty success body (`<OpResponse><ResponseMetadata>…`).
 fn empty_success(operation: &str) -> QueryOutcome {
     let root = format!("{operation}Response");
     let mut x = response_open(&root);
@@ -766,8 +761,8 @@ fn write_move_task(x: &mut Xml, task: &MoveTaskState) {
     x.close("Result");
 }
 
-/// Renders a `<Message>` element, mirroring `receivedMessageXML` field order +
-/// omitempty rules.
+/// Renders a `<Message>` element; field order and the omit-when-empty rules are
+/// part of the wire format.
 fn write_received_message(x: &mut Xml, m: &ReceivedMessage) {
     x.open("Message");
     x.leaf("MessageId", &m.message_id);
@@ -798,8 +793,8 @@ fn write_received_message(x: &mut Xml, m: &ReceivedMessage) {
     x.close("Message");
 }
 
-/// Renders the nested `<Value>` of a message attribute, mirroring
-/// `messageAttributeValueXML` (DataType always; String/Binary omitempty).
+/// Renders the nested `<Value>` of a message attribute (DataType always;
+/// String/Binary omitted when empty).
 fn write_message_attribute_value(x: &mut Xml, value: &MessageAttributeValue) {
     x.open("Value");
     x.leaf("DataType", &value.data_type);
@@ -812,19 +807,19 @@ fn write_message_attribute_value(x: &mut Xml, value: &MessageAttributeValue) {
     x.close("Value");
 }
 
-// --- gating helpers (mirror routes.rs) ---
+// --- gating helpers ---
 
 fn is_root_path(path: &str) -> bool {
     path.is_empty() || path == "/"
 }
 
-/// Mirrors `queueNameFromURL` applied to a bare request path (no scheme): the
+/// Queue name from a bare request path (no scheme): the
 /// last path segment when there are at least two segments.
 fn queue_name_from_path(path: &str) -> String {
     crate::server::queue_name_from_url(path)
 }
 
-/// Mirrors `validateQueryAPIVersion`: returns the error `(code, message)` for a
+/// Returns the error `(code, message)` for a
 /// missing or unsupported `Version`.
 fn validate_query_api_version(version: &str) -> Result<(), (&'static str, String)> {
     if version.is_empty() {
@@ -842,11 +837,10 @@ fn validate_query_api_version(version: &str) -> Result<(), (&'static str, String
     Ok(())
 }
 
-// --- flat form parsing (mirror request_parsing.rs) ---
+// --- flat form parsing ---
 
-/// A parsed form, mirroring legacy `url.Values` (multimap with first-value
-/// semantics for `.Get`). Keys preserve insertion of all values for the
-/// list-collection cases (`queryListValues`).
+/// A parsed form (multimap with first-value semantics for `get`). Keys preserve
+/// insertion of all values for the list-collection cases (`list_values`).
 struct FormValues {
     map: BTreeMap<String, Vec<String>>,
 }
@@ -869,15 +863,15 @@ impl FormValues {
         FormValues { map }
     }
 
-    /// Merges another form's values (legacy ParseForm appends body values to the
-    /// query values under the same key).
+    /// Merges another form's values (body values are appended to the query values
+    /// under the same key).
     fn extend(&mut self, other: FormValues) {
         for (k, mut values) in other.map {
             self.map.entry(k).or_default().append(&mut values);
         }
     }
 
-    /// First value for `key`, or `""` (mirrors `url.Values.Get`).
+    /// First value for `key`, or `""`.
     fn get(&self, key: &str) -> &str {
         self.map
             .get(key)
@@ -894,8 +888,8 @@ impl FormValues {
         raw.parse().unwrap_or(fallback)
     }
 
-    /// Optional integer (mirrors `optionalFormInt`): absent/empty → None,
-    /// unparseable → Some(0) (legacy `formInt` fallback after the presence check).
+    /// Optional integer: absent/empty → None,
+    /// unparseable → Some(0).
     fn optional_int(&self, key: &str) -> Option<i64> {
         if self.get(key).is_empty() {
             None
@@ -904,7 +898,7 @@ impl FormValues {
         }
     }
 
-    /// Mirrors `queryAttributes`: `Attribute.<Name>` flat keys (no further dot)
+    /// `Attribute.<Name>` flat keys (no further dot)
     /// plus indexed `Attribute.<i>.Name`/`.Value` pairs.
     fn attributes(&self) -> BTreeMap<String, String> {
         let mut attrs = BTreeMap::new();
@@ -928,7 +922,7 @@ impl FormValues {
         attrs
     }
 
-    /// Mirrors `queryTags`: indexed `Tag.<i>.Key`/`.Value` pairs.
+    /// Indexed `Tag.<i>.Key`/`.Value` pairs.
     fn tags(&self) -> BTreeMap<String, String> {
         let mut tags = BTreeMap::new();
         let mut i = 1;
@@ -944,7 +938,7 @@ impl FormValues {
         tags
     }
 
-    /// Mirrors `queryListValues`: bare repeated `prefix`, then indexed
+    /// Bare repeated `prefix`, then indexed
     /// `prefix.<i>`, then `prefix.member.<i>` — empty values are skipped.
     fn list_values(&self, prefix: &str) -> Vec<String> {
         let mut result = Vec::new();
@@ -976,7 +970,7 @@ impl FormValues {
         result
     }
 
-    /// Mirrors `queryMessageAttributesWithPrefix`: indexed
+    /// Indexed
     /// `prefix.<i>.Name` + `.Value.DataType`/`.StringValue`/`.BinaryValue`.
     fn message_attributes(&self, prefix: &str) -> BTreeMap<String, MessageAttributeValue> {
         let mut attrs = BTreeMap::new();
@@ -1004,8 +998,7 @@ impl FormValues {
 }
 
 /// URL-decodes a form component: `+` → space, `%XX` → byte, invalid `%`
-/// escapes pass through literally (lenient, matching no observable legacy test that
-/// exercises malformed escapes).
+/// escapes pass through literally (lenient).
 fn form_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());

@@ -1,17 +1,13 @@
-//! Mirrors `internal/services/mail/parser.rs`.
-//!
-//! legacy uses `net/mail` + `mime` + `mime/multipart`. We hand-roll the minimal
-//! equivalents so behavior matches byte-for-byte for the cases the service
-//! relies on:
+//! Hand-rolled minimal MIME parsing. Results are pinned byte-for-byte (see
+//! `tests/parser_test.rs`) for the cases the service relies on:
 //!   * RFC 5322 header parsing with continuation folding; a non-continuation
-//!     line without a colon is a parse error (mirrors `mail.ReadMessage`).
-//!   * Canonical MIME header keys (mirrors `textproto.CanonicalMIMEHeaderKey`).
-//!   * `mime.ParseMediaType` for `Content-Type`.
+//!     line without a colon is a parse error.
+//!   * Canonical MIME header keys.
+//!   * Media-type parsing for `Content-Type`.
 //!   * `multipart` body walking for `multipart/*`.
 
 use crate::model::{Envelope, Message};
 
-/// Mirrors `mail.ParseMessage(raw, envelope)`.
 pub fn parse_message(raw: &[u8], envelope: &Envelope) -> Message {
     let mut msg = Message {
         from: envelope.from.clone(),
@@ -106,7 +102,7 @@ fn parse_headers(raw: &[u8]) -> Result<(Headers, &[u8]), String> {
     }
 }
 
-/// First value for a canonical header key (mirrors `Header.Get`).
+/// First value for a canonical header key.
 fn header_get(headers: &Headers, key: &str) -> String {
     let canonical = canonical_mime_header_key(key);
     headers
@@ -116,7 +112,7 @@ fn header_get(headers: &Headers, key: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Mirrors `textproto.CanonicalMIMEHeaderKey`: upper-case the first letter and
+/// Upper-cases the first letter and
 /// any letter following '-', lower-case the rest.
 fn canonical_mime_header_key(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -151,8 +147,7 @@ fn fill_message_body(msg: &mut Message, content_type: &str, body: &[u8]) {
         }
         return;
     }
-    // Unparseable Content-Type → default to text body (mirrors legacy err==nil gate
-    // falling through to the plain read with empty mediaType).
+    // Unparseable Content-Type → default to text body.
     msg.text_body = String::from_utf8_lossy(body).to_string();
 }
 
@@ -261,7 +256,7 @@ fn split_lines(data: &[u8]) -> Vec<&[u8]> {
     lines
 }
 
-/// Mirrors `mime.ParseMediaType` for the subset we use: returns the lower-cased
+/// Media-type parsing for the subset we use: returns the lower-cased
 /// media type and its parameters, or `None` when the type is empty/invalid.
 fn parse_media_type(value: &str) -> Option<(String, Vec<(String, String)>)> {
     let value = value.trim();
@@ -289,8 +284,7 @@ fn parse_media_type(value: &str) -> Option<(String, Vec<(String, String)>)> {
 }
 
 /// Splits on `;` that are not inside a double-quoted string, so a quoted
-/// parameter such as `boundary="a;b"` survives as a single segment (mirrors
-/// `mime.ParseMediaType`, which is quote-aware).
+/// parameter such as `boundary="a;b"` survives as a single segment.
 fn split_semicolons(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

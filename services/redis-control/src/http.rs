@@ -1,7 +1,6 @@
-//! HTTP control/introspection surface — port of
-//! `internal/services/redis/http.rs`.
+//! HTTP control/introspection surface.
 //!
-//! Routes (intercepted before anything else, exactly as legacy ServeHTTP):
+//! Routes (intercepted before anything else):
 //!   GET    /_introspect/status                          -> Server.status
 //!   GET    /_introspect/keys?cursor=&match=&count=      -> Server.keys
 //!   GET    /_introspect/keys/{key}                      -> Server.key_detail
@@ -11,14 +10,14 @@
 //!   POST   /_control/keys/{key}/expire {ttlSeconds}     -> Server.expire_key
 //!   POST   /_control/exec             {command,args}    -> Server.exec
 //!
-//! Conventions reproduced from legacy:
+//! Conventions:
 //!   - `/_introspect/` is GET-only; non-GET → 405.
 //!   - `/_control/` is POST/DELETE; GET on a control path → 405.
 //!   - Unknown path / missing resource → 404; unsupported method → 405.
-//!   - `verifyHTTP` runs before dispatch: no-op in relaxed mode, HTTP Basic
+//!   - `verify_http` runs before dispatch: no-op in relaxed mode, HTTP Basic
 //!     password check (constant-time) in strict mode.
-//!   - JSON response bodies match http.rs byte-for-byte in shape (the dashboard
-//!     forwarding + redis page depend on them).
+//!   - JSON response body shapes are fixed (the dashboard forwarding + redis
+//!     page depend on them).
 //!   - `audit_mutation` logs command + key ONLY — never values, args beyond the
 //!     key, the password, or the Authorization header.
 //!
@@ -42,8 +41,8 @@ const CONTROL_PREFIX: &str = "/_control/";
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
-/// Auth configuration for the listener, mirroring legacy `HTTPConfig`
-/// (`AuthMode`/`Password`); the listen addr lives on [`crate::Config`].
+/// Auth configuration for the listener (auth mode and password); the listen addr
+/// lives on [`crate::Config`].
 #[derive(Debug, Clone)]
 pub struct HttpAuth {
     pub auth_mode: String,
@@ -70,7 +69,7 @@ struct Request {
     /// The unescaped path component.
     path: String,
     /// The raw (still percent-encoded) path, used for key extraction so encoded
-    /// separators survive, mirroring legacy `r.URL.EscapedPath()`.
+    /// separators survive.
     raw_path: String,
     query: HashMap<String, String>,
     headers: HashMap<String, String>,
@@ -106,7 +105,7 @@ impl Response {
         }
     }
 
-    /// Mirrors legacy `http.Error`: plain text + trailing newline.
+    /// Plain text + trailing newline.
     fn text(status: u16, message: &str) -> Response {
         Response {
             status,
@@ -184,7 +183,7 @@ async fn handle_conn(
     write_response(&mut stream, response).await
 }
 
-/// Top-level routing, mirroring `ServeHTTP`: intercept the two prefixes before
+/// Top-level routing: intercept the two prefixes before
 /// anything else, run `verify_http` first, then 404 for everything else.
 async fn dispatch(server: &Server, auth: &HttpAuth, req: &Request) -> Response {
     if !crate::browser_guard::allowed(
@@ -211,7 +210,7 @@ async fn dispatch(server: &Server, auth: &HttpAuth, req: &Request) -> Response {
     }
 }
 
-/// Mirrors `handleIntrospect` (GET-only).
+/// Introspection routes (GET-only).
 async fn handle_introspect(server: &Server, req: &Request) -> Response {
     if req.method != "GET" {
         return Response::method_not_allowed("GET");
@@ -246,7 +245,6 @@ async fn handle_introspect(server: &Server, req: &Request) -> Response {
     }
 }
 
-/// Mirrors `handleControl`.
 async fn handle_control(server: &Server, req: &Request) -> Response {
     let rest = req.path.trim_start_matches(CONTROL_PREFIX);
     if rest == "select-db" {
@@ -336,7 +334,7 @@ struct CommandRequest {
     args: Vec<String>,
 }
 
-/// Mirrors `handleExec`: allowlist gate (403), strict-mode mutation gate (via
+/// Allowlist gate (403), strict-mode mutation gate (via
 /// `verify_http` already having run), audit, then run + format the reply.
 async fn handle_exec(server: &Server, req: &Request) -> Response {
     if req.method != "POST" {
@@ -371,9 +369,8 @@ async fn handle_exec(server: &Server, req: &Request) -> Response {
     }
 }
 
-/// Mirrors `auditMutation`: ONE structured line, command + key only. Never
-/// values, args beyond the key, or credentials. Uses `eprintln!` so it lands on
-/// stderr like the legacy `log` package default.
+/// ONE structured line, command + key only. Never values, args beyond the key,
+/// or credentials. Uses `eprintln!` so it lands on stderr.
 fn audit_mutation(command: &str, key: &str) {
     if key.is_empty() {
         eprintln!("redis /_control mutation: command={command}");
@@ -382,7 +379,7 @@ fn audit_mutation(command: &str, key: &str) {
     }
 }
 
-/// Mirrors `verifyHTTP`: open in relaxed mode; in strict mode require HTTP Basic
+/// Open in relaxed mode; in strict mode require HTTP Basic
 /// credentials whose password equals the configured one (constant-time compare).
 /// Returns `Some(401)` when the request must be rejected, `None` to proceed.
 fn verify_http(auth: &HttpAuth, req: &Request) -> Option<Response> {
@@ -402,7 +399,7 @@ fn verify_http(auth: &HttpAuth, req: &Request) -> Option<Response> {
     Some(resp)
 }
 
-/// Mirrors legacy `basicAuth`: parse `Authorization: Basic <base64(user:pass)>`.
+/// Parses `Authorization: Basic <base64(user:pass)>`.
 /// Never logs the header or its contents.
 fn basic_auth(header: &str) -> Option<(String, String)> {
     const PREFIX: &str = "Basic ";
@@ -415,7 +412,7 @@ fn basic_auth(header: &str) -> Option<(String, String)> {
     Some((user.to_string(), pass.to_string()))
 }
 
-/// Constant-time byte comparison (mirrors legacy `subtle.ConstantTimeCompare`).
+/// Constant-time byte comparison.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -427,9 +424,9 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-// --- request parsing helpers (mirror http.rs) ---
+// --- request parsing helpers ---
 
-/// Mirrors `cursorFromRequest`: empty → 0; non-numeric → 400.
+/// Empty → 0; non-numeric → 400.
 fn parse_cursor(raw: &str) -> Result<u64, Response> {
     if raw.is_empty() {
         return Ok(0);
@@ -438,7 +435,7 @@ fn parse_cursor(raw: &str) -> Result<u64, Response> {
         .map_err(|_| Response::text(400, "cursor must be a non-negative integer"))
 }
 
-/// Mirrors `countFromRequest`: empty/invalid/≤0 → 100; clamp to 1000.
+/// Empty/invalid/≤0 → 100; clamp to 1000.
 fn parse_count(raw: &str) -> i64 {
     if raw.is_empty() {
         return 100;
@@ -455,7 +452,7 @@ struct TtlBody {
     ttl_seconds: i64,
 }
 
-/// Mirrors `ttlFromRequest`: prefer the `ttlSeconds` query param, else the JSON
+/// Prefers the `ttlSeconds` query param, else the JSON
 /// body; must parse to a positive integer.
 fn parse_ttl(req: &Request) -> Result<i64, Response> {
     let raw = req.query_param("ttlSeconds");
@@ -476,7 +473,7 @@ fn parse_ttl(req: &Request) -> Result<i64, Response> {
     Ok(ttl)
 }
 
-/// Mirrors `keyFromIntrospectPath`: extract + percent-decode the key from
+/// Extracts + percent-decodes the key from
 /// `/_introspect/keys/{key}`.
 fn key_from_introspect_path(escaped_path: &str) -> Option<String> {
     let prefix = format!("{INTROSPECT_PREFIX}keys/");
@@ -492,7 +489,7 @@ fn key_from_introspect_path(escaped_path: &str) -> Option<String> {
     }
 }
 
-/// Mirrors `keyAndActionFromControlPath`: extract key + optional `expire` action
+/// Extracts key + optional `expire` action
 /// from `/_control/keys/{key}` or `/_control/keys/{key}/expire`.
 fn key_and_action_from_control_path(escaped_path: &str) -> Option<(String, String)> {
     let prefix = format!("{CONTROL_PREFIX}keys/");
@@ -512,9 +509,8 @@ fn key_and_action_from_control_path(escaped_path: &str) -> Option<(String, Strin
     Some((decoded, action))
 }
 
-// --- response shapes (match http.rs exactly) ---
+// --- response shapes (the dashboard depends on them exactly) ---
 
-/// Mirrors `redisStatusResponse`.
 fn redis_status_response(status: &Status) -> serde_json::Value {
     json!({
         "service": "redis",
@@ -531,8 +527,7 @@ fn redis_status_response(status: &Status) -> serde_json::Value {
     })
 }
 
-/// Mirrors `keysResponseFromSnapshot` (the `keys` array is always present, never
-/// null, matching legacy `make([]..., 0, ...)`).
+/// The `keys` array is always present, never null.
 fn keys_response(snapshot: &crate::server::KeysSnapshot) -> serde_json::Value {
     let keys: Vec<serde_json::Value> = snapshot
         .keys
@@ -552,8 +547,7 @@ fn keys_response(snapshot: &crate::server::KeysSnapshot) -> serde_json::Value {
     })
 }
 
-/// Mirrors `keyDetailResponseFromSnapshot` (the `preview` array is always
-/// present, never null).
+/// The `preview` array is always present, never null.
 fn key_detail_response(detail: &crate::server::KeyDetail) -> serde_json::Value {
     json!({
         "key": detail.key,
@@ -702,7 +696,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Percent-decodes a path/query segment, treating `+` literally (path semantics,
-/// matching legacy `url.PathUnescape`). Returns `None` on a malformed `%` escape.
+/// as in URL path unescaping). Returns `None` on a malformed `%` escape.
 fn percent_decode(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

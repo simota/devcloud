@@ -1,7 +1,6 @@
-//! AWS percent-encoding, matching the legacy `awsPercentEncode`: bytes in
-//! `A-Za-z0-9-_.~` (plus any extra `safe` bytes) pass through; every other byte
-//! is `%XX` (uppercase hex). Used by SigV4 canonicalization and URL-encoded
-//! listings.
+//! AWS percent-encoding: bytes in `A-Za-z0-9-_.~` (plus any extra `safe` bytes)
+//! pass through; every other byte is `%XX` (uppercase hex). Used by SigV4
+//! canonicalization and URL-encoded listings.
 
 use std::fmt::Write;
 

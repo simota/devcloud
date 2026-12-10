@@ -6,7 +6,7 @@
 //!   WS client (this test)  ⇄  real dashboard /api/events  ⇄  mock relay /_events
 //! ```
 //!
-//! A mock relay speaks the `internal/eventsrelay` frame protocol (JSON text
+//! A mock relay speaks the event-relay frame protocol (JSON text
 //! frames `hello`/`event`/`ping` with a monotonic `seq`) and echoes the
 //! `?topics=` query it received back inside the `hello` frame so we can assert
 //! the filter passes through. We connect a real WebSocket client to the

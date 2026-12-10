@@ -1,7 +1,7 @@
-//! Minimal HTTP/1.1 front-end mirroring `routes.rs`'s single `/` POST handler.
+//! Minimal HTTP/1.1 front-end serving the single `/` POST handler.
 //!
 //! A hand-rolled HTTP/1.1 reader/writer on plain tokio (no framework) keeps the
-//! dependency surface tiny. It replicates the legacy request gate exactly: only
+//! dependency surface tiny. The request gate: only
 //! `POST /` is served; the `Server` header is always set; content-type must be
 //! `application/x-amz-json-1.1` (when present); SigV4 is verified per auth mode;
 //! then the `X-Amz-Target` header is dispatched. Error bodies carry
@@ -175,7 +175,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> std::io::Result<
 }
 
 async fn write_response(stream: &mut TcpStream, outcome: Outcome) -> std::io::Result<()> {
-    // legacy json.Encoder appends a trailing newline; match it byte-for-byte.
+    // Response bodies end with a trailing newline; clients match it byte-for-byte.
     let mut body = serde_json::to_vec(&outcome.body).unwrap_or_default();
     body.push(b'\n');
 

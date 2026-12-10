@@ -1,5 +1,4 @@
-//! Bucket-name, object-key, and upload-ID validation, ported from the legacy S3
-//! `validateBucketName` / `validateObjectKey` / `validateUploadID`.
+//! Bucket-name, object-key, and upload-ID validation.
 
 /// Reports whether `name` is a valid S3 bucket name (3–63 chars, lowercase
 /// alphanumerics / `-` / `.`, alnum start/end, no `..`/`.-`/`-.`, not IPv4-like).
@@ -40,7 +39,8 @@ pub fn valid_object_key(key: &str) -> bool {
     !key.is_empty() && !key.contains('\0')
 }
 
-/// Version IDs are opaque single path components, including legacy IDs and `null`.
+/// Version IDs are opaque single path components, including IDs written by
+/// earlier devcloud versions and `null`.
 /// Never interpret a version ID as a host path (on Unix or Windows).
 pub fn valid_version_id(version_id: &str) -> bool {
     !matches!(version_id, "" | "." | "..") && !version_id.contains(['/', '\\', '\0', ':'])

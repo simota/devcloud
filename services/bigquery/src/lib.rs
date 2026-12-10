@@ -1,26 +1,23 @@
-//! devcloud BigQuery service — Rust reimplementation (strangler-fig increment #9).
+//! devcloud BigQuery service.
 //!
-//! Parity target: `internal/services/bigquery`. Modules land incrementally;
-//! see `README.md` for the migration order and parity discipline.
-//!
-//! Part 1 (foundation): the resource model (`model`), legacy-compatible JSON
-//! encoding (`wire_json`), on-disk persistence (`storage`), the response
+//! Foundation: the resource model (`model`), wire-compatible JSON encoding
+//! (`wire_json`), on-disk persistence (`storage`), the response
 //! envelope/error format (`responses`), shared request validation
 //! (`validation`), and the dataset CRUD handlers (`dataset_handlers`).
 //!
-//! Part 2 (SQL engine): query parsing (`sql_parser`), expression/predicate
+//! SQL engine: query parsing (`sql_parser`), expression/predicate
 //! evaluation and aggregates (`sql_eval`), and query execution over stored
 //! table data including query-job creation (`query_engine`).
 //!
-//! Part 3 (resource + query-job handlers): table CRUD (`table_handlers`),
+//! Resource + query-job handlers: table CRUD (`table_handlers`),
 //! routine CRUD (`routine_handlers`), insertAll/list/`/queries`
 //! (`tabledata_handlers`), and the job endpoints for QUERY jobs
 //! (`job_handlers`: insert/get/list/cancel/delete + getQueryResults).
 //!
-//! Part 4 (final): copy/load/extract job execution over the shared S3
+//! Jobs and serving: copy/load/extract job execution over the shared S3
 //! `FileBucketStore` (`job_load_extract`), IAM policy stubs (`iam_handlers`),
 //! the routing/auth/multipart layer (`routes`), the tokio HTTP wire layer
-//! (`http`), dashboard snapshots (`dashboard`), and the daemon-seam binary
+//! (`http`), dashboard snapshots (`dashboard`), and the standalone binary
 //! (`main.rs`, env-configured, `DEVCLOUD_EVENT` stdout bridge).
 
 use std::sync::OnceLock;

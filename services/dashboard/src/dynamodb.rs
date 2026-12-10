@@ -1,4 +1,4 @@
-//! DynamoDB dashboard handler — ports `internal/dashboard/dynamodb_handlers.rs`.
+//! DynamoDB dashboard handler.
 //!
 //!   READS  -> the DynamoDB service's `/_introspect/` API (dynamodb/introspect.rs):
 //!             GET {dynamodb_base}/_introspect/tables                 (full Snapshot)
@@ -8,15 +8,14 @@
 //!             GET {dynamodb_base}/_introspect/tables/{name}/ttl
 //!             GET {dynamodb_base}/_introspect/tables/{name}/streams
 //!
-//!   MUTATIONS -> the DynamoDB PROVIDER PROTOCOL (AWS JSON 1.0). The legacy dashboard
-//!             forwarded these via `s.dynamo.ServeHTTP` with an
+//!   MUTATIONS -> the DynamoDB PROVIDER PROTOCOL (AWS JSON 1.0), forwarded with an
 //!             `X-Amz-Target: DynamoDB_20120810.<Action>` header:
 //!               CreateTable / PutItem / UpdateItem / DeleteItem / UpdateTimeToLive
 //!               / Query / Scan / DeleteTable.
 //!             DeleteItem & DeleteTable additionally require a `confirmation`
 //!             field equal to the table name.
 //!
-//! The legacy dashboard re-wrapped introspection bodies: the table list into
+//! Introspection bodies are re-wrapped for the SPA: the table list into
 //! `{tables}`, a single table into `{table}`. The items/indexes/ttl/streams
 //! bodies are already identical between introspection and the dashboard, so
 //! they relay verbatim.
@@ -97,7 +96,7 @@ pub async fn handle_tables(config: &Config, req: &Request) -> Response {
     }
 }
 
-/// `/api/dynamodb/tables/{name}` and its sub-resources — mirrors legacy `handleDynamoDBTable`.
+/// `/api/dynamodb/tables/{name}` and its sub-resources.
 pub async fn handle_table(config: &Config, req: &Request) -> Response {
     if config.dynamodb_base.is_empty() {
         return Response::text_error(503, "dynamodb service is disabled");
@@ -118,7 +117,7 @@ pub async fn handle_table(config: &Config, req: &Request) -> Response {
         return Response::text_error(404, "404 page not found");
     }
 
-    // Mutating sub-resources (handled before the GET fall-through, matching legacy).
+    // Mutating sub-resources (handled before the GET fall-through).
     if let Some(rest) = rest {
         match rest {
             "items" if req.method == "POST" => {
@@ -229,8 +228,7 @@ pub async fn handle_table(config: &Config, req: &Request) -> Response {
     }
 }
 
-/// Forwards a dashboard mutation to the DynamoDB provider protocol, mirroring
-/// `forwardDynamoDBDashboardOperationWithConfirmation`: reads `{input, confirmation}`,
+/// Forwards a dashboard mutation to the DynamoDB provider protocol: reads `{input, confirmation}`,
 /// checks the optional confirmation, normalizes `TableName`, POSTs AWS JSON 1.0.
 async fn forward_operation(
     config: &Config,
@@ -283,7 +281,7 @@ async fn forward_operation(
     }
 }
 
-/// Mirrors `normalizeDynamoDBDashboardInput`: requires a JSON-object input,
+/// Requires a JSON-object input,
 /// fills/validates `TableName` against the selected table, re-encodes.
 fn normalize_input(raw: Option<Value>, table_name: &str) -> Result<Vec<u8>, String> {
     let raw = match raw {

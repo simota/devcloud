@@ -1,9 +1,7 @@
-//! Mirrors `internal/services/applicationautoscaling/{server,store,persistence,handlers}.rs`.
-//!
 //! In-memory state behind a `Mutex`, persisted to `state.json` (byte-compatible
-//! with the legacy server). Each operation returns an [`Outcome`] (status + optional
-//! AWS error type + JSON body) so the HTTP layer stays thin and the dispatch is
-//! directly unit-testable.
+//! with the files earlier devcloud versions wrote). Each operation returns an
+//! [`Outcome`] (status + optional AWS error type + JSON body) so the HTTP layer
+//! stays thin and the dispatch is directly unit-testable.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -16,7 +14,7 @@ use crate::types::*;
 
 const SUPPORTED_NAMESPACE: &str = "dynamodb";
 
-/// Server configuration. Mirrors legacy `Config`.
+/// Server configuration.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
     pub addr: String,
@@ -56,7 +54,7 @@ struct State {
 pub struct Server {
     config: Config,
     state: Mutex<State>,
-    /// Set when initial load failed, mirroring legacy `loadErr` → 500 on every op.
+    /// Set when initial load failed; every op then returns 500.
     load_err: Option<String>,
 }
 
@@ -69,7 +67,7 @@ fn default_str<'a>(value: &'a str, fallback: &'a str) -> &'a str {
 }
 
 impl Server {
-    /// Mirrors `NewServer`: build empty state, then load persisted state if a
+    /// Builds empty state, then load persisted state if a
     /// storage path is configured.
     pub fn new(config: Config) -> Self {
         let mut server = Server {
@@ -97,7 +95,7 @@ impl Server {
         PathBuf::from(&self.config.storage_path).join("state.json")
     }
 
-    /// Mirrors `Server.load`: missing file is not an error.
+    /// A missing file is not an error.
     fn load(&mut self) -> Result<(), String> {
         let path = self.state_path();
         let data = match std::fs::read(&path) {
@@ -114,7 +112,7 @@ impl Server {
         Ok(())
     }
 
-    /// Mirrors `Server.persistLocked`: atomic write via `state.json.tmp` rename.
+    /// Atomic write via `state.json.tmp` rename.
     fn persist(&self, st: &State) -> Result<(), String> {
         if self.config.storage_path.is_empty() {
             return Ok(());
@@ -141,7 +139,7 @@ impl Server {
         )
     }
 
-    // --- Operation dispatch (mirrors `Server.handle`'s switch) ---
+    // --- Operation dispatch ---
 
     /// Dispatches a decoded operation name + raw JSON body to the matching
     /// handler. `body` is the request payload bytes.
@@ -622,7 +620,7 @@ impl Server {
     }
 }
 
-// --- Free helpers (mirror store.rs + handlers.rs) ---
+// --- Free helpers ---
 
 /// Restores a map entry to its pre-mutation snapshot: re-inserts `previous` if
 /// the key held a value before, or removes the key if it didn't exist yet.
@@ -685,7 +683,7 @@ fn build_policy_arn(
     )
 }
 
-/// A v4-shaped UUID. The legacy server uses crypto randomness, but the value is not
+/// A v4-shaped UUID. The value is not
 /// behaviorally observable (only the ARN shape is asserted), so we derive a
 /// unique, correctly-formatted id from time + an atomic counter.
 fn new_uuid() -> String {
@@ -722,7 +720,7 @@ fn validation(message: &str) -> Outcome {
     error_outcome(400, "ValidationException", message)
 }
 
-/// Builds an AWS-shaped error body, mirroring legacy `writeError`.
+/// Builds an AWS-shaped error body.
 pub fn error_outcome(status: u16, name: &str, message: &str) -> Outcome {
     Outcome {
         status,

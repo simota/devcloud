@@ -1,10 +1,9 @@
 //! Subscription metadata / policy validation.
 //!
-//! Mirrors the subscription-side validators in
-//! `internal/services/pubsub/validation.rs` (filter, retry policy, push config,
-//! dead-letter policy, expiration policy, message-retention duration). Error
-//! wording is verbatim. Filter matching uses the same two patterns legacy compiles:
-//! an attribute comparison and a `hasPrefix(...)` form.
+//! Subscription-side validators (filter, retry policy, push config, dead-letter
+//! policy, expiration policy, message-retention duration). Error wording is kept
+//! verbatim because clients and tests match on it. Filter matching supports two
+//! patterns: an attribute comparison and a `hasPrefix(...)` form.
 
 use serde_json::Value;
 
@@ -12,8 +11,7 @@ use crate::duration::valid_google_duration;
 use crate::errors::ApiError;
 use crate::paths::valid_full_topic_name;
 
-/// True for `""`/`TYPE_UNSPECIFIED`/`PROTOCOL_BUFFER`/`AVRO`, mirroring
-/// `validSchemaType`.
+/// True for `""`/`TYPE_UNSPECIFIED`/`PROTOCOL_BUFFER`/`AVRO`.
 pub fn valid_schema_type(schema_type: &str) -> bool {
     matches!(
         schema_type,
@@ -21,13 +19,12 @@ pub fn valid_schema_type(schema_type: &str) -> bool {
     )
 }
 
-/// True for `""`/`ENCODING_UNSPECIFIED`/`JSON`/`BINARY`, mirroring
-/// `validSchemaEncoding`.
+/// True for `""`/`ENCODING_UNSPECIFIED`/`JSON`/`BINARY`.
 pub fn valid_schema_encoding(encoding: &str) -> bool {
     matches!(encoding, "" | "ENCODING_UNSPECIFIED" | "JSON" | "BINARY")
 }
 
-/// Validates a schema definition, mirroring `validateSchemaDefinition` (AVRO
+/// Validates a schema definition (AVRO
 /// must be a JSON object; others are unchecked). An empty/whitespace definition
 /// is always allowed.
 pub fn validate_schema_definition(schema_type: &str, definition: &str) -> Result<(), ApiError> {
@@ -52,8 +49,7 @@ pub fn validate_schema_definition(schema_type: &str, definition: &str) -> Result
     Ok(())
 }
 
-/// Validates message bytes for a schema encoding, mirroring
-/// `validSchemaMessageData` (only `JSON` is checked: it must be valid JSON).
+/// Validates message bytes for a schema encoding (only `JSON` is checked: it must be valid JSON).
 pub fn valid_schema_message_data(message: &[u8], encoding: &str) -> bool {
     if message.is_empty() {
         return true;
@@ -64,8 +60,7 @@ pub fn valid_schema_message_data(message: &[u8], encoding: &str) -> bool {
     true
 }
 
-/// Decodes base64 trying StdEncoding then RawStdEncoding, mirroring
-/// `decodeBase64Bytes`.
+/// Decodes base64 trying StdEncoding then RawStdEncoding.
 pub fn decode_base64_bytes(value: &str) -> Option<Vec<u8>> {
     base64_decode(value, true).or_else(|| base64_decode(value, false))
 }
@@ -142,7 +137,7 @@ fn base64_decode(input: &str, padded: bool) -> Option<Vec<u8>> {
     }
 }
 
-/// Validates a subscription filter, mirroring `validateSubscriptionFilter`.
+/// Validates a subscription filter.
 pub fn validate_subscription_filter(filter: &str) -> Result<(), ApiError> {
     let filter = filter.trim();
     if filter.is_empty() {
@@ -157,8 +152,7 @@ pub fn validate_subscription_filter(filter: &str) -> Result<(), ApiError> {
 }
 
 /// Parses `attributes.<key> [!=|=] "<value>"`, returning `(key, op, value)`.
-/// Mirrors `attributeComparisonFilterPattern`:
-/// `^attributes\.([A-Za-z0-9_.-]+)\s*(!=|=)\s*"([^"]*)"$`.
+/// Pattern: `^attributes\.([A-Za-z0-9_.-]+)\s*(!=|=)\s*"([^"]*)"$`.
 pub fn parse_comparison_filter(filter: &str) -> Option<(String, String, String)> {
     let rest = filter.strip_prefix("attributes.")?;
     // key = [A-Za-z0-9_.-]+
@@ -188,7 +182,6 @@ pub fn parse_comparison_filter(filter: &str) -> Option<(String, String, String)>
 }
 
 /// Parses `hasPrefix( attributes.<key> , "<prefix>" )`, returning `(key, prefix)`.
-/// Mirrors `attributePrefixFilterPattern`.
 pub fn parse_prefix_filter(filter: &str) -> Option<(String, String)> {
     let inner = filter.strip_prefix("hasPrefix(")?.strip_suffix(')')?;
     let inner = inner.trim();
@@ -210,8 +203,7 @@ pub fn parse_prefix_filter(filter: &str) -> Option<(String, String)> {
     Some((key.to_string(), value.to_string()))
 }
 
-/// Validates `messageRetentionDuration` + `expirationPolicy`, mirroring
-/// `validateSubscriptionMetadata`.
+/// Validates `messageRetentionDuration` + `expirationPolicy`.
 pub fn validate_subscription_metadata(
     message_retention_duration: &str,
     expiration_policy: Option<&Value>,
@@ -247,7 +239,7 @@ pub fn validate_subscription_metadata(
     Ok(())
 }
 
-/// Validates a dead-letter policy, mirroring `validateDeadLetterPolicy`.
+/// Validates a dead-letter policy.
 pub fn validate_dead_letter_policy(policy: Option<&Value>) -> Result<(), ApiError> {
     let Some(policy) = policy.and_then(Value::as_object) else {
         return Ok(());
@@ -277,8 +269,7 @@ pub fn validate_dead_letter_policy(policy: Option<&Value>) -> Result<(), ApiErro
     Ok(())
 }
 
-/// The dead-letter topic name from a policy (empty when absent), mirroring
-/// `deadLetterTopic`.
+/// The dead-letter topic name from a policy (empty when absent).
 pub fn dead_letter_topic(policy: Option<&Value>) -> String {
     policy
         .and_then(Value::as_object)
@@ -308,7 +299,7 @@ fn dead_letter_max_delivery_attempts(policy: &serde_json::Map<String, Value>) ->
     }
 }
 
-/// Validates a retry policy, mirroring `validateRetryPolicy`.
+/// Validates a retry policy.
 pub fn validate_retry_policy(policy: Option<&Value>) -> Result<(), ApiError> {
     let Some(policy) = policy.and_then(Value::as_object) else {
         return Ok(());
@@ -351,7 +342,7 @@ fn retry_policy_duration(
     }
 }
 
-/// Validates a push config, mirroring `validatePushConfig`.
+/// Validates a push config.
 pub fn validate_push_config(config: Option<&Value>) -> Result<(), ApiError> {
     let Some(config) = config.and_then(Value::as_object) else {
         return Ok(());
@@ -373,7 +364,7 @@ pub fn validate_push_config(config: Option<&Value>) -> Result<(), ApiError> {
     validate_push_endpoint(endpoint)
 }
 
-/// Minimal URL check matching legacy `url.Parse` usage: scheme http/https, a
+/// Minimal URL check: scheme http/https, a
 /// non-empty host, and no user info.
 fn validate_push_endpoint(endpoint: &str) -> Result<(), ApiError> {
     let bad = || ApiError::invalid_argument("pushConfig.pushEndpoint must be an http or https URL");

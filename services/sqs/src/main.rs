@@ -1,6 +1,6 @@
-//! Standalone SQS server binary for the strangler-fig seam (JSON protocol).
+//! Standalone SQS server binary.
 //!
-//! Config via environment (set by the legacy daemon):
+//! Config via environment:
 //!   DEVCLOUD_SQS_ADDR            listen address, e.g. 127.0.0.1:19324 (required)
 //!   DEVCLOUD_SQS_STORAGE         state.json directory                (required)
 //!   DEVCLOUD_SQS_REGION          AWS region (default us-east-1)

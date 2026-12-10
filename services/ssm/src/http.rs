@@ -180,7 +180,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> std::io::Result<
 }
 
 async fn write_response(stream: &mut TcpStream, outcome: Outcome) -> std::io::Result<()> {
-    // legacy json.Encoder appends a trailing newline; match it byte-for-byte.
+    // Response bodies end with a trailing newline; clients match it byte-for-byte.
     let mut body = serde_json::to_vec(&outcome.body).unwrap_or_default();
     body.push(b'\n');
 

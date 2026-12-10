@@ -1,6 +1,6 @@
 //! Parity tests for the JSON-protocol (AWS JSON 1.0) HTTP dispatch. Drives the
-//! `dispatch_json` core end-to-end and asserts response shapes captured from the
-//! legacy server (`writeJSON` / `writeJSONError`).
+//! `dispatch_json` core end-to-end and asserts the response shapes clients
+//! depend on.
 
 use devcloud_sqs::{Config, Server};
 use serde_json::{json, Value};
@@ -108,7 +108,7 @@ fn send_receive_delete_roundtrip() {
     let mut s = Server::new(cfg());
     call(&mut s, "CreateQueue", json!({"QueueName": "Orders"}));
 
-    // SendMessage → {MessageId, MD5OfMessageBody} (md5 of "hello" from legacy oracle).
+    // SendMessage → {MessageId, MD5OfMessageBody} (md5 of "hello").
     let (status, _, body) = call(
         &mut s,
         "SendMessage",
@@ -163,7 +163,7 @@ fn send_message_to_missing_queue_errors() {
     );
     assert_eq!(status, 400);
     assert_eq!(et.as_deref(), Some("QueueDoesNotExist"));
-    // Error body shape matches legacy writeJSONError.
+    // Error body shape: `{"__type", "message"}`.
     assert_eq!(
         body,
         json!({"__type": "QueueDoesNotExist", "message": "queue does not exist"})
@@ -221,7 +221,7 @@ fn fifo_send_returns_sequence_number() {
 
 #[test]
 fn lowercase_tags_field_accepted_on_create() {
-    // legacy accepts both `Tags` and lowercase `tags` on CreateQueue.
+    // Both `Tags` and lowercase `tags` are accepted on CreateQueue.
     let mut s = Server::new(cfg());
     call(
         &mut s,

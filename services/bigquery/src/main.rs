@@ -1,9 +1,8 @@
-//! `devcloud-bigquery` binary: serves the BigQuery v2 JSON API on the loopback
-//! address the legacy daemon would have used, persisting to the same storage root
-//! and reading/writing `gs://` job URIs through the shared S3 bucket store.
+//! `devcloud-bigquery` binary: serves the BigQuery v2 JSON API, persisting to
+//! the configured storage root and reading/writing `gs://` job URIs through the
+//! shared S3 bucket store.
 //!
-//! Configuration comes from environment variables (set by
-//! `internal/app/bigquery_rust.rs`):
+//! Configuration comes from environment variables:
 //!
 //!   DEVCLOUD_BIGQUERY_ADDR                listen address (host:port)
 //!   DEVCLOUD_BIGQUERY_PROJECT             default project
@@ -13,15 +12,14 @@
 //!   DEVCLOUD_BIGQUERY_PRINCIPALS          strict-mode `token=member[,token=member]` IAM callers
 //!   DEVCLOUD_BIGQUERY_STORAGE             BigQuery storage root
 //!   DEVCLOUD_BIGQUERY_OBJECT_STORE        shared S3 bucket storage root (optional;
-//!                                         load/extract jobs fail without it, like
-//!                                         legacy nil ObjectStore)
+//!                                         load/extract jobs fail without it)
 //!   DEVCLOUD_BIGQUERY_MAX_ROWS_PER_TABLE  per-table row cap (0 = default)
 //!   DEVCLOUD_BIGQUERY_MAX_REQUEST_BYTES   request size cap (0 = default)
 //!   DEVCLOUD_BIGQUERY_MAX_RESULT_ROWS     query result row cap (0 = default)
 //!   DEVCLOUD_BIGQUERY_DEFAULT_LEGACY_SQL  "true" to default useLegacySql
 //!
-//! Successful mutations print `DEVCLOUD_EVENT {json}` lines on stdout for the
-//! daemon's dashboard event bridge.
+//! Successful mutations print `DEVCLOUD_EVENT {json}` lines on stdout for a
+//! dashboard event bridge.
 
 use std::sync::Arc;
 

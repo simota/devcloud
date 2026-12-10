@@ -1,8 +1,7 @@
 //! Predicate / expression evaluation for the memory engine.
 //!
-//! Parity: `internal/services/redshift/sql_predicates.rs` — single-comparison
-//! WHERE predicates, INSERT row building (defaults + identity), UPDATE
-//! assignments, projection resolution, ORDER BY / LIMIT.
+//! Single-comparison WHERE predicates, INSERT row building (defaults +
+//! identity), UPDATE assignments, projection resolution, ORDER BY / LIMIT.
 
 use std::cmp::Ordering;
 
@@ -46,7 +45,7 @@ impl CompareOp {
     }
 }
 
-/// Mirrors legacy `wherePredicate`; `index: None` is legacy `index: -1` match-all.
+/// `index: None` matches all rows.
 #[derive(Debug, Clone)]
 pub struct WherePredicate {
     pub index: Option<usize>,
@@ -63,7 +62,6 @@ impl WherePredicate {
         }
     }
 
-    /// Mirrors `wherePredicate.matches`.
     pub fn matches(&self, row: &[String]) -> bool {
         let Some(index) = self.index else {
             return true;
@@ -83,8 +81,8 @@ impl WherePredicate {
     }
 }
 
-/// Mirrors `buildInsertRow`: maps a VALUES tuple onto the table columns,
-/// resolving DEFAULT keywords, column defaults, and identity values.
+/// Maps a VALUES tuple onto the table columns, resolving DEFAULT keywords,
+/// column defaults, and identity values.
 pub fn build_insert_row(
     table: &Table,
     insert_columns: &[String],
@@ -133,7 +131,6 @@ pub fn build_insert_row(
     Ok(row)
 }
 
-/// Mirrors `resolveInsertValue` (legacy error return is always nil).
 fn resolve_insert_value(table: &Table, column_index: usize, value: &str) -> String {
     if value.trim().eq_ignore_ascii_case("default") {
         return default_insert_value(table, column_index);
@@ -141,7 +138,6 @@ fn resolve_insert_value(table: &Table, column_index: usize, value: &str) -> Stri
     value.to_string()
 }
 
-/// Mirrors `defaultInsertValue`.
 fn default_insert_value(table: &Table, column_index: usize) -> String {
     let column = &table.columns[column_index];
     if !column.default_value.is_empty() {
@@ -153,7 +149,7 @@ fn default_insert_value(table: &Table, column_index: usize) -> String {
     String::new()
 }
 
-/// Mirrors `nextIdentityValue`: max(existing numeric values) + 1, min 1.
+/// Max(existing numeric values) + 1, min 1.
 fn next_identity_value(table: &Table, column_index: usize) -> i64 {
     let mut next: i64 = 1;
     for row in &table.rows {
@@ -169,7 +165,7 @@ fn next_identity_value(table: &Table, column_index: usize) -> i64 {
     next
 }
 
-/// Mirrors `parseAssignments` (UPDATE ... SET column = literal, ...).
+/// Parses `UPDATE ... SET column = literal, ...`.
 pub fn parse_assignments(
     table: &Table,
     assignments_part: &str,
@@ -194,8 +190,8 @@ pub fn parse_assignments(
     Ok(assignments)
 }
 
-/// Mirrors `selectedColumns`: resolves a projection list (or `*`) to source
-/// column indexes and result field descriptors.
+/// Resolves a projection list (or `*`) to source column indexes and result
+/// field descriptors.
 pub fn selected_columns(
     table: &Table,
     column_part: &str,
@@ -556,7 +552,6 @@ fn resolve_expression(
     ))
 }
 
-/// Mirrors `parseWherePredicate`.
 pub fn parse_where_predicate(table: &Table, where_part: &str) -> Result<WherePredicate, SqlError> {
     if where_part.is_empty() {
         return Ok(WherePredicate::match_all());
@@ -575,9 +570,9 @@ pub fn parse_where_predicate(table: &Table, where_part: &str) -> Result<WherePre
     })
 }
 
-/// Mirrors `splitWhereComparison`: finds the first comparison operator outside
-/// string literals and stops there (an empty side at the first operator is a
-/// failure, not a reason to keep scanning).
+/// Finds the first comparison operator outside string literals and stops there
+/// (an empty side at the first operator is a failure, not a reason to keep
+/// scanning).
 pub fn split_where_comparison(where_part: &str) -> Option<(String, CompareOp, String)> {
     const OPERATORS: [&str; 7] = [">=", "<=", "!=", "<>", "=", ">", "<"];
     let bytes = where_part.as_bytes();
@@ -617,8 +612,8 @@ pub fn split_where_comparison(where_part: &str) -> Option<(String, CompareOp, St
     None
 }
 
-/// Mirrors `compareSQLValues`: numeric comparison when both sides parse as
-/// int64, byte-wise string comparison otherwise.
+/// Numeric comparison when both sides parse as int64, byte-wise string
+/// comparison otherwise.
 pub fn compare_sql_values(left: &str, right: &str) -> Ordering {
     if let (Ok(left_int), Ok(right_int)) = (left.parse::<i64>(), right.parse::<i64>()) {
         return left_int.cmp(&right_int);
@@ -626,7 +621,7 @@ pub fn compare_sql_values(left: &str, right: &str) -> Ordering {
     left.cmp(right)
 }
 
-/// Mirrors `parseOrderBy`: only `ORDER BY <column> [ASC]` is supported.
+/// Only `ORDER BY <column> [ASC]` is supported.
 pub fn parse_order_by(table: &Table, order_part: &str) -> Result<Option<usize>, SqlError> {
     if order_part.is_empty() {
         return Ok(None);
@@ -643,9 +638,8 @@ pub fn parse_order_by(table: &Table, order_part: &str) -> Result<Option<usize>, 
     Ok(Some(index))
 }
 
-/// Mirrors `sortRowsBySourceColumn`: stable sort of the projected rows by the
-/// projected position of the ORDER BY source column (no-op when the ORDER BY
-/// column was not selected).
+/// Stable sort of the projected rows by the projected position of the ORDER BY
+/// source column (no-op when the ORDER BY column was not selected).
 pub fn sort_rows_by_source_column(
     rows: &mut [Vec<String>],
     selected_indexes: &[usize],
@@ -667,7 +661,7 @@ pub fn sort_rows_by_source_column(
     });
 }
 
-/// Mirrors `parseLimit`: empty → no limit; otherwise a non-negative integer.
+/// Empty → no limit; otherwise a non-negative integer.
 pub fn parse_limit(value: &str) -> Result<Option<usize>, SqlError> {
     if value.is_empty() {
         return Ok(None);
@@ -678,7 +672,7 @@ pub fn parse_limit(value: &str) -> Result<Option<usize>, SqlError> {
     }
 }
 
-/// Mirrors `columnIndex` (case-insensitive column lookup).
+/// Case-insensitive column lookup.
 pub fn column_index(table: &Table, name: &str) -> Option<usize> {
     table
         .columns
