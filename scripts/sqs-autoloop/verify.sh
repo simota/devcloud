@@ -391,6 +391,10 @@ run_dashboard_checks() {
 }
 
 run_e2e_checks() {
+  # The e2e script starts its own devcloud on default ports; stop this gate's instance first.
+  cleanup
+  DEV_PID=""
+  TMP_DIR=""
   run_check "SQS standalone E2E script passes" bash scripts/sqs-e2e.sh
 }
 

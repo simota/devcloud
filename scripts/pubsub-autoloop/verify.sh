@@ -443,6 +443,10 @@ run_dashboard_checks() {
 }
 
 run_e2e_checks() {
+  # The e2e script starts its own devcloud on default ports; stop this gate's instance first.
+  cleanup
+  DEV_PID=""
+  TMP_DIR=""
   if skip_runtime_checks_without_loopback; then
     return
   fi

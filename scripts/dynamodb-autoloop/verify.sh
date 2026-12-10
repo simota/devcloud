@@ -424,7 +424,11 @@ case "${VERIFY_STAGE}" in
     run_query_index_checks
     run_check "DynamoDB dashboard API exposes tables" dashboard_dynamodb_api
     run_check "DynamoDB dashboard page renders" dashboard_dynamodb_page
-    run_check "AWS CLI endpoint override smoke passes" aws_cli_smoke
+    if command -v aws >/dev/null 2>&1; then
+      run_check "AWS CLI endpoint override smoke passes" aws_cli_smoke
+    else
+      echo "[SKIP] AWS CLI endpoint override smoke (aws CLI not installed; not verified)"
+    fi
     run_check "DeleteTable removes table" delete_table
     ;;
   *)
