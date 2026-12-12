@@ -1,7 +1,7 @@
 # Rust workspace for devcloud.
 #
-# Each migrated service lives under `services/<svc>` as a workspace member and
-# shares this root's `target/` directory.
+# Each service lives under `services/<svc>` as a workspace member and shares
+# this root's `target/` directory.
 [workspace]
 resolver = "2"
 members = [

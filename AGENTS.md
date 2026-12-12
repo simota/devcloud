@@ -12,10 +12,9 @@ One Rust binary (`devcloud-orchestrator`) that runs local emulators of Mail, S3,
 
 - Never log credentials, Authorization headers, signatures, message bodies, or object payloads.
 - Each service has a `relaxed` auth mode and a stricter mode. `relaxed` is the default, and the tests and gates assume it. Gate any new credential check on the mode string.
-- Config keys are parsed in `orchestrator/src/config.rs` and documented in the README "Configuration" section; check-repo fails on undocumented keys. Each standalone `devcloud-<svc>` binary reads the `DEVCLOUD_*` variables listed at the top of its `src/main.rs`.
-- Runtime data belongs under `.devcloud/`, which is gitignored. Never commit it.
+- `devcloud up` reads `.devcloud/config.yaml` (parsed in `orchestrator/src/config.rs`, documented in the README "Configuration" section). Each standalone `devcloud-<svc>` binary reads the `DEVCLOUD_*` variables listed at the top of its `src/main.rs`.
 - Commit messages use Conventional Commits (`fix(s3): ...`) with no Co-Authored-By or "generated with" lines. CI checks this.
 
 ## Layout
 
-`orchestrator/` holds the CLI (`init`, `up`, `reset`), the config, and the supervisor. `services/<svc>/` has one crate per service. `web/dashboard/` is the dashboard UI source. Some directories have their own AGENTS.md with notes for that area. `docs/` contains design-time records. Where they disagree with README.md or the code, README.md and the code are correct.
+`orchestrator/` holds the CLI (`init`, `up`, `reset`), the config, and the supervisor. `services/<svc>/` has one crate per service. `web/dashboard/` is the dashboard UI source.

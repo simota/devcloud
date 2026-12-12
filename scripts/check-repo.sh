@@ -2,7 +2,11 @@
 # Repository rules that are cheap to check mechanically. Run by CI and `make check-repo`.
 #   scripts/check-repo.sh                 # tree checks
 #   COMMIT_RANGE=origin/main..HEAD scripts/check-repo.sh   # also check commit messages in the range
+#   COMMIT_RANGE=unpushed scripts/check-repo.sh            # ... in commits not on any remote branch
+#   scripts/check-repo.sh --commits-only                   # only the commit message check
 set -uo pipefail
+COMMITS_ONLY=false
+[[ "${1:-}" == "--commits-only" ]] && COMMITS_ONLY=true
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
@@ -16,6 +20,7 @@ fail() {
 }
 pass() { printf '[PASS] %s\n' "$1"; }
 
+if ! ${COMMITS_ONLY}; then
 # 1. Every shell script parses.
 bad=()
 while IFS= read -r f; do
@@ -66,19 +71,23 @@ else
   pass "dashboard does not render raw HTML"
 fi
 
-# 5. Paths cited in agent instruction files exist (catches instructions that went stale).
+# 5. Repository paths cited in agent instructions and READMEs exist (catches text that went stale).
+#    Checks `code` spans and relative Markdown links; runtime and build outputs are skipped.
 bad=()
 while IFS= read -r doc; do
   dir="$(dirname "${doc}")"
   while IFS= read -r ref; do
     path="${ref%%:*}"
+    path="${path%%#*}"
     [[ "${path}" == *'<'* || "${path}" == *'*'* || "${path}" == *'$'* ]] && continue
     first="${path%%/*}"
     [[ -d "${first}" || -d "${dir}/${first}" ]] || continue  # only repo-rooted or doc-relative paths
     [[ -e "${path}" || -e "${dir}/${path}" ]] || bad+=("${doc}: \`${ref}\` does not exist")
-  done < <(grep -oE '`[A-Za-z0-9_./<>*$-]+/[A-Za-z0-9_./<>*$:-]*`' "${doc}" | tr -d '`' | grep -vE '^(https?:|/|\.devcloud|gs:|s3:|dashboard/|api/)' | sort -u)
-done < <(git ls-files 'AGENTS.md' '**/AGENTS.md' 'CLAUDE.md' '**/CLAUDE.md')
-if ((${#bad[@]})); then fail "paths cited in AGENTS.md/CLAUDE.md exist" "${bad[@]}"; else pass "paths cited in AGENTS.md/CLAUDE.md exist"; fi
+  done < <(grep -oE '`[A-Za-z0-9_./<>*$-]+/[A-Za-z0-9_./<>*$:-]*`|\]\([A-Za-z0-9_./-]+(#[^)]*)?\)' "${doc}" |
+    sed -E 's/^\]\(//; s/\)$//' | tr -d '`' |
+    grep -vE '^(https?:|/|\./|\.devcloud|target/|gs:|s3:|dashboard/|api/|#)|/dist/' | sort -u)
+done < <(git ls-files 'AGENTS.md' '**/AGENTS.md' 'CLAUDE.md' '**/CLAUDE.md' 'README.md' '**/README.md')
+if ((${#bad[@]})); then fail "paths cited in AGENTS.md/CLAUDE.md/README.md exist" "${bad[@]}"; else pass "paths cited in AGENTS.md/CLAUDE.md/README.md exist"; fi
 
 # 5b. Agent instructions stay single-sourced and small: every CLAUDE.md only imports its AGENTS.md, the root
 #     AGENTS.md stays under 3000 bytes and scoped ones under 1200, gate directories hold only the gate, and
@@ -126,10 +135,14 @@ else
   pass "config keys are documented in README.md"
 fi
 
+fi
+
 # 7. Commit messages: Conventional Commits subject, no attribution trailers (only when a range is given).
 if [[ -n "${COMMIT_RANGE:-}" ]]; then
   bad=()
-  if ! shas="$(git rev-list --no-merges "${COMMIT_RANGE}" 2>&1)"; then
+  range=("${COMMIT_RANGE}")
+  [[ "${COMMIT_RANGE}" == unpushed ]] && range=(HEAD --not --remotes)
+  if ! shas="$(git rev-list --no-merges --max-count=200 "${range[@]}" 2>&1)"; then
     bad+=("cannot resolve COMMIT_RANGE=${COMMIT_RANGE} (in CI, fetch the base branch with enough depth): ${shas}")
     shas=""
   fi

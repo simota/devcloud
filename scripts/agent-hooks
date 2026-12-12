@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Claude Code hooks wired in .claude/settings.json (the Stop hook is `scripts/verify --stop-hook`).
+
+  session-start  records HEAD as the base of this session's work, so `scripts/verify` and the Stop hook
+                 keep committed changes in scope. Prints nothing.
+  pre-bash       refuses a `git commit` whose message carries attribution trailers that CI rejects.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE = os.path.join(ROOT, "target", "verify")
+# The same rule as step 7 of scripts/check-repo.sh, which CI runs on the pushed range.
+TRAILER_RE = re.compile(r"co-authored-by:|generated with \[?claude|\U0001f916 generated", re.I)
+# Only `git commit` in command position (start, or after ; & | ( or a newline), so prose that
+# mentions it, such as a PR body, is not mistaken for a commit.
+COMMIT_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*git\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+
+
+def read_event():
+    try:
+        return json.load(sys.stdin)
+    except ValueError:
+        return {}
+
+
+def session_start(event):
+    os.makedirs(STATE, exist_ok=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if head:
+        with open(os.path.join(STATE, "session-base"), "w") as f:
+            f.write(head + "\n")
+    return 0
+
+
+def pre_bash(event):
+    cmd = event.get("tool_input", {}).get("command", "")
+    m = COMMIT_RE.search(cmd)
+    if m and TRAILER_RE.search(cmd, m.end()):
+        print("Blocked: this repository's commit messages must not contain Co-Authored-By or 'Generated with' "
+              "lines (AGENTS.md; CI rejects them). Run the commit again without those lines.", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    handlers = {"session-start": session_start, "pre-bash": pre_bash}
+    if len(sys.argv) != 2 or sys.argv[1] not in handlers:
+        print(__doc__, file=sys.stderr)
+        sys.exit(1)  # a non-blocking error: an outdated hook configuration must not stop the session
+    sys.exit(handlers[sys.argv[1]](read_event()))

@@ -318,7 +318,6 @@ mod tests {
     mod lifecycle {
         use super::*;
         use std::fs;
-        use std::os::unix::fs::PermissionsExt;
         use std::path::PathBuf;
         use std::sync::atomic::{AtomicU64, Ordering};
         use std::time::Duration;
@@ -350,14 +349,24 @@ mod tests {
                 } else {
                     "while :; do :; done"
                 };
+                let source = root.join("redis-server.src");
                 fs::write(
-                    &binary,
+                    &source,
                     format!(
                         "#!/bin/sh\ntrap '{term_handler}' TERM\nprintf '%s\\n' \"$$\" > \"$0.pid\"\n{body}\n"
                     ),
                 )
                 .unwrap();
-                fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+                // A child forked by a concurrent test can briefly hold any write fd this process opens,
+                // and exec of a file open for writing fails with ETXTBSY. `install` writes the executable
+                // from its own process, so this one never holds a write fd on it.
+                let status = std::process::Command::new("install")
+                    .args(["-m", "755"])
+                    .arg(&source)
+                    .arg(&binary)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "install fake redis-server: {status}");
                 Self { root, binary }
             }
 
