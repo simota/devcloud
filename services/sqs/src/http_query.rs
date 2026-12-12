@@ -587,9 +587,8 @@ pub(crate) fn parse_query_receive_message(
     Ok(receive_message_input(&ctx))
 }
 
-/// Renders a successful `ReceiveMessage` response, mirroring the XML
-/// `query_receive_message`'s success arm used to build inline. `pub(crate)`:
-/// shared with the async long-poll dispatcher in `http.rs`.
+/// Renders a successful `ReceiveMessage` response. `pub(crate)`: shared with
+/// the async long-poll dispatcher in `http.rs`.
 pub(crate) fn receive_message_success(messages: &[ReceivedMessage]) -> QueryOutcome {
     let mut x = response_open("ReceiveMessageResponse");
     x.open("ReceiveMessageResult");

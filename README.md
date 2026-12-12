@@ -504,7 +504,7 @@ Pub/Sub dashboard actions are available under `/dashboard/pubsub`:
 | External Redis mode | Yes | Set `services.redis.mode: external` and `services.redis.externalUrl` to `redis://host[:port][/db]` or `rediss://host[:port][/db]`. For TLS, set `services.redis.externalTlsCaFile` to a PEM trust bundle. Devcloud verifies the certificate chain and URL hostname or IP. Startup validates the connection, authentication, and selected database. The dashboard uses the same target and displays the URL without credentials. |
 | Managed persistence | Yes | Runtime data is kept under `.devcloud/data/redis` by default. |
 | String/hash/list/set/zset inspection | Partial | `/dashboard/redis` lists keys with SCAN and shows type-specific previews. |
-| Command runner | Partial | Dashboard commands are restricted to the Redis allowlist in `docs/design-redis-compat.md`. |
+| Command runner | Partial | Dashboard commands are restricted to the allowlist in `services/redis-control/src/command_allowlist.rs`. |
 | Destructive actions | Partial | Key delete, expire, and guarded `FLUSHDB` are supported; `FLUSHALL` and unsafe commands are rejected. |
 | Redis AUTH | Yes | In managed mode, strict auth configures `requirepass` and relaxed mode leaves it unset. For external Redis, put `:password@` (or `default:password@`) before the host for password-only AUTH, or `username:password@` for a non-default ACL user. Percent-encode special characters in URL credentials. Upstream credentials apply in both HTTP auth modes. |
 | HTTP API authentication | Partial | Strict mode protects the Redis control API with the configured Redis Basic credentials; the dashboard forwards those credentials for reads and mutations. |
@@ -699,7 +699,6 @@ Useful env vars:
 | `services/lambda` | AWS Lambda-compatible REST API with local python/node handler execution. |
 | `services/cloudrun` | Cloud Run Admin API v2 plus a reverse proxy to locally run service processes. |
 | `services/dashboard` | Local Web UI, embedded React assets, and dashboard APIs. |
-| `docs/` | Design-time records; README and code win where they differ. |
 | `mock/` | UI design mocks. |
 | `scripts/*-autoloop/verify.sh` | Per-service acceptance gates. |
 | `scripts/check-repo.sh` | Repository rules checked in CI (gate stages, documented config keys, tracked state, commit messages). |
