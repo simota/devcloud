@@ -15,7 +15,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE = os.path.join(ROOT, "target", "verify")
 # The same rule as step 7 of scripts/check-repo.sh, which CI runs on the pushed range.
 TRAILER_RE = re.compile(r"co-authored-by:|generated with \[?claude|\U0001f916 generated", re.I)
-COMMIT_RE = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+# Only `git commit` in command position (start, or after ; & | ( or a newline), so prose that
+# mentions it, such as a PR body, is not mistaken for a commit.
+COMMIT_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*git\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
 
 
 def read_event():
