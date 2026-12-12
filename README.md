@@ -604,7 +604,7 @@ cargo build --locked --workspace
 cargo test --locked --workspace
 ```
 
-`scripts/verify` is the quicker loop while developing: it runs formatting, the tests of the crates affected by uncommitted changes (plus their dependents) and `scripts/check-repo.sh`, prints only failures with a path to the full log, and records the result for the current tree in `target/verify/ledger.json` (`scripts/verify --status` tells whether it is still current). `scripts/verify --all` also runs Clippy; `scripts/verify --gate <svc>` runs a service gate.
+`scripts/verify` is the quicker loop while developing. For the files changed since the work started (committed or not), it runs formatting, the tests of the affected crates and their dependents, the dashboard typecheck, unit tests and bundle check when `web/dashboard` or the bundle changed (running `npm ci` first if needed), and `scripts/check-repo.sh` including the messages of unpushed commits. It prints only failures with a path to the full log and records the result for the current file contents in `target/verify/ledger.json` (`scripts/verify --status` tells whether it is still current). The result is `INCOMPLETE` (exit 3) when an affected check could not run. `scripts/verify --all` also runs Clippy; `scripts/verify --gate <svc>` runs a service gate.
 
 The dashboard build writes the assets embedded by the Rust dashboard crate.
 Commit the generated bundle with dashboard changes. `npm test` exercises the
