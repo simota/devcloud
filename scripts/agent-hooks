@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Claude Code hooks wired in .claude/settings.json (the Stop hook is `scripts/verify --stop-hook`).
+
+  session-start  records HEAD as the base of this session's work, so `scripts/verify` and the Stop hook
+                 keep committed changes in scope. Prints nothing.
+  pre-bash       refuses a `git commit` whose message carries attribution trailers that CI rejects.
+  post-bash      when a Bash command touches a directory with its own AGENTS.md that this session has
+                 not seen, adds that file to the context once (the Read tool already does this itself).
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE = os.path.join(ROOT, "target", "verify")
+# The same rule as step 7 of scripts/check-repo.sh, which CI runs on the pushed range.
+TRAILER_RE = re.compile(r"co-authored-by:|generated with \[?claude|\U0001f916 generated", re.I)
+COMMIT_RE = re.compile(r"\bgit\b(?:\s+-[cC]\s+\S+)*\s+commit\b")
+
+
+def read_event():
+    try:
+        return json.load(sys.stdin)
+    except ValueError:
+        return {}
+
+
+def session_start(event):
+    os.makedirs(STATE, exist_ok=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    if head:
+        with open(os.path.join(STATE, "session-base"), "w") as f:
+            f.write(head + "\n")
+    seen = os.path.join(STATE, f"agents-seen-{event.get('session_id', 'none')}.json")
+    if os.path.exists(seen):
+        os.remove(seen)
+    return 0
+
+
+def pre_bash(event):
+    cmd = event.get("tool_input", {}).get("command", "")
+    if COMMIT_RE.search(cmd) and TRAILER_RE.search(cmd):
+        print("Blocked: this repository's commit messages must not contain Co-Authored-By or 'Generated with' "
+              "lines (AGENTS.md; CI rejects them). Run the commit again without those lines.", file=sys.stderr)
+        return 2
+    return 0
+
+
+WRAPPERS = {"timeout", "env", "nice", "exec", "time", "bash", "sh", "python3", "python", "sudo", "nohup"}
+
+
+def operand_words(cmd):
+    """Words of each command segment except the program being run (so `scripts/verify` itself does not count)."""
+    for segment in re.split(r"[;&|\n()]+", cmd):
+        try:
+            words = shlex.split(segment, comments=True)
+        except ValueError:
+            words = segment.split()
+        i = 0
+        while i < len(words) and ("=" in words[i] and not words[i].startswith("-") or words[i] in WRAPPERS
+                                  or words[i].startswith("-") or words[i].replace(".", "").isdigit()):
+            i += 1
+        yield from words[i + 1:]
+
+
+def scoped_agents_files(cmd, cwd):
+    """AGENTS.md files (other than the root one, which is always loaded) for paths the command names."""
+    found = set()
+    for w in operand_words(cmd):
+        if "/" not in w and w not in (".", ".."):
+            continue
+        p = os.path.realpath(os.path.join(cwd, w.split(":", 1)[0]))
+        if not p.startswith(ROOT + os.sep):
+            continue
+        d = p if os.path.isdir(p) else os.path.dirname(p)
+        while d.startswith(ROOT + os.sep):
+            if os.path.isfile(os.path.join(d, "AGENTS.md")):
+                found.add(os.path.relpath(os.path.join(d, "AGENTS.md"), ROOT))
+            d = os.path.dirname(d)
+    return sorted(found)
+
+
+def post_bash(event):
+    cmd = event.get("tool_input", {}).get("command", "")
+    cwd = event.get("cwd") or ROOT
+    files = scoped_agents_files(cmd, cwd)
+    if os.path.realpath(cwd).startswith(ROOT + os.sep):
+        files = sorted(set(files) | set(scoped_agents_files(": .", cwd)))
+    if not files:
+        return 0
+    seen_path = os.path.join(STATE, f"agents-seen-{event.get('session_id', 'none')}.json")
+    try:
+        with open(seen_path) as f:
+            seen = set(json.load(f))
+    except (OSError, ValueError):
+        seen = set()
+    new = [f for f in files if f not in seen]
+    if not new:
+        return 0
+    os.makedirs(STATE, exist_ok=True)
+    with open(seen_path, "w") as f:
+        json.dump(sorted(seen | set(new)), f)
+    text = "\n\n".join(f"Contents of {f} (instructions for that directory):\n\n" + open(os.path.join(ROOT, f)).read().strip()
+                       for f in new)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}))
+    return 0
+
+
+if __name__ == "__main__":
+    handlers = {"session-start": session_start, "pre-bash": pre_bash, "post-bash": post_bash}
+    if len(sys.argv) != 2 or sys.argv[1] not in handlers:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    sys.exit(handlers[sys.argv[1]](read_event()))

@@ -2,7 +2,11 @@
 # Repository rules that are cheap to check mechanically. Run by CI and `make check-repo`.
 #   scripts/check-repo.sh                 # tree checks
 #   COMMIT_RANGE=origin/main..HEAD scripts/check-repo.sh   # also check commit messages in the range
+#   COMMIT_RANGE=unpushed scripts/check-repo.sh            # ... in commits not on any remote branch
+#   scripts/check-repo.sh --commits-only                   # only the commit message check
 set -uo pipefail
+COMMITS_ONLY=false
+[[ "${1:-}" == "--commits-only" ]] && COMMITS_ONLY=true
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${ROOT_DIR}"
@@ -16,6 +20,7 @@ fail() {
 }
 pass() { printf '[PASS] %s\n' "$1"; }
 
+if ! ${COMMITS_ONLY}; then
 # 1. Every shell script parses.
 bad=()
 while IFS= read -r f; do
@@ -130,10 +135,14 @@ else
   pass "config keys are documented in README.md"
 fi
 
+fi
+
 # 7. Commit messages: Conventional Commits subject, no attribution trailers (only when a range is given).
 if [[ -n "${COMMIT_RANGE:-}" ]]; then
   bad=()
-  if ! shas="$(git rev-list --no-merges "${COMMIT_RANGE}" 2>&1)"; then
+  range=("${COMMIT_RANGE}")
+  [[ "${COMMIT_RANGE}" == unpushed ]] && range=(HEAD --not --remotes)
+  if ! shas="$(git rev-list --no-merges --max-count=200 "${range[@]}" 2>&1)"; then
     bad+=("cannot resolve COMMIT_RANGE=${COMMIT_RANGE} (in CI, fetch the base branch with enough depth): ${shas}")
     shas=""
   fi
