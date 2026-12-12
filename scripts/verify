@@ -5,7 +5,7 @@
   scripts/verify --all           fmt + every crate's tests + repo rules
   scripts/verify -p devcloud-s3  tests for the named package(s) (plus fmt)
   scripts/verify --gate s3[:STAGE]   run scripts/s3-autoloop/verify.sh (default stage: full)
-  scripts/verify --status        does the last result still match the working tree?
+  scripts/verify --status        does the last result still match the working tree (and unpushed commit messages pass)?
 
 Each check is PASS, FAIL, SKIP (not affected by the change) or NOT RUN (affected, but it could
 not run: the reason and the fix are printed). RESULT is PASS only when every affected check ran
@@ -55,8 +55,10 @@ def work_base():
     except OSError:
         pass
     upstream = git("merge-base", "HEAD", "@{upstream}", check=False).strip()
-    if upstream and base != head and subprocess.run(["git", "merge-base", "--is-ancestor", base, upstream],
-                                                     cwd=ROOT).returncode == 0:
+    # With no earlier session base (run outside a session, or a session that started on unpushed
+    # commits) the upstream merge-base keeps committed branch work in scope.
+    if upstream and (base == head or subprocess.run(["git", "merge-base", "--is-ancestor", base, upstream],
+                                                    cwd=ROOT).returncode == 0):
         base = upstream
     return base
 
@@ -225,7 +227,11 @@ def main():
             return 2
         state = "CURRENT" if last["fingerprint"] == fp else "STALE (tree changed since)"
         print(f"verify: last result {last['result']} for {last['scope']} at {last['time']} — {state}")
-        return 0 if state == "CURRENT" and last["result"] == "PASS" else 1
+        # The fingerprint covers files only, so commits made since need their messages checked here.
+        problems = commit_message_problems()
+        for p in problems:
+            print(f"verify: commit message: {p}")
+        return 0 if state == "CURRENT" and last["result"] == "PASS" and not problems else 1
 
     log = os.path.join(OUT_DIR, time.strftime("%Y%m%d-%H%M%S") + ".log")
     checks = []  # (name, status, summary, details)
