@@ -66,19 +66,23 @@ else
   pass "dashboard does not render raw HTML"
 fi
 
-# 5. Paths cited in agent instruction files exist (catches instructions that went stale).
+# 5. Repository paths cited in agent instructions and READMEs exist (catches text that went stale).
+#    Checks `code` spans and relative Markdown links; runtime and build outputs are skipped.
 bad=()
 while IFS= read -r doc; do
   dir="$(dirname "${doc}")"
   while IFS= read -r ref; do
     path="${ref%%:*}"
+    path="${path%%#*}"
     [[ "${path}" == *'<'* || "${path}" == *'*'* || "${path}" == *'$'* ]] && continue
     first="${path%%/*}"
     [[ -d "${first}" || -d "${dir}/${first}" ]] || continue  # only repo-rooted or doc-relative paths
     [[ -e "${path}" || -e "${dir}/${path}" ]] || bad+=("${doc}: \`${ref}\` does not exist")
-  done < <(grep -oE '`[A-Za-z0-9_./<>*$-]+/[A-Za-z0-9_./<>*$:-]*`' "${doc}" | tr -d '`' | grep -vE '^(https?:|/|\.devcloud|gs:|s3:|dashboard/|api/)' | sort -u)
-done < <(git ls-files 'AGENTS.md' '**/AGENTS.md' 'CLAUDE.md' '**/CLAUDE.md')
-if ((${#bad[@]})); then fail "paths cited in AGENTS.md/CLAUDE.md exist" "${bad[@]}"; else pass "paths cited in AGENTS.md/CLAUDE.md exist"; fi
+  done < <(grep -oE '`[A-Za-z0-9_./<>*$-]+/[A-Za-z0-9_./<>*$:-]*`|\]\([A-Za-z0-9_./-]+(#[^)]*)?\)' "${doc}" |
+    sed -E 's/^\]\(//; s/\)$//' | tr -d '`' |
+    grep -vE '^(https?:|/|\./|\.devcloud|target/|gs:|s3:|dashboard/|api/|#)|/dist/' | sort -u)
+done < <(git ls-files 'AGENTS.md' '**/AGENTS.md' 'CLAUDE.md' '**/CLAUDE.md' 'README.md' '**/README.md')
+if ((${#bad[@]})); then fail "paths cited in AGENTS.md/CLAUDE.md/README.md exist" "${bad[@]}"; else pass "paths cited in AGENTS.md/CLAUDE.md/README.md exist"; fi
 
 # 5b. Agent instructions stay single-sourced and small: every CLAUDE.md only imports its AGENTS.md, the root
 #     AGENTS.md stays under 3000 bytes and scoped ones under 1200, gate directories hold only the gate, and
